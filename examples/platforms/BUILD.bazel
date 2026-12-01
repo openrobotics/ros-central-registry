@@ -25,11 +25,107 @@
 # macOS and Windows need no counterpart: all other @llvm constraint settings
 # have defaults, so @platforms//host already resolves correctly there.
 
+package(default_visibility = ["//visibility:public"])
+
 platform(
     name = "linux",
     constraint_values = [
+        "@platforms//os:linux",
         "@llvm//constraints/libc:gnu.2.34",
     ],
     parents = ["@platforms//host"],
-    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+    ],
+    parents = [":linux"],
+)
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+    ],
+    parents = [":linux"],
+)
+
+# NVIDIA Jetson cross-compilation platforms.
+#
+# Each platform sets `--@rules_cuda//cuda:archs` so `--config=cuda` targets the
+# board's integrated GPU (a harmless no-op when CUDA is disabled). Note that
+# Bazel's `platform.flags` *overwrites* repeatable flags (`--copt`,
+# `--@rules_cuda//cuda:copts`) rather than appending to `.bazelrc` / CLI values.
+# Also note that `rules_cuda` maps all `(linux, aarch64)` targets to NVIDIA's
+# `linux-sbsa` CUDA 12.8.1 redistributables.
+
+# Jetson Xavier (Volta, sm_72; JetPack 5 / Ubuntu 20.04 / glibc 2.31).
+# Note: Qt6-based targets require glibc >= 2.34, and `--config=cuda` links
+# against CUDA 12.8.1 (`linux-sbsa`), which is newer than stock JetPack 5's
+# CUDA 11.4 driver. `.bazelrc`'s `--no-cuda-include-ptx=all` and
+# `--cuda-include-ptx=sm_90` produce a cubin-only `sm_72` fatbinary.
+platform(
+    name = "jetson_xavier",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+        "@llvm//constraints/libc:gnu.2.31",
+    ],
+    flags = [
+        "--copt=-O3",
+        "--copt=-march=armv8.2-a+crypto",
+        "--copt=-mcpu=carmel",
+        "--copt=-mtune=carmel",
+        "--@rules_cuda//cuda:archs=sm_72",
+    ],
+)
+
+# Jetson Orin (Ampere, sm_87; JetPack 6 / Ubuntu 22.04 / glibc 2.35;
+# cubin-only fatbinary).
+platform(
+    name = "jetson_orin",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+        "@llvm//constraints/libc:gnu.2.35",
+    ],
+    flags = [
+        "--copt=-O3",
+        "--copt=-march=armv8.2-a+crypto",
+        "--copt=-mcpu=cortex-a78ae",
+        "--copt=-mtune=cortex-a78ae",
+        "--@rules_cuda//cuda:archs=sm_87",
+    ],
+)
+
+# Jetson Thor (Blackwell; JetPack 7 / Ubuntu 24.04 / glibc 2.39).
+# CUDA 12.8.1 / Clang 21.1.8 / rules_cuda 0.3.0 target Thor as `sm_101`
+# (`sm_110` was introduced in CUDA 13.0). Embed `compute_101` PTX alongside the
+# `sm_101` cubin so JetPack 7 / CUDA 13.0+ (`sm_110`) drivers can JIT-compile
+# kernels. Because `platform.flags` replaces repeatable flags rather than
+# appending, all base `build:cuda --@rules_cuda//cuda:copts` flags from
+# `.bazelrc` are repeated here (keeping default `sm_90` cache keys untouched).
+platform(
+    name = "jetson_thor",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+        "@llvm//constraints/libc:gnu.2.39",
+    ],
+    flags = [
+        "--copt=-O3",
+        "--copt=-march=armv9-a+crypto",
+        "--copt=-mcpu=neoverse-v3",
+        "--copt=-mtune=neoverse-v3",
+        "--@rules_cuda//cuda:archs=sm_101",
+        "--@rules_cuda//cuda:copts=-D_ALLOW_UNSUPPORTED_LIBCPP",
+        "--@rules_cuda//cuda:copts=--cuda-feature=+ptx87",
+        "--@rules_cuda//cuda:copts=-Wno-unknown-cuda-version",
+        "--@rules_cuda//cuda:copts=--no-cuda-include-ptx=all",
+        "--@rules_cuda//cuda:copts=--cuda-include-ptx=sm_101",
+        "--@rules_cuda//cuda:copts=-Xcuda-fatbinary",
+        "--@rules_cuda//cuda:copts=--compress-all",
+    ],
 )
