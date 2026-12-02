@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@pip_ros//:requirements.bzl", "requirement")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//python:defs.bzl", "py_pytest")
 load("@rules_license//rules:license.bzl", "license")
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 
 package(
     default_applicable_licenses = [":license"],
@@ -34,34 +34,46 @@ ament_index(
     package_xml = "package.xml",
 )
 
-write_file(
-    name = "pkg_info",
-    out = "ros2service-0.40.9.egg-info/PKG-INFO",
-    content = [
-        "Metadata-Version: 2.1",
-        "Name: ros2service",
-        "Version: 0.40.9",
+# Everything setup.py reads when generating the egg-info, and the file set the linter tests check.
+PACKAGE_FILES = [
+    "CHANGELOG.rst",
+    "package.xml",
+    "resource/ros2service",
+    "ros2service/__init__.py",
+    "ros2service/api/__init__.py",
+    "ros2service/command/__init__.py",
+    "ros2service/command/service.py",
+    "ros2service/py.typed",
+    "ros2service/verb/__init__.py",
+    "ros2service/verb/call.py",
+    "ros2service/verb/echo.py",
+    "ros2service/verb/find.py",
+    "ros2service/verb/info.py",
+    "ros2service/verb/list.py",
+    "ros2service/verb/type.py",
+    "setup.py",
+]
+
+py_binary(
+    name = "setup",
+    srcs = ["setup.py"],
+    visibility = ["//visibility:private"],
+    deps = [
+        requirement("setuptools"),
     ],
 )
 
-write_file(
-    name = "entry_points_txt",
-    out = "ros2service-0.40.9.egg-info/entry_points.txt",
-    content = [
-        "[ros2cli.command]",
-        "service = ros2service.command.service:ServiceCommand",
-        "",
-        "[ros2cli.extension_point]",
-        "ros2service.verb = ros2service.verb:VerbExtension",
-        "",
-        "[ros2service.verb]",
-        "call = ros2service.verb.call:CallVerb",
-        "echo = ros2service.verb.echo:EchoVerb",
-        "find = ros2service.verb.find:FindVerb",
-        "info = ros2service.verb.info:InfoVerb",
-        "list = ros2service.verb.list:ListVerb",
-        "type = ros2service.verb.type:TypeVerb",
+genrule(
+    name = "entry_points",
+    srcs = PACKAGE_FILES,
+    outs = [
+        "ros2service.egg-info/PKG-INFO",
+        "ros2service.egg-info/entry_points.txt",
+        "ros2service.egg-info/top_level.txt",
     ],
+    cmd = "$(location :setup) egg_info --egg-base=. && mkdir -p $(@D)/ros2service.egg-info && cp -r ros2service.egg-info/* $(@D)/ros2service.egg-info/",
+    tools = [":setup"],
+    visibility = ["//visibility:private"],
 )
 
 py_library(
@@ -81,8 +93,7 @@ py_library(
     ],
     data = ["ros2service/py.typed"] + [
         ":ament_index",
-        ":entry_points_txt",
-        ":pkg_info",
+        ":entry_points",
     ],
     imports = ["."],
     deps = [
@@ -95,24 +106,7 @@ py_library(
 [py_pytest(
     name = "test_{0}".format(linter),
     srcs = ["//test:test_{0}.py".format(linter)],
-    data = [
-        "CHANGELOG.rst",
-        "package.xml",
-        "resource/ros2service",
-        "ros2service/__init__.py",
-        "ros2service/api/__init__.py",
-        "ros2service/command/__init__.py",
-        "ros2service/command/service.py",
-        "ros2service/py.typed",
-        "ros2service/verb/__init__.py",
-        "ros2service/verb/call.py",
-        "ros2service/verb/echo.py",
-        "ros2service/verb/find.py",
-        "ros2service/verb/info.py",
-        "ros2service/verb/list.py",
-        "ros2service/verb/type.py",
-        "setup.py",
-    ],
+    data = PACKAGE_FILES,
     deps = ["@ament_{0}".format(linter)],
 ) for linter in [
     "copyright",

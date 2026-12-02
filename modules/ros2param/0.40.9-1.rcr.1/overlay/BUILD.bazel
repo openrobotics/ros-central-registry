@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@pip_ros//:requirements.bzl", "requirement")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//python:defs.bzl", "py_pytest")
 load("@rules_license//rules:license.bzl", "license")
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 
 package(
     default_applicable_licenses = [":license"],
@@ -34,35 +34,47 @@ ament_index(
     package_xml = "package.xml",
 )
 
-write_file(
-    name = "pkg_info",
-    out = "ros2param-0.40.9.egg-info/PKG-INFO",
-    content = [
-        "Metadata-Version: 2.1",
-        "Name: ros2param",
-        "Version: 0.40.9",
+# Everything setup.py reads when generating the egg-info, and the file set the linter tests check.
+PACKAGE_FILES = [
+    "CHANGELOG.rst",
+    "package.xml",
+    "resource/ros2param",
+    "ros2param/__init__.py",
+    "ros2param/api/__init__.py",
+    "ros2param/command/__init__.py",
+    "ros2param/command/param.py",
+    "ros2param/py.typed",
+    "ros2param/verb/__init__.py",
+    "ros2param/verb/delete.py",
+    "ros2param/verb/describe.py",
+    "ros2param/verb/dump.py",
+    "ros2param/verb/get.py",
+    "ros2param/verb/list.py",
+    "ros2param/verb/load.py",
+    "ros2param/verb/set.py",
+    "setup.py",
+]
+
+py_binary(
+    name = "setup",
+    srcs = ["setup.py"],
+    visibility = ["//visibility:private"],
+    deps = [
+        requirement("setuptools"),
     ],
 )
 
-write_file(
-    name = "entry_points_txt",
-    out = "ros2param-0.40.9.egg-info/entry_points.txt",
-    content = [
-        "[ros2cli.command]",
-        "param = ros2param.command.param:ParamCommand",
-        "",
-        "[ros2cli.extension_point]",
-        "ros2param.verb = ros2param.verb:VerbExtension",
-        "",
-        "[ros2param.verb]",
-        "delete = ros2param.verb.delete:DeleteVerb",
-        "describe = ros2param.verb.describe:DescribeVerb",
-        "dump = ros2param.verb.dump:DumpVerb",
-        "get = ros2param.verb.get:GetVerb",
-        "list = ros2param.verb.list:ListVerb",
-        "set = ros2param.verb.set:SetVerb",
-        "load = ros2param.verb.load:LoadVerb",
+genrule(
+    name = "entry_points",
+    srcs = PACKAGE_FILES,
+    outs = [
+        "ros2param.egg-info/PKG-INFO",
+        "ros2param.egg-info/entry_points.txt",
+        "ros2param.egg-info/top_level.txt",
     ],
+    cmd = "$(location :setup) egg_info --egg-base=. && mkdir -p $(@D)/ros2param.egg-info && cp -r ros2param.egg-info/* $(@D)/ros2param.egg-info/",
+    tools = [":setup"],
+    visibility = ["//visibility:private"],
 )
 
 py_library(
@@ -83,8 +95,7 @@ py_library(
     ],
     data = ["ros2param/py.typed"] + [
         ":ament_index",
-        ":entry_points_txt",
-        ":pkg_info",
+        ":entry_points",
     ],
     imports = ["."],
     deps = [
@@ -98,25 +109,7 @@ py_library(
 [py_pytest(
     name = "test_{0}".format(linter),
     srcs = ["//test:test_{0}.py".format(linter)],
-    data = [
-        "CHANGELOG.rst",
-        "package.xml",
-        "resource/ros2param",
-        "ros2param/__init__.py",
-        "ros2param/api/__init__.py",
-        "ros2param/command/__init__.py",
-        "ros2param/command/param.py",
-        "ros2param/py.typed",
-        "ros2param/verb/__init__.py",
-        "ros2param/verb/delete.py",
-        "ros2param/verb/describe.py",
-        "ros2param/verb/dump.py",
-        "ros2param/verb/get.py",
-        "ros2param/verb/list.py",
-        "ros2param/verb/load.py",
-        "ros2param/verb/set.py",
-        "setup.py",
-    ],
+    data = PACKAGE_FILES,
     deps = ["@ament_{0}".format(linter)],
 ) for linter in [
     "copyright",
