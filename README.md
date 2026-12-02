@@ -16,11 +16,12 @@ The <a href="https://bazel.ros.org">ROS Central Registry</a> provides <a href= "
 <table>
   <thead>
     <tr>
-      <th rowspan="2" align="left">Platform</th>
+      <th></th>
       <th align="center">Build</th>
       <th colspan="5" align="center">Tests</th>
     </tr>
     <tr>
+      <th align="left">Platform</th>
       <th align="center">desktop_full</th>
       <th align="center">FastDDS(s)</th>
       <th align="center">FastDDS(d)</th>
