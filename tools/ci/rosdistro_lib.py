@@ -156,7 +156,15 @@ def fetch_distribution_yaml(distro: str, date: str) -> dict:
     from the official ros/rosdistro repo -- no rosdistro/rosinstall_generator
     library, no distribution-cache indirection.
     """
-    url = f"https://raw.githubusercontent.com/ros/rosdistro/{distro}/{date}/{distro}/distribution.yaml"
+    return fetch_distribution_yaml_at_ref(distro, f"{distro}/{date}")
+
+
+def fetch_distribution_yaml_at_ref(distro: str, ref: str) -> dict:
+    """
+    Fetch and parse <distro>/distribution.yaml from ros/rosdistro at any git
+    ref (a dated release tag, a branch, or a commit SHA).
+    """
+    url = f"https://raw.githubusercontent.com/ros/rosdistro/{ref}/{distro}/distribution.yaml"
     response = requests.get(url, timeout=60)
     response.raise_for_status()
     return yaml.safe_load(response.text)
