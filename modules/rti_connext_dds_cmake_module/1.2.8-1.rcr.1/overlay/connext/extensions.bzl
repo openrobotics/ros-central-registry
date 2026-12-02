@@ -29,13 +29,23 @@ Without it, each repository contains only incompatible stub targets, so
 instead of failing, and no RTI software is fetched.
 
 When accepted, only what rmw_connextdds needs is extracted from the debs: the
-Connext C API (libnddsc, libnddscore, which link only against glibc and so are
-ABI-compatible with the hermetic Clang + libc++ toolchain), its headers, the
+Connext C API (libnddsc, libnddscore, which link only against the C library
+and so are ABI-compatible with the hermetic Clang + libc++ toolchain), its headers, the
 RTI License Agreement and the free "prototype, research and non-commercial use"
 license file that the rti-connext-dds-7.7.0-ros package installs for ROS 2.
 
-One repository is declared per target CPU and fetched lazily, so the right
-binaries are used when cross-compiling (e.g. for Jetson from an x86_64 host).
+RTI publishes no Debian packages for macOS. There, the C API dylibs (which
+link only against libSystem and use @rpath install names) come from RTI's own
+`rti.connext` wheel on PyPI, which bundles them for its Python bindings but
+ships neither headers nor license files. Those are taken from the same debs as
+on Linux: the headers are platform-generic (`RTI_DARWIN` ifdefs) and the
+license files are plain text. The wheel must be exactly the same release as
+the debs (7.7.0): the QoS structs are passed by value across the C API, and
+headers from a different patch release crash in DDS_DataWriterQos_copy().
+
+One repository is declared per target (os, cpu) and fetched lazily, so the
+right binaries are used when cross-compiling (e.g. for Jetson from an x86_64
+host).
 """
 
 ACCEPT_LICENSE_ENV = "RTI_CONNEXT_DDS_ACCEPT_LICENSE"
@@ -85,23 +95,64 @@ def _ros_deb(deb_arch, sha256):
 # The license agreement ships in an architecture-independent package.
 _COMMON_DEB = _rti_deb("common", "all", "dbfce25df54e8ec15de46f053f6dd6a256b1e455b593aef15a1460e60476ca42")
 
-ARCHITECTURES = {
-    "aarch64": struct(
+_LINUX_AARCH64_DEBS = struct(
+    lib = _rti_deb("lib-arm64", "arm64", "8a8afda1b573f89f65460741a9d7f89b554972464a426e3cf218e7193fff2268"),
+    lib_dev = _rti_deb("lib-dev", "arm64", "674e644cb731b9a142665f8e6c280facd61d284fe67fc488460f1d92a4e4ea39"),
+    common = _COMMON_DEB,
+    ros = _ros_deb("arm64", "021a9e30931d8d9ba35dab06a72059536dd99d02974b44191bd72495cd124a99"),
+)
+
+_LINUX_X86_64_DEBS = struct(
+    lib = _rti_deb("lib-amd64", "amd64", "7ced04750b554d037dc2d449a6c4168263ec9b6fa81b15ef8beb6a99863be83d"),
+    lib_dev = _rti_deb("lib-dev", "amd64", "e1e55081cce38da4bc296027d4298e85ae65cbad19122e74393a6eafd80c50d0"),
+    common = _COMMON_DEB,
+    ros = _ros_deb("amd64", "cbabaa642671ee57bfc7f13c3e7436572af44e41bfb5e56da2ac51132994b0b0"),
+)
+
+# RTI's rti.connext wheel for CPython 3.12 on macOS arm64. The C API dylibs in
+# it do not depend on the Python version.
+_MACOS_AARCH64_WHEEL = struct(
+    url = "https://files.pythonhosted.org/packages/c8/62/5780e4ef3a41298da1060b94197dd85424f94264503117ca77fcd05b8a87/rti_connext-7.7.0-cp312-cp312-macosx_11_0_arm64.whl",
+    sha256 = "326e35fe42aa6dc18c31f23e3bc8df0d3cba1d13665dc4ad390075daf6694119",
+)
+
+# Keyed by "<os>_<cpu>", using @platforms//os and @platforms//cpu values.
+PLATFORMS = {
+    "linux_aarch64": struct(
+        os = "linux",
+        cpu = "aarch64",
+        rti_os_define = "RTI_LINUX",
+        shared_ext = "so",
+        source = "Debian packages for arm64",
         rti_arch = "armv8Linux4gcc8.5.0",
-        debs = struct(
-            lib = _rti_deb("lib-arm64", "arm64", "8a8afda1b573f89f65460741a9d7f89b554972464a426e3cf218e7193fff2268"),
-            lib_dev = _rti_deb("lib-dev", "arm64", "674e644cb731b9a142665f8e6c280facd61d284fe67fc488460f1d92a4e4ea39"),
-            common = _COMMON_DEB,
-            ros = _ros_deb("arm64", "021a9e30931d8d9ba35dab06a72059536dd99d02974b44191bd72495cd124a99"),
-        ),
+        wheel = None,
+        debs = _LINUX_AARCH64_DEBS,
     ),
-    "x86_64": struct(
+    "linux_x86_64": struct(
+        os = "linux",
+        cpu = "x86_64",
+        rti_os_define = "RTI_LINUX",
+        shared_ext = "so",
+        source = "Debian packages for amd64",
         rti_arch = "x64Linux4gcc8.5.0",
+        wheel = None,
+        debs = _LINUX_X86_64_DEBS,
+    ),
+    "macos_aarch64": struct(
+        os = "macos",
+        cpu = "aarch64",
+        rti_os_define = "RTI_DARWIN",
+        shared_ext = "dylib",
+        source = "rti.connext wheel for macOS arm64, plus headers and licenses from the Debian packages",
+        rti_arch = None,
+        wheel = _MACOS_AARCH64_WHEEL,
+        # Only the architecture-independent parts (headers, license files) are
+        # used, so either architecture's debs would do.
         debs = struct(
-            lib = _rti_deb("lib-amd64", "amd64", "7ced04750b554d037dc2d449a6c4168263ec9b6fa81b15ef8beb6a99863be83d"),
-            lib_dev = _rti_deb("lib-dev", "amd64", "e1e55081cce38da4bc296027d4298e85ae65cbad19122e74393a6eafd80c50d0"),
+            lib = None,
+            lib_dev = _LINUX_AARCH64_DEBS.lib_dev,
             common = _COMMON_DEB,
-            ros = _ros_deb("amd64", "cbabaa642671ee57bfc7f13c3e7436572af44e41bfb5e56da2ac51132994b0b0"),
+            ros = _LINUX_AARCH64_DEBS.ros,
         ),
     ),
 }
@@ -123,10 +174,14 @@ def _extract_deb(rctx, deb, name):
     return root
 
 def _rti_connext_dds_repository_impl(rctx):
-    arch = ARCHITECTURES[rctx.attr.cpu]
+    platform = PLATFORMS[rctx.attr.platform]
     substitutions = {
-        "{cpu}": rctx.attr.cpu,
+        "{cpu}": platform.cpu,
         "{env}": ACCEPT_LICENSE_ENV,
+        "{os}": platform.os,
+        "{rti_os_define}": platform.rti_os_define,
+        "{shared_ext}": platform.shared_ext,
+        "{source}": platform.source,
         "{version}": _VERSION,
     }
 
@@ -140,13 +195,25 @@ def _rti_connext_dds_repository_impl(rctx):
         )
         return
 
-    lib = _extract_deb(rctx, arch.debs.lib, "lib")
-    lib_dev = _extract_deb(rctx, arch.debs.lib_dev, "lib_dev")
-    common = _extract_deb(rctx, arch.debs.common, "common")
-    ros = _extract_deb(rctx, arch.debs.ros, "ros")
+    libraries = ["libnddsc." + platform.shared_ext, "libnddscore." + platform.shared_ext]
+    if platform.wheel:
+        rctx.download_and_extract(
+            url = platform.wheel.url,
+            output = "_wheel",
+            sha256 = platform.wheel.sha256,
+            type = "zip",
+        )
+        for library in libraries:
+            rctx.rename("_wheel/rti/" + library, "lib/" + library)
+        rctx.delete("_wheel")
+    else:
+        lib = _extract_deb(rctx, platform.debs.lib, "lib")
+        for library in libraries:
+            rctx.rename("{}/lib/{}/{}".format(lib, platform.rti_arch, library), "lib/" + library)
 
-    for library in ["libnddsc.so", "libnddscore.so"]:
-        rctx.rename("{}/lib/{}/{}".format(lib, arch.rti_arch, library), "lib/" + library)
+    lib_dev = _extract_deb(rctx, platform.debs.lib_dev, "lib_dev")
+    common = _extract_deb(rctx, platform.debs.common, "common")
+    ros = _extract_deb(rctx, platform.debs.ros, "ros")
     rctx.rename(lib_dev + "/include/ndds", "include/ndds")
     rctx.rename(common + "/RTI_License_Agreement_LM.txt", "RTI_License_Agreement_LM.txt")
     rctx.rename(ros + "/resource/license/rti_license_ros2_free.dat", "rti_license.dat")
@@ -156,12 +223,12 @@ def _rti_connext_dds_repository_impl(rctx):
 
 rti_connext_dds_repository = repository_rule(
     implementation = _rti_connext_dds_repository_impl,
-    doc = "The RTI Connext DDS C API for one Linux CPU, fetched only once the RTI license is accepted.",
+    doc = "The RTI Connext DDS C API for one target platform, fetched only once the RTI license is accepted.",
     attrs = {
-        "cpu": attr.string(
+        "platform": attr.string(
             mandatory = True,
-            values = ARCHITECTURES.keys(),
-            doc = "Target CPU (a @platforms//cpu value) whose binaries to fetch.",
+            values = PLATFORMS.keys(),
+            doc = "Target platform, as \"<os>_<cpu>\" (@platforms//os and @platforms//cpu values), whose binaries to fetch.",
         ),
         "_sdk_build_file": attr.label(default = "//connext:BUILD.sdk.bazel"),
         "_stub_build_file": attr.label(default = "//connext:BUILD.stub.bazel"),
@@ -179,6 +246,7 @@ def _rti_connext_dds_license_repository_impl(rctx):
             "{env}": ACCEPT_LICENSE_ENV,
             "{state}": "accepted" if accepted else "not accepted",
             "\"{linux}\"": "\"@platforms//os:linux\"" if accepted else "\"@platforms//:incompatible\"",
+            "\"{macos}\"": "\"@platforms//os:macos\"" if accepted else "\"@platforms//:incompatible\"",
         },
     )
 
@@ -192,8 +260,8 @@ rti_connext_dds_license_repository = repository_rule(
 
 def _rti_connext_dds_impl(module_ctx):
     rti_connext_dds_license_repository(name = "rti_connext_dds_license")
-    for cpu in ARCHITECTURES:
-        rti_connext_dds_repository(name = "rti_connext_dds_" + cpu, cpu = cpu)
+    for platform in PLATFORMS:
+        rti_connext_dds_repository(name = "rti_connext_dds_" + platform, platform = platform)
     return module_ctx.extension_metadata(
         root_module_direct_deps = [],
         root_module_direct_dev_deps = [],
@@ -202,5 +270,5 @@ def _rti_connext_dds_impl(module_ctx):
 
 rti_connext_dds = module_extension(
     implementation = _rti_connext_dds_impl,
-    doc = "Declares one lazily-fetched RTI Connext DDS repository per supported Linux CPU.",
+    doc = "Declares one lazily-fetched RTI Connext DDS repository per supported target platform.",
 )
