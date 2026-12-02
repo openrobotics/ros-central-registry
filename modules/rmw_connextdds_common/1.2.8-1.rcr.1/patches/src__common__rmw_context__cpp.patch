@@ -1,0 +1,66 @@
+--- a/src/common/rmw_context.cpp
++++ b/src/common/rmw_context.cpp
+@@ -319,6 +319,50 @@
+   return RMW_RET_OK;
+ }
+ 
++#ifdef RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
++// Bazel builds embed the free "prototype, research and non-commercial use"
++// rti_license.dat that the rti-connext-dds-*-ros Debian package installs for
++// ROS 2 (see @rti_connext_dds_cmake_module//connext:extensions.bzl), since
++// Bazel-run binaries don't source the env hook that points Connext at it.
++// It is only used when no other license has been configured, so that a
++// license file of the user's own (e.g. a commercial one) always takes
++// precedence.
++#include "rmw_connextdds_default_license.inc"
++
++static rmw_ret_t
++rmw_connextdds_assert_default_license(DDS_DomainParticipantQos * const qos)
++{
++  static const char * const license_properties[] = {
++    "dds.license.license_file",
++    "dds.license.license_string",
++  };
++  for (const char * const name : license_properties) {
++    if (nullptr != DDS_PropertyQosPolicyHelper_lookup_property(&qos->property, name)) {
++      return RMW_RET_OK;
++    }
++  }
++  static const char * const license_env_vars[] = {"RTI_LICENSE_FILE", "NDDSHOME"};
++  for (const char * const name : license_env_vars) {
++    const char * value = nullptr;
++    if (nullptr == rcutils_get_env(name, &value) && nullptr != value && '\0' != value[0]) {
++      return RMW_RET_OK;
++    }
++  }
++  if (rcutils_exists("rti_license.dat")) {
++    return RMW_RET_OK;
++  }
++  if (DDS_RETCODE_OK !=
++    DDS_PropertyQosPolicyHelper_assert_property(
++      &qos->property, "dds.license.license_string",
++      RMW_CONNEXTDDS_DEFAULT_LICENSE, RTI_FALSE))
++  {
++    RMW_CONNEXT_LOG_ERROR_SET("failed to assert the default RTI Connext DDS license")
++    return RMW_RET_ERROR;
++  }
++  return RMW_RET_OK;
++}
++#endif  // RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
++
+ rmw_ret_t
+ rmw_context_impl_s::initialize_participant_qos(DDS_DomainParticipantQos & dp_qos)
+ {
+@@ -335,6 +379,12 @@
+   {
+     return RMW_RET_ERROR;
+   }
++
++#ifdef RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
++  if (RMW_RET_OK != rmw_connextdds_assert_default_license(&dp_qos)) {
++    return RMW_RET_ERROR;
++  }
++#endif  // RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
+ 
+   switch (this->participant_qos_override_policy) {
+     case rmw_context_impl_s::participant_qos_override_policy_t::All:
