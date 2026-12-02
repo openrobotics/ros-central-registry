@@ -36,6 +36,31 @@ on:
         required: false
         type: string
         default: ""
+      os:
+        description: 'JSON list of runner OSes to test on.'
+        required: false
+        type: string
+        default: '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]'
+      bazel_flags:
+        description: >
+          Extra flags passed to every bazel build/test invocation, e.g.
+          --repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1 for rmw_connextdds.
+        required: false
+        type: string
+        default: ""
+      remote_cache_write:
+        description: >
+          Whether to upload results to the shared remote cache. Disable for
+          RMWs built against proprietary binaries that must not be
+          redistributed (the shared cache is publicly readable).
+        required: false
+        type: boolean
+        default: true
+      allow_failure:
+        description: 'Report failures without failing the workflow.'
+        required: false
+        type: boolean
+        default: false
 
 env:
   ANDROID_HOME: ""
@@ -49,7 +74,7 @@ jobs:
       id-token: write
     name: test_${{ matrix.ros }}_${{ matrix.variant }}_${{ matrix.bazel }}_${{ matrix.os }}_${{ inputs.rmw }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ contains(fromJSON('["macos-26"]'), matrix.os) }}
+    continue-on-error: ${{ inputs.allow_failure || contains(fromJSON('["macos-26"]'), matrix.os) }}
     defaults:
       run:
         working-directory: workspace
@@ -64,7 +89,7 @@ jobs:
         - lyrical.2026-10-05.rcr.1
         variant:
         - desktop_full
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     steps:
 
     # Pin Xcode explicitly on macOS runners.
@@ -139,7 +164,7 @@ jobs:
       working-directory: .
       run: |
         bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
-            ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
+            ${{ inputs.remote_cache_write && (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
 
     # Zenoh needs a router for the tests to discover each other. Start it in
     # its own step so it stays up across the analyze/build/test steps below;
@@ -206,14 +231,14 @@ jobs:
     - name: Analyze
       id: analyze
       run: |
-        bazel build --nobuild --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.analyze.log
+        bazel build ${{ inputs.bazel_flags }} --nobuild --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.analyze.log
 
     # Build before testing: the compilation load causes time-based tests to
     # flake nondeterministically, creating lots of result noise.
     - name: Build
       id: build
       run: |
-        bazel build --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.build.log
+        bazel build ${{ inputs.bazel_flags }} --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.build.log
 
     # Run the distribution tests for the implementation. --build_tests_only
     # matches the build step above: without it `bazel test` first builds every
@@ -222,7 +247,7 @@ jobs:
     - name: Test (${{ inputs.rmw }})
       id: test
       run: |
-        bazel test --config ci --build_tests_only --config=${{ matrix.variant }} --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} 2>&1 | tee ${{ inputs.rmw }}.test.log
+        bazel test ${{ inputs.bazel_flags }} --config ci --build_tests_only --config=${{ matrix.variant }} --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} 2>&1 | tee ${{ inputs.rmw }}.test.log
 
     # Also build/test whatever package(s) this PR actually touches, in case
     # they aren't part of the variant above -- see changed_packages' input
@@ -237,16 +262,16 @@ jobs:
           if grep -qxF "@${pkg}//..." "ros-${{ matrix.variant }}.txt"; then
             continue
           fi
-          if bazel query "@${pkg}//..." >/dev/null 2>&1; then
+          if bazel query ${{ inputs.bazel_flags }} "@${pkg}//..." >/dev/null 2>&1; then
             TARGETS="$TARGETS @${pkg}//..."
           else
             echo "Skipping @${pkg}//... (no targets found)"
           fi
         done
         if [ -n "$TARGETS" ]; then
-          if ! bazel build --config ci --build_tests_only $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.build.log; then
+          if ! bazel build ${{ inputs.bazel_flags }} --config ci --build_tests_only $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.build.log; then
             echo "::warning title=Build changed packages failed::Building changed packages ($TARGETS) tests failed, but will not block CI as some modules may be outside the supported collection."
-          elif ! bazel test --config ci --build_tests_only --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.test.log; then
+          elif ! bazel test ${{ inputs.bazel_flags }} --config ci --build_tests_only --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.test.log; then
             rc=${PIPESTATUS[0]}
             # Bazel exits with 4 when no test targets match the pattern,
             # which is expected for packages that don't declare any tests.
