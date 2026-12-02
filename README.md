@@ -294,6 +294,17 @@ One of our objectives is to provide the ability to compile small, portable C and
 2. At runtime the type adapter calls `dlopen` to load the typesupport shared library for the active middleware when it needs to transform serialized bytes on the wire to the language. We have modified this type adapter to first look for the symbols on the active binary, in case they were compiled statically into the binary.
 3. By default, when the `--@rosdistro//:rmw=...` flag is set, it configures the RMW implementation to a specific single middleware. The `RMW_IMPLEMENTATION` environment variable should not be used. This allows a ROS node that depends on `rclcpp`, which in turn depends on `rmw_implementation` transitively through `rcl`, to avoid having to dynamically open a shared library for its RMW implementation.
 
+## RTI Connext DDS
+
+`rmw_connextdds` is available on Linux (`x86_64` and `aarch64`), but RTI Connext DDS is proprietary software. ROS distributes RTI's Debian packages under the [RTI License Agreement](https://www.rti.com/terms), which allows only prototype, research and non-commercial use and prohibits redistribution. Nothing from RTI is downloaded until you accept that agreement by passing `--repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1`. Until then, everything that needs Connext is incompatible, so `bazel build //...` skips it.
+
+```
+$ bazel run --repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1 --@rosdistro//:rmw=rmw_connextdds \
+    @examples_rclcpp_minimal_publisher//:publisher_lambda
+```
+
+Once accepted, `rti_connext_dds_cmake_module` fetches only the Connext C API for the target CPU (hash-pinned against ROS's signed apt index), the RTI License Agreement (exported through `rules_license` as `@rti_connext_dds_cmake_module//:connextdds_license_agreement`), and the free non-commercial license file that ROS 2 ships for it. That license file is used unless you configure your own with `RTI_LICENSE_FILE`, `NDDSHOME`, `./rti_license.dat`, or a `dds.license.*` QoS property. With the default `--@rosdistro//:rmw=dynamic`, accepting the agreement also makes `RMW_IMPLEMENTATION=rmw_connextdds` available. Do not upload Connext builds to a shared remote cache, or bundle RTI's libraries into anything you distribute, unless your license from RTI allows it.
+
 ## Static compilation
 
 In the `examples` folder, [`examples/.bazelrc`](examples/.bazelrc) defines a `portable` configuration (`--config portable`) that links all ROS dependencies, middleware (`rmw_cyclonedds_cpp` by default), and message typesupports statically into a single executable with size optimizations, dead-code elimination, ThinLTO, and symbol stripping enabled:
