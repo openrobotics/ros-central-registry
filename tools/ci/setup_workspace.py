@@ -184,7 +184,6 @@ common --remote_cache_compression=true
 # Critical ROS environment variables needed at test-time.
 common --test_env=ROS_DISTRO="{distro}"
 common --test_env=ROS_HOME=".ros"
-common --test_env=RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
 common --test_env=LD_LIBRARY_PATH=lib
 common --test_env=DYLD_LIBRARY_PATH=lib
 common --test_env=TMPDIR={tmpdir}
@@ -193,7 +192,6 @@ common --test_env=QT_QPA_PLATFORM="offscreen"
 # Critical ROS environment variables needed at run-time.
 common --run_env=ROS_DISTRO="{distro}"
 common --run_env=ROS_HOME=".ros"
-common --run_env=RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
 common --run_env=LD_LIBRARY_PATH=lib
 common --run_env=DYLD_LIBRARY_PATH=lib
 common --run_env=TMPDIR={tmpdir}
