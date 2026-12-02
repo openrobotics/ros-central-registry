@@ -17,15 +17,16 @@ The <a href="https://bazel.ros.org">ROS Central Registry</a> provides <a href= "
   <thead>
     <tr>
       <th rowspan="2" align="left">Platform</th>
-      <th rowspan="2">desktop_full</th>
-      <th colspan="5">Tests</th>
+      <th align="center">Build</th>
+      <th colspan="5" align="center">Tests</th>
     </tr>
     <tr>
-      <th>FastDDS(s)</th>
-      <th>FastDDS(d)</th>
-      <th>CycloneDDS</th>
-      <th>Zenoh</th>
-      <th>RTI Connext</th>
+      <th align="center">desktop_full</th>
+      <th align="center">FastDDS(s)</th>
+      <th align="center">FastDDS(d)</th>
+      <th align="center">CycloneDDS</th>
+      <th align="center">Zenoh</th>
+      <th align="center">RTI Connext</th>
     </tr>
   </thead>
   <tbody>
