@@ -1,0 +1,29 @@
+--- a/test/rclcpp/test_time_source.cpp
++++ b/test/rclcpp/test_time_source.cpp
+@@ -19,6 +19,7 @@
+ #include <limits>
+ #include <memory>
+ #include <string>
++#include <thread>
+ 
+ #include "rcl/error_handling.h"
+ #include "rcl/time.h"
+@@ -132,6 +133,18 @@
+   bool expect_time_update = true)
+ {
+   auto clock_pub = node->create_publisher<rosgraph_msgs::msg::Clock>("clock", 10);
++
++  // Some RMWs (e.g. rmw_connextdds) match a new publisher with local subscriptions
++  // asynchronously, so a message published straight away can be dropped. When a /clock
++  // subscription is expected to exist, wait for it to match before publishing.
++  if (expect_time_update) {
++    const auto match_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
++    while (clock_pub->get_subscription_count() == 0 &&
++      std::chrono::steady_clock::now() < match_deadline)
++    {
++      std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++  }
+ 
+   for (int i = 0; i < 5; ++i) {
+     if (!rclcpp::ok()) {
