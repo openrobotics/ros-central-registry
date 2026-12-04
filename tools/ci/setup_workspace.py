@@ -184,7 +184,6 @@ common --remote_cache_compression=true
 # Critical ROS environment variables needed at test-time.
 common --test_env=ROS_DISTRO="{distro}"
 common --test_env=ROS_HOME=".ros"
-common --test_env=RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
 common --test_env=LD_LIBRARY_PATH=lib
 common --test_env=DYLD_LIBRARY_PATH=lib
 common --test_env=TMPDIR={tmpdir}
@@ -193,13 +192,23 @@ common --test_env=QT_QPA_PLATFORM="offscreen"
 # Critical ROS environment variables needed at run-time.
 common --run_env=ROS_DISTRO="{distro}"
 common --run_env=ROS_HOME=".ros"
-common --run_env=RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
 common --run_env=LD_LIBRARY_PATH=lib
 common --run_env=DYLD_LIBRARY_PATH=lib
 common --run_env=TMPDIR={tmpdir}
 common:linux --run_env=QT_QPA_PLATFORM="xcb"
 common:macos --run_env=QT_QPA_PLATFORM="cocoa"
 common:windows --run_env=QT_QPA_PLATFORM="windows"
+
+# macOS allows only a handful of SysV shared memory segments system-wide
+# (kern.sysv.shmmni=32, kern.sysv.shmmax=4MB), which RTI Connext DDS's SHMEM
+# transport exhausts as soon as a few participants run at once (e.g. tests in
+# parallel). Restrict rmw_connextdds to UDPv4 there with a default QoS profile,
+# rather than requiring kernel tweaks. Other RMWs ignore NDDS_QOS_PROFILES.
+# Bazel does not expand %workspace% in --test_env/--run_env, so this is the
+# absolute path setup_workspace wrote the profile to (re-run it if you move the
+# workspace).
+common:macos --test_env=NDDS_QOS_PROFILES={rti_qos_profiles}
+common:macos --run_env=NDDS_QOS_PROFILES={rti_qos_profiles}
 
 # Propagate select X11 variables through to the test sandbox, so that
 # any test that uses the display has access to it.
@@ -541,19 +550,75 @@ test:fuzztest --test_tag_filters=-nofuzztest
 """
 
 
-def render_bazelrc(distro: str, variants: str, tmpdir: str, remote_cache_write: bool = False) -> str:
+def render_bazelrc(
+    distro: str,
+    variants: str,
+    tmpdir: str,
+    remote_cache_write: bool = False,
+    workspace_dir: str = "/path/to/workspace",
+) -> str:
     """
     Fill in BAZELRC_TEMPLATE. remote_cache_write gates the two flags that
     require GCP credentials (--remote_upload_local_results=true and
     --google_default_credentials) -- see --remote-cache-write's help text.
+    workspace_dir is the absolute path of the generated workspace, where
+    RTI_QOS_PROFILES_FILE is written.
     """
     cache_write_config = (
         "common:ci --remote_upload_local_results=true\n"
         "common:ci --google_default_credentials"
     ) if remote_cache_write else ""
     return BAZELRC_TEMPLATE.format(
-        distro=distro, variants=variants, tmpdir=tmpdir, cache_write_config=cache_write_config
+        distro=distro,
+        variants=variants,
+        tmpdir=tmpdir,
+        cache_write_config=cache_write_config,
+        rti_qos_profiles=f"{workspace_dir}/{RTI_QOS_PROFILES_FILE}",
     )
+
+
+# RTI Connext DDS QoS profile file written to <workspace>/ and pointed to by
+# NDDS_QOS_PROFILES on macOS in .bazelrc (see BAZELRC_TEMPLATE).
+RTI_QOS_PROFILES_FILE = "rti_connext_dds_qos_profiles.xml"
+
+RTI_QOS_PROFILES_XML = """<?xml version="1.0"?>
+<!--
+  Copyright 2026 Open Source Robotics Foundation, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+
+  Default QoS for rmw_connextdds on macOS, loaded via NDDS_QOS_PROFILES (set
+  in .bazelrc). macOS allows only a handful of SysV shared memory segments
+  system-wide (kern.sysv.shmmni=32), which the SHMEM transport exhausts once a
+  few participants run at once, so only the UDPv4 transport is enabled.
+-->
+<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <qos_library name="rcr">
+    <qos_profile name="udpv4_only" base_name="BuiltinQosLib::Generic.Common" is_default_qos="true">
+      <domain_participant_qos>
+        <transport_builtin>
+          <mask>UDPv4</mask>
+        </transport_builtin>
+      </domain_participant_qos>
+    </qos_profile>
+  </qos_library>
+</dds>
+"""
+
+
+def render_rti_qos_profiles() -> str:
+    """Content for <workspace>/RTI_QOS_PROFILES_FILE (UDPv4-only Connext QoS)."""
+    return RTI_QOS_PROFILES_XML
 
 
 def get_copyright_header() -> str:
@@ -995,7 +1060,19 @@ register_toolchains(
         for variant_name in VARIANTS
     )
     with open(target_workspace / ".bazelrc", "w") as f:
-        f.write(render_bazelrc(distro, variants, tmpdir, args.remote_cache_write))
+        f.write(
+            render_bazelrc(
+                distro,
+                variants,
+                tmpdir,
+                args.remote_cache_write,
+                workspace_dir=str(target_workspace),
+            )
+        )
+
+    # Write the RTI Connext DDS QoS profiles that .bazelrc uses on macOS
+    with open(target_workspace / RTI_QOS_PROFILES_FILE, "w") as f:
+        f.write(render_rti_qos_profiles())
 
     # Write .bazelignore
     with open(target_workspace / ".bazelignore", "w") as f:

@@ -1,0 +1,66 @@
+--- a/src/rclpy/subscription.cpp
++++ b/src/rclpy/subscription.cpp
+@@ -36,6 +36,7 @@
+ #include "serialization.hpp"
+ #include "subscription.hpp"
+ #include "utils.hpp"
++#include "wakeup_socket.hpp"
+ #include "events_executor/rcl_support.hpp"
+ 
+ using pybind11::literals::operator""_a;
+@@ -93,7 +94,11 @@
+     [node](rcl_subscription_t * subscription)
+     {
+       // Intentionally capture node by copy so shared_ptr can be transferred to copies
+-      rcl_ret_t ret = rcl_subscription_fini(subscription, node.rcl_ptr());
++      rcl_ret_t ret;
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_subscription_fini(subscription, node.rcl_ptr());
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;
+@@ -257,10 +262,14 @@
+   rcl_event_callback_t callback,
+   const void * user_data)
+ {
+-  rcl_ret_t ret = rcl_subscription_set_on_new_message_callback(
+-    rcl_subscription_.get(),
+-    callback,
+-    user_data);
++  rcl_ret_t ret;
++  {
++    py::gil_scoped_release gil_release;
++    ret = rcl_subscription_set_on_new_message_callback(
++      rcl_subscription_.get(),
++      callback,
++      user_data);
++  }
+ 
+   if (RCL_RET_OK != ret) {
+     throw RCLError(std::string("Failed to set the on new message callback for subscription: ") +
+@@ -285,6 +294,12 @@
+     set_callback(nullptr, nullptr);
+     on_new_message_callback_ = nullptr;
+   }
++}
++
++void
++Subscription::set_on_new_message_wakeup(std::uintptr_t handle)
++{
++  set_on_new_message_callback([handle](size_t /*number_of_events*/) {send_wakeup_byte(handle);});
+ }
+ 
+ bool
+@@ -404,8 +419,8 @@
+     "get_publisher_count", &Subscription::get_publisher_count,
+     "Count the publishers from a subscription.")
+   .def(
+-    "set_on_new_message_callback", &Subscription::set_on_new_message_callback,
+-    py::arg("callback"))
++    "set_on_new_message_wakeup", &Subscription::set_on_new_message_wakeup,
++    py::arg("handle"))
+   .def("clear_on_new_message_callback", &Subscription::clear_on_new_message_callback)
+   .def("is_cft_supported", &Subscription::is_cft_supported,
+     "Check if subscription instance supports content filtering.")
