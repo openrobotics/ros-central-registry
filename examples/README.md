@@ -90,3 +90,29 @@ bazel run @rmw_zenoh_cpp//:rmw_zenohd
 ```
 
 Make sure to leave the router running in the background before starting your ROS 2 publisher and subscriber nodes.
+
+# Cross-compiling for Jetson
+
+We have existing profiles for Jetson boards...
+
+| Platform | JetPack / Ubuntu | Constraint | Verified `CppCompile` sysroot |
+| --- | --- | --- | --- |
+| `jetson_xavier` | JetPack 5 / Ubuntu 20.04 | `@llvm//constraints/libc:gnu.2.31` | `glibc_headers_aarch64-linux-gnu.2.31` |
+| `jetson_orin` | JetPack 6 / Ubuntu 22.04 | `@llvm//constraints/libc:gnu.2.35` | `glibc_headers_aarch64-linux-gnu.2.35` |
+| `jetson_thor` | JetPack 7 / Ubuntu 24.04 | `@llvm//constraints/libc:gnu.2.39` | `glibc_headers_aarch64-linux-gnu.2.39` |
+
+Here's how you statically cross-compile a publisher and subscriber for a Jetson Orin board:
+
+```
+# Cross-compile a portable publisher
+bazel build --config portable --platforms //platforms:jetson_orin //:example_ros_publisher_cc
+
+# Cross-compile a portable subscriber
+bazel build --config portable --platforms //platforms:jetson_orin //:example_ros_subscriber_cc
+
+# Send the publisher and subscriber to the board
+scp bazel-bin/example_ros_subscriber_cc <board_uri>
+scp bazel-bin/example_ros_subscriber_cc <board_uri>
+
+# SSH into the board and run them ...
+```
