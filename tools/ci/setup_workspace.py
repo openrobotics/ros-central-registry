@@ -20,6 +20,7 @@ import argparse
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List
 
@@ -234,6 +235,12 @@ common --incompatible_strict_action_env
 # binary consumes a lot of inodes for no benefit until the target is run.
 common --nobuild_runfile_links
 
+# Windows defaults to manifest-only runfiles, but the ROS runtime looks things
+# up on disk relative to the runfiles tree (ament index, plugin XML, and the
+# lib/ directory that LD_LIBRARY_PATH/PATH point at for DLLs loaded by name).
+# Materialise runfiles trees there too (still only when running/testing).
+common:windows --enable_runfiles
+
 # CI specific performance/reliability tweaks -- safe to use anywhere,
 # require no credentials (this is what forks get; see cache_write_config
 # below for the part that isn't safe on a fork). Keep repo_contents_cache
@@ -384,6 +391,33 @@ build:cuda --@rules_cuda//cuda:copts=--compress-all
 build:windows --host_per_file_copt=external/rules_(bison|m4)[^/]*/.*@-fms-extensions,-D_MODE_T_,-D_PID_T_,-D_SSIZE_T_DEFINED,-D_GL_M4_SYS_TYPES_H,-D_GL_EXTERN_INLINE_STDHEADER_BUG
 build:windows --per_file_copt=external/rules_(bison|m4)[^/]*/.*@-fms-extensions,-D_MODE_T_,-D_PID_T_,-D_SSIZE_T_DEFINED,-D_GL_M4_SYS_TYPES_H,-D_GL_EXTERN_INLINE_STDHEADER_BUG
 
+# MinGW-w64's <math.h> hides POSIX math constants (M_PI, M_PI_2, M_SQRT2, ...)
+# when __STRICT_ANSI__ is defined (as under -std=c++23) unless _USE_MATH_DEFINES
+# is set. Expose them on Windows to match Linux and macOS headers.
+build:windows --copt=-D_USE_MATH_DEFINES
+build:windows --host_copt=-D_USE_MATH_DEFINES
+
+# Spill compiler arguments to a @params response file on Windows hosts so
+# targets with deep transitive include/define lists don't exceed
+# CreateProcessW's 32767-character command-line limit.
+build:windows --features=compiler_param_file
+build:windows --host_features=compiler_param_file
+
+# rosdistro links protobuf as a shared library (//cc:protobuf). On Windows,
+# code that inlines protobuf's thread_local arena cache cannot reach it across
+# a DLL boundary (no TLS auto-import); PROTOBUF_USE_DLLS switches the headers
+# to the out-of-line accessors protobuf provides for DLL builds.
+build:windows --copt=-DPROTOBUF_USE_DLLS
+build:windows --host_copt=-DPROTOBUF_USE_DLLS
+
+# Disable Clang module-map layering_check and parse_headers on Windows, where
+# MinGW system headers and Windows platform shims trigger private header
+# diagnostics.
+build:windows --features=-layering_check
+build:windows --features=-parse_headers
+build:windows --host_features=-layering_check
+build:windows --host_features=-parse_headers
+
 # ld64's two-level namespace requires every undefined symbol in a .dylib to
 # be resolvable among the libraries passed directly to its link command.
 # Our rosidl-generated cc_shared_library targets commonly need symbols from
@@ -396,13 +430,19 @@ build:macos --host_linkopt=-Wl,-undefined,dynamic_lookup
 # Native Linux builds target glibc 2.34 on the host's CPU (see
 # platforms/BUILD.bazel). An unpinned Linux build carries
 # `libc:unconstrained`, which the @llvm toolchain maps to its 2.28 floor --
-# too old for the from-source Qt modules. macOS and Windows need no pin.
+# too old for the from-source Qt modules. macOS needs no pin; Windows is
+# pinned below.
 build:linux --platforms=//platforms:linux
 # Tests run on the first execution platform matching *all* of the target
 # platform's constraints (@bazel_tools//tools/test:default_test_toolchain_type).
 # The auto-detected host platform doesn't carry the libc:gnu.2.34 pin, so
 # without this every test fails with "No matching toolchain found".
 build:linux --extra_execution_platforms=//platforms:linux
+
+# Windows builds pin the MinGW ABI flavour (see platforms/BUILD.bazel) so that
+# Rust toolchains resolve; tests need a matching execution platform too.
+build:windows --platforms=//platforms:windows
+build:windows --extra_execution_platforms=//platforms:windows
 
 # Our hermetic macOS toolchain passes clang's SDK header search path via
 # "-isysroot <execroot-relative path>" (see the `llvm` module's
@@ -479,7 +519,13 @@ test --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 # loopback, so without this concurrently running tests would discover each
 # other's nodes. Under linux-sandbox each test already has a private loopback
 # and the wrapper is harmless. A ROS_DOMAIN_ID set by the test itself wins.
-test --run_under=@rosdistro//python:run_test_isolated
+test:linux --run_under=@rosdistro//python:run_test_isolated
+test:macos --run_under=@rosdistro//python:run_test_isolated
+# Bazel's Windows test runner (tw.exe) can only start a --run_under label's
+# executable if it is part of the test's own runfiles, which it never is, so
+# on Windows the wrapper is passed as an absolute command instead (written by
+# tools/ci/setup_workspace.py on Windows hosts; see windows_run_under()).
+{windows_run_under}
 
 # Don't allow a flaky test to fail the entire run.
 test:ci --flaky_test_attempts=3
@@ -550,19 +596,36 @@ test:fuzztest --test_tag_filters=-nofuzztest
 """
 
 
+def windows_run_under(python: str, script: str) -> str:
+    """The .bazelrc line running tests under run_test_isolated on Windows.
+
+    tw.exe resolves a relative --run_under executable through the test's
+    runfiles, which never contain the --run_under target, so on Windows the
+    wrapper has to be given as an absolute interpreter + script command (a
+    command containing '/' runs without a shell). The whole flag is quoted so
+    the .bazelrc parser keeps it as one argument; Bazel then shell-tokenizes
+    the value into the command and its options.
+    """
+    python = python.replace("\\", "/")
+    script = script.replace("\\", "/")
+    return f"test:windows \"--run_under='{python}' '{script}'\""
+
+
 def render_bazelrc(
     distro: str,
     variants: str,
     tmpdir: str,
     remote_cache_write: bool = False,
     workspace_dir: str = "/path/to/workspace",
+    windows_run_under: str = "",
 ) -> str:
     """
     Fill in BAZELRC_TEMPLATE. remote_cache_write gates the two flags that
     require GCP credentials (--remote_upload_local_results=true and
     --google_default_credentials) -- see --remote-cache-write's help text.
     workspace_dir is the absolute path of the generated workspace, where
-    RTI_QOS_PROFILES_FILE is written.
+    RTI_QOS_PROFILES_FILE is written. windows_run_under is the line produced
+    by windows_run_under() (empty when not generating on a Windows host).
     """
     cache_write_config = (
         "common:ci --remote_upload_local_results=true\n"
@@ -574,6 +637,7 @@ def render_bazelrc(
         tmpdir=tmpdir,
         cache_write_config=cache_write_config,
         rti_qos_profiles=f"{workspace_dir}/{RTI_QOS_PROFILES_FILE}",
+        windows_run_under=windows_run_under,
     )
 
 
@@ -650,8 +714,8 @@ PLATFORMS_BUILD = """# Native Linux platform.
 # (auto-applied on Linux by --enable_platform_specific_config); it is
 # equivalent to @llvm//platforms:linux_<host-arch>_gnu.2.34.
 #
-# macOS and Windows need no counterpart: all other @llvm constraint settings
-# have defaults, so @platforms//host already resolves correctly there.
+# macOS needs no counterpart: all other @llvm constraint settings have
+# defaults, so @platforms//host already resolves correctly there.
 
 platform(
     name = "linux",
@@ -661,11 +725,29 @@ platform(
     parents = ["@platforms//host"],
     visibility = ["//visibility:public"],
 )
+
+# Native Windows platform.
+#
+# The @llvm Windows toolchain is MinGW (GNU driver, MinGW-w64 headers, UCRT),
+# but an unpinned Windows build carries `windows/abi:unconstrained`, which no
+# Rust toolchain matches (rules_rs keys its Windows toolchains on the ABI).
+# State the LLVM-flavoured MinGW ABI explicitly so Rust code (zenoh-c, ...)
+# builds for x86_64-pc-windows-gnullvm against the same CRT as the C++ code.
+# Selected via `build:windows --platforms=//platforms:windows` in .bazelrc.
+
+platform(
+    name = "windows",
+    constraint_values = [
+        "@llvm//constraints/windows/abi:gnullvm",
+    ],
+    parents = ["@platforms//host"],
+    visibility = ["//visibility:public"],
+)
 """
 
 
 def render_platforms_build_file() -> str:
-    """BUILD.bazel content for <workspace>/platforms/ (glibc-pinned Linux)."""
+    """BUILD.bazel content for <workspace>/platforms/ (pinned Linux/Windows)."""
     return get_copyright_header() + "\n" + PLATFORMS_BUILD
 
 
@@ -797,7 +879,13 @@ def main():
     )
     args = parser.parse_args()
 
-    tmpdir = args.tmpdir or os.environ.get("TMPDIR") or "/tmp"
+    tmpdir = args.tmpdir or os.environ.get("TMPDIR")
+    if not tmpdir:
+        # Windows has no /tmp; use the user's temp dir (forward slashes so
+        # the value survives .bazelrc tokenization unescaped).
+        tmpdir = (
+            tempfile.gettempdir().replace("\\", "/") if os.name == "nt" else "/tmp"
+        )
 
     # Locate directories
     workspace_root = Path(
@@ -883,14 +971,14 @@ def main():
 
 # BCR deps
 
-bazel_dep(name = "llvm", version = "0.8.25.rcr.0")
+bazel_dep(name = "llvm", version = "0.8.25.rcr.1")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "36.2")
-bazel_dep(name = "rules_cc", version = "0.2.26.rcr.0")
+bazel_dep(name = "rules_cc", version = "0.2.26.rcr.1")
 bazel_dep(name = "rules_cuda", version = "0.3.0.rcr.0")
 bazel_dep(name = "rules_go", version = "0.60.0")
-bazel_dep(name = "rules_python", version = "2.4.5")
-bazel_dep(name = "rules_rs", version = "0.1.0")
+bazel_dep(name = "rules_python", version = "2.4.5.rcr.0")
+bazel_dep(name = "rules_rs", version = "0.1.0.rcr.0")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 
 # Patched third-party modules (zlib_shared, LINKABLE_MORE_THAN_ONCE tags, the
@@ -1059,6 +1147,21 @@ register_toolchains(
         f"common:{variant_name} --target_pattern_file=ros-{variant_name}.txt"
         for variant_name in VARIANTS
     )
+    run_under_windows = ""
+    if os.name == "nt":
+        # The interpreter running this script (the hermetic rules_python one;
+        # _base_executable sees through a venv) and rosdistro's wrapper from
+        # the rosdistro version this workspace resolves.
+        rosdistro_version = overrides.get("rosdistro", packages.get("rosdistro"))
+        run_under_windows = windows_run_under(
+            getattr(sys, "_base_executable", sys.executable),
+            str(modules_dir / "rosdistro" / rosdistro_version / "overlay" / "python" / "run_test_isolated.py"),
+        )
+        # Runfiles trees (common:windows --enable_runfiles) are file copies
+        # unless Bazel may create symlinks, and copies are not refreshed when
+        # only a file's content changes. Use real symlinks (needs Developer
+        # Mode or an elevated shell, as on CI runners).
+        run_under_windows = "startup --windows_enable_symlinks\n" + run_under_windows
     with open(target_workspace / ".bazelrc", "w") as f:
         f.write(
             render_bazelrc(
@@ -1067,6 +1170,7 @@ register_toolchains(
                 tmpdir,
                 args.remote_cache_write,
                 workspace_dir=str(target_workspace),
+                windows_run_under=run_under_windows,
             )
         )
 
