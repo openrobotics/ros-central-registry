@@ -23,6 +23,14 @@ package(
     default_visibility = ["//visibility:public"],
 )
 
+# Windows with the MinGW (GNU-driver) clang toolchain, as opposed to MSVC. A
+# strict specialization of @platforms//os:windows, so selects may list both.
+config_setting(
+    name = "windows_mingw",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {"@bazel_tools//tools/cpp:compiler": "clang"},
+)
+
 license(
     name = "license",
     license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
@@ -178,6 +186,12 @@ cc_library(
         "src/rclpy/wakeup_socket.hpp",
     ],
     includes = ["src/rclpy"],
+    # wakeup_socket.cpp uses Winsock on Windows.
+    linkopts = select({
+        ":windows_mingw": ["-lws2_32"],
+        "@platforms//os:windows": ["ws2_32.lib"],
+        "//conditions:default": [],
+    }),
     deps = DEPENDENCIES.values() + [
         "@rosdistro//cc:pybind11",
         "@rules_python//python/cc:current_py_cc_headers",
@@ -186,8 +200,18 @@ cc_library(
 
 cc_shared_library(
     name = "rclpy_bindings",
+    # On Windows the dependencies' headers declare their APIs dllimport, which
+    # only their DLLs (import libraries) can satisfy, so link them dynamically.
+    dynamic_deps = select({
+        "@platforms//os:windows": DEPENDENCIES.keys(),
+        "//conditions:default": [],
+    }),
     exports_filter = ["//:__subpackages__"],
-    shared_lib_name = "rclpy/_rclpy_pybind11.so",
+    shared_lib_name = select({
+        # Python only imports extension modules named *.pyd on Windows.
+        "@platforms//os:windows": "rclpy/_rclpy_pybind11.pyd",
+        "//conditions:default": "rclpy/_rclpy_pybind11.so",
+    }),
     user_link_flags = select({
         "@platforms//os:osx": [
             "-undefined",

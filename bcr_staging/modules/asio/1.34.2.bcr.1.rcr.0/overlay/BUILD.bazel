@@ -1,0 +1,73 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# Windows with the MinGW (GNU-driver) clang toolchain, as opposed to MSVC
+# (cl.exe / clang-cl). A strict specialization of @platforms//os:windows, so
+# selects may list both.
+config_setting(
+    name = "windows_mingw",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {"@bazel_tools//tools/cpp:compiler": "clang"},
+)
+
+_COPTS = select({
+    ":windows_mingw": [
+        "-include",
+        "winsock2.h",
+    ],
+    "@platforms//os:windows": ["/FIwinsock2.h"],
+    "//conditions:default": [],
+})
+
+_LINKOPTS = select({
+    ":windows_mingw": [
+        "-lbcrypt",
+        "-lmswsock",
+        "-lws2_32",
+    ],
+    "//conditions:default": [],
+})
+
+_LOCAL_DEFINES = [
+    "ASIO_SEPARATE_COMPILATION",
+] + select({
+    "@platforms//os:windows": ["WIN32_LEAN_AND_MEAN"],
+    "//conditions:default": [],
+})
+
+# Under MinGW asio only enables thread support (ASIO_HAS_THREADS) once some
+# CRT header has defined _MT, so whether it is on depends on include order:
+# translation units then disagree on the layout of asio::detail::mutex and
+# everything embedding it (e.g. service_registry), and io_context crashes.
+# Pin it for every user of the headers.
+_DEFINES = select({
+    ":windows_mingw": ["ASIO_HAS_THREADS=1"],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "asio_no_openssl",
+    srcs = ["asio/src/asio.cpp"],
+    hdrs = glob([
+        "asio/include/**/*.hpp",
+        "asio/include/**/*.ipp",
+    ]),
+    copts = _COPTS,
+    defines = _DEFINES,
+    includes = ["asio/include"],
+    linkopts = _LINKOPTS,
+    local_defines = _LOCAL_DEFINES,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "asio",
+    srcs = ["asio/src/asio_ssl.cpp"],
+    copts = _COPTS,
+    linkopts = _LINKOPTS,
+    local_defines = _LOCAL_DEFINES,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":asio_no_openssl",
+        "@openssl//:ssl",
+    ],
+)
