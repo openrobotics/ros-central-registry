@@ -133,7 +133,7 @@ jobs:
         bazelrc: |
           common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
           startup --host_jvm_args=-Xmx${{ runner.os == 'macOS' && '3g' || '8g' }}
-          ${{ runner.os == 'Windows' && 'startup --output_user_root=C:/b' || '' }}
+          ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
 
     # Prepare the bazel workspace
     - name: Prepare workspace
@@ -142,6 +142,18 @@ jobs:
       run: |
         bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
             ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
+
+    # Bazel exits with code 37 without printing anything when its server
+    # fails to start or crashes; its own logs say why.
+    - name: Print Bazel server logs (Windows)
+      if: failure() && runner.os == 'Windows'
+      working-directory: .
+      run: |
+        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
+          [ -f "$f" ] || continue
+          echo "===== $f"
+          tail -n 200 "$f"
+        done
 
     # Analyze first (loading + analysis only, no actions executed) so that
     # module-resolution, BUILD-file and dependency errors fail in their own
