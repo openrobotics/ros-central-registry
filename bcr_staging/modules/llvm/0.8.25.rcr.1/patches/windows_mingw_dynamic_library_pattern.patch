@@ -1,0 +1,93 @@
+diff --git a/3rd_party/llvm-project/x.x/libcxx/libcxx.BUILD.bazel b/3rd_party/llvm-project/x.x/libcxx/libcxx.BUILD.bazel
+--- a/3rd_party/llvm-project/x.x/libcxx/libcxx.BUILD.bazel
++++ b/3rd_party/llvm-project/x.x/libcxx/libcxx.BUILD.bazel
+@@ -184,7 +184,7 @@
+                   # static libc++, including for ordinary /MD consumers.
+                   # Public headers are configured outside the runtime build's
+                   # linkmode transition, so encode that route contract here.
+-                  ":windows_msvc": _CONFIG_SITE_WINDOWS_MSVC_STATIC_LIBCXX_LINES,
++                  "@platforms//os:windows": _CONFIG_SITE_WINDOWS_MSVC_STATIC_LIBCXX_LINES,
+                   "//conditions:default": [],
+               }) +
+               select({
+diff --git a/toolchain/BUILD.bazel b/toolchain/BUILD.bazel
+--- a/toolchain/BUILD.bazel
++++ b/toolchain/BUILD.bazel
+@@ -522,6 +522,14 @@
+ )
+ 
+ cc_artifact_name_pattern(
++    name = "windows_mingw_dynamic_library_pattern",
++    category = "@rules_cc//cc/toolchains/artifacts:dynamic_library",
++    extension = ".dll",
++    prefix = "lib",
++    visibility = ["//visibility:public"],
++)
++
++cc_artifact_name_pattern(
+     name = "windows_interface_library_pattern",
+     category = "@rules_cc//cc/toolchains/artifacts:interface_library",
+     extension = ".if.lib",
+diff --git a/toolchain/cc_toolchain.bzl b/toolchain/cc_toolchain.bzl
+--- a/toolchain/cc_toolchain.bzl
++++ b/toolchain/cc_toolchain.bzl
+@@ -160,6 +160,7 @@
+                 "@llvm//toolchain/features/runtime_library_search_directories:feature",
+                 "@rules_cc//cc/toolchains/args/def_file:def_file",
+                 "@llvm//toolchain/features:targets_windows",
++                "@llvm//toolchain/features:mingw_export_all_symbols",
+             ],
+             "@platforms//os:uefi": [],
+             "@platforms//os:none": [],
+@@ -325,6 +326,7 @@
+             ],
+             "@platforms//os:windows": [
+                 "@llvm//toolchain:windows_executable_pattern",
++                "@llvm//toolchain:windows_mingw_dynamic_library_pattern",
+             ],
+             "//conditions:default": [],
+         }),
+diff --git a/toolchain/args/windows/mingw/BUILD.bazel b/toolchain/args/windows/mingw/BUILD.bazel
+--- a/toolchain/args/windows/mingw/BUILD.bazel
++++ b/toolchain/args/windows/mingw/BUILD.bazel
+@@ -69,6 +69,13 @@
+     args = ["-Wl,--no-insert-timestamp"],
+ )
+ 
++cc_args(
++    name = "export_all_symbols_link_flags",
++    actions = ["@rules_cc//cc/toolchains/actions:dynamic_library_link_actions"],
++    args = ["-Wl,--export-all-symbols"],
++    visibility = ["//visibility:public"],
++)
++
+ cc_args_list(
+     name = "default_libs",
+     args = [
+diff --git a/toolchain/features/BUILD.bazel b/toolchain/features/BUILD.bazel
+--- a/toolchain/features/BUILD.bazel
++++ b/toolchain/features/BUILD.bazel
+@@ -134,6 +134,15 @@
+     name = "targets_windows",
+     feature_name = "targets_windows",
+     implies = [":copy_dynamic_libraries_to_binary"],
++)
++
++cc_feature(
++    name = "mingw_export_all_symbols",
++    args = select({
++        "//constraints/windows/abi:msvc": [],
++        "//conditions:default": ["//toolchain/args/windows/mingw:export_all_symbols_link_flags"],
++    }),
++    feature_name = "mingw_export_all_symbols",
+ )
+ 
+ cc_feature(
+@@ -711,6 +720,7 @@
+         "@platforms//os:windows": [
+             ":copy_dynamic_libraries_to_binary",
+             "@rules_cc//cc/toolchains/args/def_file:def_file",
++            ":mingw_export_all_symbols",
+             ":no_windows_export_all_symbols",
+             ":targets_windows",
+             ":windows_export_all_symbols",

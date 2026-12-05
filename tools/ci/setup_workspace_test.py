@@ -107,7 +107,22 @@ class TestRenderBazelrc(unittest.TestCase):
 
     def test_tests_run_concurrently_in_sandbox_with_isolated_domains(self):
         content = setup_workspace.render_bazelrc("lyrical", "", "/tmp")
-        self.assertIn("test --run_under=@rosdistro//python:run_test_isolated\n", content)
+        self.assertIn("test:linux --run_under=@rosdistro//python:run_test_isolated\n", content)
+        self.assertIn("test:macos --run_under=@rosdistro//python:run_test_isolated\n", content)
+        self.assertNotIn("test --run_under=", content)
+        self.assertNotIn("test:windows --run_under", content)
+
+    def test_windows_run_under_is_absolute_quoted_command(self):
+        line = setup_workspace.windows_run_under(
+            "C:\\py\\python.exe", "C:\\repo\\modules\\rosdistro\\v\\overlay\\python\\run_test_isolated.py"
+        )
+        self.assertEqual(
+            line,
+            "test:windows \"--run_under='C:/py/python.exe' -E "
+            "'C:/repo/modules/rosdistro/v/overlay/python/run_test_isolated.py'\"",
+        )
+        content = setup_workspace.render_bazelrc("lyrical", "", "/tmp", windows_run_under=line)
+        self.assertIn(line + "\n", content)
         self.assertNotIn("--local_test_jobs", content)
         self.assertNotIn("--test_strategy=exclusive", content)
         self.assertNotIn("--strategy=TestRunner=standalone", content)

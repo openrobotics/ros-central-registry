@@ -49,6 +49,8 @@ jobs:
       id-token: write
     name: build_${{ matrix.ros }}_${{ matrix.variant }}_${{ matrix.bazel }}_${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # Windows on arm64 has not been validated yet: report it, but don't block.
+    continue-on-error: ${{ matrix.os == 'windows-11-arm' }}
     defaults:
       run:
         working-directory: workspace
@@ -63,7 +65,7 @@ jobs:
         - lyrical.2026-10-05.rcr.1
         variant:
         - desktop_full
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') }}
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025", "windows-11-arm"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025", "windows-11-arm"]') }}
     steps:
 
     # Pin Xcode explicitly on macOS runners.
@@ -129,8 +131,9 @@ jobs:
         # .bazelrc); without it the JVM would default to 25% of RAM, which is
         # too small to analyze the distribution.
         bazelrc: |
-          common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
+          common --repo_contents_cache=${{ runner.os == 'Windows' && 'D:/a/_temp' || runner.temp }}/repo_contents_cache
           startup --host_jvm_args=-Xmx${{ runner.os == 'macOS' && '3g' || '8g' }}
+          ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
 
     # Prepare the bazel workspace
     - name: Prepare workspace
@@ -153,6 +156,21 @@ jobs:
       id: build
       run: |
         bazel build --config ci --config=${{ matrix.variant }} 2>&1 | tee build.log
+
+    # Bazel exits with code 37 without printing anything when its server
+    # fails to start or crashes; its own logs say why.
+    - name: Print Bazel server logs (Windows)
+      if: failure() && runner.os == 'Windows'
+      working-directory: workspace
+      run: |
+        find D:/b -maxdepth 3 2>/dev/null | head -50 || true
+        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
+          [ -f "$f" ] || continue
+          echo "===== $f"
+          tail -n 200 "$f"
+        done
+        echo "===== bazel --client_debug info"
+        bazel --client_debug info 2>&1 | tail -n 100 || true
 
     # Build whatever package(s) this PR actually touches, in case they
     # aren't part of the variant above -- see changed_packages' input docs.
