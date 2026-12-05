@@ -58,6 +58,24 @@ The <a href="https://bazel.ros.org">ROS Central Registry</a> provides <a href= "
       <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_macos-26_test_rmw_zenoh_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_macos-26_test_rmw_zenoh_cpp.json"/></td>
       <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_macos-26_test_rmw_connextdds.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_macos-26_test_rmw_connextdds.json"/></td>
     </tr>
+    <tr>
+      <td>windows-2025</td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-2025_build.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-2025_build.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-2025_test_rmw_fastrtps_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-2025_test_rmw_fastrtps_cpp.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-2025_test_rmw_fastrtps_dynamic_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-2025_test_rmw_fastrtps_dynamic_cpp.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-2025_test_rmw_cyclonedds_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-2025_test_rmw_cyclonedds_cpp.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-2025_test_rmw_zenoh_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-2025_test_rmw_zenoh_cpp.json"/></td>
+      <td align="center">n/a</td>
+    </tr>
+    <tr>
+      <td>windows-11-arm</td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_build.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_build.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_fastrtps_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_fastrtps_cpp.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_fastrtps_dynamic_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_fastrtps_dynamic_cpp.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_cyclonedds_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_cyclonedds_cpp.json"/></td>
+      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_zenoh_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_zenoh_cpp.json"/></td>
+      <td align="center">n/a</td>
+    </tr>
   </tbody>
 </table>
 
@@ -104,6 +122,30 @@ For high-precision coding and benchmarks on macOS, timer coalescing can introduc
 sudo sysctl -w kern.timer.coalescing_enabled=0
 <run tests>
 sudo sysctl -w kern.timer.coalescing_enabled=1
+```
+
+## Windows 11 (amd64 or arm64)
+
+Windows builds use the same hermetic LLVM/clang toolchain, targeting MinGW-w64 (UCRT), so you do not need Visual Studio or MSVC. arm64 support is still experimental and is not yet validated in CI.
+
+Install [Git for Windows](https://gitforwindows.org/), which provides the `bash` that Bazel uses for genrules, and bazelisk:
+
+```powershell
+winget install --id Git.Git
+winget install --id Bazel.Bazelisk
+```
+
+Enable long paths, and keep Bazel's output tree short, since Windows limits most paths to 260 characters. For example, add this to your user `.bazelrc` (`%USERPROFILE%\.bazelrc`):
+
+```
+startup --output_user_root=C:/b
+```
+
+and run once, from an elevated prompt:
+
+```powershell
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force
+git config --system core.longpaths true
 ```
 
 # Verify your setup
@@ -338,7 +380,7 @@ One of our objectives is to provide the ability to compile small, portable C and
 
 ## RTI Connext DDS
 
-`rmw_connextdds` is available on Linux (`x86_64` and `aarch64`) and macOS (`arm64`), but RTI Connext DDS is proprietary software. ROS distributes RTI's Debian packages under the [RTI License Agreement](https://www.rti.com/terms), which allows only prototype, research and non-commercial use and prohibits redistribution. Nothing from RTI is downloaded until you accept that agreement by passing `--repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1`. Until then, everything that needs Connext is incompatible, so `bazel build //...` skips it.
+`rmw_connextdds` is available on Linux (`x86_64` and `aarch64`) and macOS (`arm64`), not on Windows. RTI Connext DDS is proprietary software. ROS distributes RTI's Debian packages under the [RTI License Agreement](https://www.rti.com/terms), which allows only prototype, research and non-commercial use and prohibits redistribution. Nothing from RTI is downloaded until you accept that agreement by passing `--repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1`. Until then, everything that needs Connext is incompatible, so `bazel build //...` skips it.
 
 ```
 $ bazel run --repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1 --@rosdistro//:rmw=rmw_connextdds \
