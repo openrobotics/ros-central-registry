@@ -35,16 +35,32 @@ def _launch_deps_impl(ctx):
             pkg_name = dep.label.workspace_name.removesuffix("+")
             if not pkg_name:
                 pkg_name = ctx.label.workspace_name.removesuffix("+")
-            names = {exec_file.basename: True}
-            target_basename = dep.label.name.rsplit("/", 1)[-1]
+
+            # On Windows an executable is `<name>.exe`. For a py_binary that
+            # file is a launcher which runs Python on its own path minus
+            # `.exe`, i.e. on the bootstrap script Bazel emits next to it, so
+            # `<dir>/<name>` must be that script rather than another copy of
+            # the launcher.
+            is_exe = exec_file.extension == "exe"
+            stem = exec_file.basename.removesuffix(".exe") if is_exe else exec_file.basename
+            companion = exec_file
+            if is_exe:
+                for f in dep[DefaultInfo].default_runfiles.files.to_list():
+                    if f.dirname == exec_file.dirname and f.basename == stem:
+                        companion = f
+                        break
+            names = {stem: True}
+            target_basename = dep.label.name.rsplit("/", 1)[-1].removesuffix(".exe")
             if target_basename:
                 names[target_basename] = True
                 if pkg_name and target_basename == pkg_name + "_main":
                     names[pkg_name] = True
             for n in names:
-                symlinks["bin/" + n] = exec_file
-                if pkg_name:
-                    symlinks["lib/" + pkg_name + "/" + n] = exec_file
+                dirs = ["bin/"] + (["lib/" + pkg_name + "/"] if pkg_name else [])
+                for d in dirs:
+                    symlinks[d + n] = companion
+                    if is_exe:
+                        symlinks[d + n + ".exe"] = exec_file
     return [
         py_info,
         DefaultInfo(
