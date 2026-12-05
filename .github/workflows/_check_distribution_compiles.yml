@@ -143,21 +143,6 @@ jobs:
         bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
             ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
 
-    # Bazel exits with code 37 without printing anything when its server
-    # fails to start or crashes; its own logs say why.
-    - name: Print Bazel server logs (Windows)
-      if: failure() && runner.os == 'Windows'
-      working-directory: .
-      run: |
-        find D:/b -maxdepth 3 2>/dev/null | head -50 || true
-        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
-          [ -f "$f" ] || continue
-          echo "===== $f"
-          tail -n 200 "$f"
-        done
-        echo "===== bazel --client_debug info"
-        bazel --client_debug info 2>&1 | tail -n 100 || true
-
     # Analyze first (loading + analysis only, no actions executed) so that
     # module-resolution, BUILD-file and dependency errors fail in their own
     # step, separately from compile/link failures in the build step below.
@@ -171,6 +156,21 @@ jobs:
       id: build
       run: |
         bazel build --config ci --config=${{ matrix.variant }} 2>&1 | tee build.log
+
+    # Bazel exits with code 37 without printing anything when its server
+    # fails to start or crashes; its own logs say why.
+    - name: Print Bazel server logs (Windows)
+      if: failure() && runner.os == 'Windows'
+      working-directory: workspace
+      run: |
+        find D:/b -maxdepth 3 2>/dev/null | head -50 || true
+        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
+          [ -f "$f" ] || continue
+          echo "===== $f"
+          tail -n 200 "$f"
+        done
+        echo "===== bazel --client_debug info"
+        bazel --client_debug info 2>&1 | tail -n 100 || true
 
     # Build whatever package(s) this PR actually touches, in case they
     # aren't part of the variant above -- see changed_packages' input docs.
