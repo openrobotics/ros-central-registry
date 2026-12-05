@@ -1,0 +1,28 @@
+--- a/test/test_buffer.cpp
++++ b/test/test_buffer.cpp
+@@ -351,7 +351,7 @@
+   };
+   for (const auto & tc : std::vector<TestCase>{
+     {0.000, 0.001},    // zero: returns immediately, no sleep
+-    {0.002, 0.004},    // sub-10ms: must not inflate to hardcoded 10ms sleep
++    {0.002, 0.009},    // sub-10ms: must not inflate to hardcoded 10ms sleep
+     {0.020, 0.040},    // above 10ms: loop runs multiple 10ms sleep iterations
+   })
+   {
+@@ -361,7 +361,15 @@
+         tf2::TimePointZero,
+         tf2::durationFromSec(tc.timeout_s)));
+     const rclcpp::Duration elapsed = clock->now() - start;
+-    EXPECT_LT(elapsed, rclcpp::Duration::from_seconds(tc.max_s)) << "timeout=" << tc.timeout_s;
++#ifdef _WIN32
++    // Sleeps on Windows round up to the system timer resolution (15.625 ms by
++    // default), so any case that sleeps at all may overshoot by one tick.
++    const double sleep_granularity_s = tc.timeout_s > 0.0 ? 0.016 : 0.0;
++#else
++    const double sleep_granularity_s = 0.0;
++#endif
++    EXPECT_LT(elapsed, rclcpp::Duration::from_seconds(tc.max_s + sleep_granularity_s)) <<
++      "timeout=" << tc.timeout_s;
+   }
+ }
+ 

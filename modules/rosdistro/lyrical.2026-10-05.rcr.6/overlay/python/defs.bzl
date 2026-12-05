@@ -127,15 +127,27 @@ def py_pytest(name, srcs, deps = [], args = [], **kwargs):
 
 def _wheel_binary_impl(ctx):
     suffix = "/site-packages/" + ctx.attr.path
+
+    # Windows wheels ship the native binary with a ".exe" extension (e.g.
+    # clang_format/data/bin/clang-format.exe), so match either form.
+    suffixes = [suffix, suffix + ".exe"]
     files = ctx.attr.pkg[DefaultInfo].default_runfiles.files.to_list()
-    matches = [f for f in files if f.short_path.endswith(suffix)]
+    matches = [
+        f
+        for f in files
+        if any([f.short_path.endswith(s) for s in suffixes])
+    ]
     if len(matches) != 1:
-        fail("Expected exactly one file ending in '%s' in %s, found %d" % (
+        fail("Expected exactly one file ending in '%s' (or '%s.exe') in %s, found %d" % (
+            suffix,
             suffix,
             ctx.attr.pkg.label,
             len(matches),
         ))
-    out = ctx.actions.declare_file(ctx.label.name)
+
+    # Preserve the binary's own basename so the ".exe" extension (required for
+    # Windows to treat the file as executable) is kept on the output.
+    out = ctx.actions.declare_file(matches[0].basename)
     ctx.actions.symlink(output = out, target_file = matches[0], is_executable = True)
     return [DefaultInfo(
         executable = out,

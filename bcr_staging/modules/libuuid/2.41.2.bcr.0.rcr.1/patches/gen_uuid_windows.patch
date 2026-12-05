@@ -1,0 +1,36 @@
+--- a/libuuid/src/gen_uuid.c
++++ b/libuuid/src/gen_uuid.c
+@@ -98,6 +98,23 @@
+ 
+ 
+ #ifdef _WIN32
++/* Windows has no BSD file locking; the clock-state file is only advisory,
++ * so make flock() a no-op there (LOCK_EX attempt "succeeds", LOCK_UN is a
++ * no-op). */
++# ifndef LOCK_EX
++#  define LOCK_EX 0
++# endif
++# ifndef LOCK_UN
++#  define LOCK_UN 0
++# endif
++# ifndef flock
++#  define flock(fd, op) (0)
++# endif
++#endif
++
++/* clang-mingw already declares (and provides) gettimeofday via <time.h>, so
++ * only the MSVC build needs this FILETIME-based shim. */
++#if defined(_WIN32) && !defined(__MINGW32__)
+ static void gettimeofday (struct timeval *tv, void *dummy)
+ {
+ 	FILETIME	ftime;
+@@ -114,7 +131,9 @@
+ 	tv->tv_sec = n / 1000000;
+ 	tv->tv_usec = n % 1000000;
+ }
++#endif
+ 
++#ifdef _WIN32
+ static int getuid (void)
+ {
+ 	return 1;

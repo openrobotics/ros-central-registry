@@ -118,7 +118,7 @@ class TestRenderBazelrc(unittest.TestCase):
         )
         self.assertEqual(
             line,
-            "test:windows \"--run_under='C:/py/python.exe' "
+            "test:windows \"--run_under='C:/py/python.exe' -E "
             "'C:/repo/modules/rosdistro/v/overlay/python/run_test_isolated.py'\"",
         )
         content = setup_workspace.render_bazelrc("lyrical", "", "/tmp", windows_run_under=line)

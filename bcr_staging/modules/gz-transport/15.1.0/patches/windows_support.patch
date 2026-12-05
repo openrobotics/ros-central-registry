@@ -1,0 +1,37 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -28,7 +28,12 @@
+     name = "Config",
+     src = "include/gz/transport/config.hh.in",
+     out = "include/gz/transport/config.hh",
+-    defines = ["HAVE_IFADDRS=1"],
++    # <ifaddrs.h> is POSIX-only; NetUtils.cc has a GetAdaptersAddresses path
++    # for Windows.
++    defines = select({
++        "@platforms//os:windows": [],
++        "//conditions:default": ["HAVE_IFADDRS=1"],
++    }),
+     package_xml = "package.xml",
+ )
+ 
+@@ -76,6 +81,20 @@
+         "-layering_check",
+     ],
+     includes = ["include"],
++    # NetUtils.cc and Uuid.cc call Winsock, IP Helper, GetUserName and
++    # UuidCreate directly on Windows.
++    linkopts = select({
++        "@platforms//os:windows": [
++            "-lws2_32",
++            "-liphlpapi",
++            "-ladvapi32",
++            "-lrpcrt4",
++            # libzmq (MinGW) names its threads through winpthreads but its BCR
++            # module only declares MSVC/GCC system libraries.
++            "-lpthread",
++        ],
++        "//conditions:default": [],
++    }),
+     visibility = ["//visibility:public"],
+     deps = [
+         "@com_google_protobuf//:protobuf",

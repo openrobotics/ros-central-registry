@@ -81,6 +81,17 @@ def resolve_test_binary(path):
     return path
 
 
+def short_name(path):
+    """The 8.3 short name of an existing path, or the path itself."""
+    import ctypes
+
+    path = os.path.abspath(path)
+    buf = ctypes.create_unicode_buffer(32768)
+    if ctypes.windll.kernel32.GetShortPathNameW("\\\\?\\" + path, buf, len(buf)):
+        return buf.value[4:] if buf.value.startswith("\\\\?\\") else buf.value
+    return path
+
+
 def short_path(path):
     """CreateProcess cannot start executables with paths of MAX_PATH or more.
 
@@ -88,14 +99,7 @@ def short_path(path):
     falling back to the file's 8.3 short name.
     """
     path = os.path.abspath(path)
-    if len(path) < 260:
-        return path
-    import ctypes
-
-    buf = ctypes.create_unicode_buffer(32768)
-    if ctypes.windll.kernel32.GetShortPathNameW("\\\\?\\" + path, buf, len(buf)):
-        return buf.value[4:] if buf.value.startswith("\\\\?\\") else buf.value
-    return path
+    return path if len(path) < 260 else short_name(path)
 
 
 def main(argv):
@@ -122,6 +126,16 @@ def main(argv):
         lib = os.path.abspath("lib")
         if os.path.isdir(lib):
             os.environ["PATH"] = lib + os.pathsep + os.environ.get("PATH", "")
+        # Programs that embed Python get PYTHONHOME pointed at the hermetic
+        # runtime (see e.g. rclpy's test_python_allocator). Their pythonXY.dll
+        # is an import of the runtime's (system_provided) interface library,
+        # so Bazel does not copy it next to the program: it lives in the
+        # runtime's root directory, which is PYTHONHOME.
+        python_home = os.environ.get("PYTHONHOME")
+        if python_home and os.path.isdir(python_home):
+            python_home = os.path.abspath(python_home)
+            os.environ["PYTHONHOME"] = python_home
+            os.environ["PATH"] = python_home + os.pathsep + os.environ.get("PATH", "")
         # Bazel's test encyclopedia gives tests HOME=$TEST_TMPDIR, but native
         # Windows code looks the home directory up via USERPROFILE and treats
         # HOME as a user override (e.g. rcutils_get_home_dir()). Translate the
@@ -129,12 +143,47 @@ def main(argv):
         home = os.environ.pop("HOME", None) or os.environ.get("TEST_TMPDIR")
         if home:
             os.environ["USERPROFILE"] = home
+        # .bazelrc gives tests a relative ROS_HOME (".ros"), which only holds
+        # while every process stays in the test's working directory. Windows
+        # tools do not: e.g. the ros2cli daemon detaches into %SYSTEMROOT%, so
+        # its logging would try to write under C:\Windows\.ros and rclpy.init()
+        # fails. Anchor the variables to the test's working directory instead.
+        # Tests run Qt on its offscreen platform (QT_QPA_PLATFORM, see
+        # .bazelrc), whose FreeType font database only looks in Qt's own
+        # lib/fonts (shipped by neither Qt build) unless QT_QPA_FONTDIR says
+        # otherwise. Without fonts every glyph is drawn as an empty box, which
+        # breaks text metrics (e.g. qt_dotgraph's label size test). Linux
+        # offscreen Qt finds the system's fonts via fontconfig instead.
+        system_root = os.environ.get("SystemRoot")
+        if system_root and "QT_QPA_FONTDIR" not in os.environ:
+            fonts = os.path.join(system_root, "Fonts")
+            if os.path.isdir(fonts):
+                os.environ["QT_QPA_FONTDIR"] = fonts
+        for var in ("ROS_HOME", "ROS_LOG_DIR"):
+            value = os.environ.get(var)
+            if value and not os.path.isabs(value):
+                os.environ[var] = os.path.abspath(value)
         # Run the real binary rather than its runfiles symlink: the loader
         # searches the executable's own directory for DLLs, and Bazel copies
         # the test's DLL dependencies next to the real binary only.
         binary = os.path.realpath(resolve_test_binary(argv[0]))
         argv = [short_path(binary)] + argv[1:]
-        rc = subprocess.call(argv)
+        # Paths into the runfiles tree easily exceed MAX_PATH (the tree sits
+        # under bazel-out/<config>/bin/external/<repo>/<pkg>/<test>.runfiles
+        # and holds repositories such as rules_python++pip+<long wheel name>),
+        # and the DLL loader still fails on those even with long path support
+        # enabled when it resolves an extension module's dependencies (e.g.
+        # PySide6's .pyd files loading shiboken6.abi3.dll). Address the tree,
+        # and the working directory inside it, by its 8.3 short name instead:
+        # Python's bootstrap derives sys.path from RUNFILES_DIR.
+        cwd = None
+        runfiles = binary + ".runfiles"
+        if os.path.isdir(runfiles):
+            os.environ["RUNFILES_DIR"] = short_name(runfiles)
+            here = os.getcwd()
+            if os.path.normcase(here).startswith(os.path.normcase(runfiles) + os.sep):
+                cwd = short_name(here)
+        rc = subprocess.call(argv, cwd=cwd)
         # Crashes surface as unsigned NTSTATUS codes (e.g. 0xC0000005), which
         # overflow sys.exit()'s C long; map them back to the signed 32-bit
         # value the process actually exited with.

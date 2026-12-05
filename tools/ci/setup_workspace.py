@@ -418,6 +418,18 @@ build:windows --features=-parse_headers
 build:windows --host_features=-layering_check
 build:windows --host_features=-parse_headers
 
+# boost.context picks its fcontext assembly flavour with a flag that defaults
+# to MSVC's MASM (.asm). Our Windows toolchain is clang targeting MinGW, which
+# assembles the GAS (.S) variants instead.
+build:windows --@@boost.context+//:win-compile=win-mingw
+
+# protobuf's editions/internal_defaults_escape.cc pulls in its own
+# io::win32::setmode with a using-declaration, which collides with the
+# old-style ::setmode that MinGW's <io.h> declares. NO_OLDNAMES hides MinGW's
+# non-underscored aliases for that one file (it only needs _O_BINARY).
+build:windows --per_file_copt=external/protobuf[^/]*/editions/internal_defaults_escape[.]cc@-DNO_OLDNAMES
+build:windows --host_per_file_copt=external/protobuf[^/]*/editions/internal_defaults_escape[.]cc@-DNO_OLDNAMES
+
 # ld64's two-level namespace requires every undefined symbol in a .dylib to
 # be resolvable among the libraries passed directly to its link command.
 # Our rosidl-generated cc_shared_library targets commonly need symbols from
@@ -605,10 +617,16 @@ def windows_run_under(python: str, script: str) -> str:
     command containing '/' runs without a shell). The whole flag is quoted so
     the .bazelrc parser keeps it as one argument; Bazel then shell-tokenizes
     the value into the command and its options.
+
+    The interpreter runs with -E (ignore PYTHON* environment variables): the
+    wrapper inherits the test's environment, and a test that sets e.g.
+    PYTHONHOME for an interpreter it embeds would otherwise point this
+    (differently versioned) interpreter at the wrong standard library. The
+    test itself still receives the variables unchanged.
     """
     python = python.replace("\\", "/")
     script = script.replace("\\", "/")
-    return f"test:windows \"--run_under='{python}' '{script}'\""
+    return f"test:windows \"--run_under='{python}' -E '{script}'\""
 
 
 def render_bazelrc(
