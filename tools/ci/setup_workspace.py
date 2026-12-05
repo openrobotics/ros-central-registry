@@ -899,11 +899,12 @@ def main():
 
     tmpdir = args.tmpdir or os.environ.get("TMPDIR")
     if not tmpdir:
-        # Windows has no /tmp; use the user's temp dir (forward slashes so
-        # the value survives .bazelrc tokenization unescaped).
-        tmpdir = (
-            tempfile.gettempdir().replace("\\", "/") if os.name == "nt" else "/tmp"
-        )
+        # Windows has no /tmp; use the user's temp dir.
+        tmpdir = tempfile.gettempdir() if os.name == "nt" else "/tmp"
+    # Forward slashes, so the value survives .bazelrc tokenization: the
+    # parser treats backslashes as escapes, turning e.g. $RUNNER_TEMP's
+    # D:\a\_temp into D:a_temp.
+    tmpdir = tmpdir.replace("\\", "/")
 
     # Locate directories
     workspace_root = Path(
