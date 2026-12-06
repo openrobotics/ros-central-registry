@@ -522,7 +522,15 @@ test --sandbox_default_allow_network=false
 # on macOS CI VMs, and on hosts where CycloneDDS would otherwise pick en0 over
 # lo0. On Linux, linux-sandbox already isolates loopback, so this is harmless
 # there and additionally keeps test traffic off the LAN.
-test --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+test:linux --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+test:macos --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+# On Windows that unicast localhost discovery loses peers once a few processes
+# share the host (each DDS participant's localhost port can be bound more than
+# once there), so inter-process tests miss each other under rmw_cyclonedds_cpp
+# and rmw_connextdds. Windows has no test sandbox, so use multicast discovery
+# on the host's subnet instead; run_test_isolated's per-test ROS_DOMAIN_ID
+# still keeps concurrent tests apart.
+test:windows --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 
 # Give every test its own ROS_DOMAIN_ID. Tests run concurrently (as many as
 # the resource budget allows) in the platform's default sandbox, and

@@ -52,7 +52,9 @@ class TestRenderBazelrc(unittest.TestCase):
         self.assertIn("test --sandbox_default_allow_network=false", content)
         self.assertNotIn("test:macos --local_test_jobs", content)
         self.assertNotIn("test:macos --strategy=TestRunner", content)
-        self.assertIn("test --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST\n", content)
+        self.assertIn("test:linux --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST\n", content)
+        self.assertIn("test:macos --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST\n", content)
+        self.assertIn("test:windows --test_env=ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET\n", content)
         self.assertNotIn("CYCLONEDDS_URI", content)
 
     def test_bazelrc_lines_tokenize_to_flags_only(self):
