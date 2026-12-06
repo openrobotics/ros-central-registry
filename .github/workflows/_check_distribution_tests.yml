@@ -195,14 +195,25 @@ jobs:
         # only builds and writes the script, then returns -- it never leaves
         # a command holding the lock) and launch that directly, so it no
         # longer contends with `bazel test` for the lock at all.
+        #
+        # On Windows the script is a batch file, so name it .bat and run it
+        # with cmd (by its full path, which cmd needs). Git for Windows has no
+        # nc, so probe the port with bash's /dev/tcp, at localhost: there the
+        # router listens on [::] only, which Windows does not share with IPv4,
+        # and localhost is also where the sessions connect by default.
         bazel build --config ci @rmw_zenoh_cpp//:rmw_zenohd
-        bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.sh"
-        nohup ./run_zenohd.sh >zenohd-stdout.log 2>zenohd-stderr.log &
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.bat"
+          cmd //c "$(cygpath -w "$PWD/run_zenohd.bat")" >zenohd-stdout.log 2>zenohd-stderr.log </dev/null &
+        else
+          bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.sh"
+          nohup ./run_zenohd.sh >zenohd-stdout.log 2>zenohd-stderr.log &
+        fi
         ZENOHD_PID=$!
         echo "$ZENOHD_PID" > "$RUNNER_TEMP/zenohd.pid"
         router_ready=false
         for i in $(seq 1 30); do
-          if nc -z 127.0.0.1 7447 2>/dev/null; then
+          if (exec 3<>/dev/tcp/localhost/7447) 2>/dev/null; then
             router_ready=true
             break
           fi
@@ -317,6 +328,10 @@ jobs:
       run: |
         if [ -f "$RUNNER_TEMP/zenohd.pid" ]; then
           kill "$(cat "$RUNNER_TEMP/zenohd.pid")" 2>/dev/null || true
+        fi
+        # On Windows, also make sure the router that cmd started is gone.
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          taskkill //F //IM rmw_zenohd.exe 2>/dev/null || true
         fi
     - name: Update status badge (${{ inputs.rmw }})
       uses: Schneegans/dynamic-badges-action@v1.8.0
