@@ -67,15 +67,6 @@ The <a href="https://bazel.ros.org">ROS Central Registry</a> provides <a href= "
       <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-2025_test_rmw_zenoh_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-2025_test_rmw_zenoh_cpp.json"/></td>
       <td align="center">n/a</td>
     </tr>
-    <tr>
-      <td>windows-11-arm</td>
-      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_build.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_build.json"/></td>
-      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_fastrtps_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_fastrtps_cpp.json"/></td>
-      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_fastrtps_dynamic_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_fastrtps_dynamic_cpp.json"/></td>
-      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_cyclonedds_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_cyclonedds_cpp.json"/></td>
-      <td align="center"><img alt="9.x" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_9.x_windows-11-arm_test_rmw_zenoh_cpp.json"/> <img alt="last_rc" src="https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/asymingt/f796805a77e0f05cc837b18e60142773/raw/lyrical.2026-10-05.rcr.1_desktop_full_last_rc_windows-11-arm_test_rmw_zenoh_cpp.json"/></td>
-      <td align="center">n/a</td>
-    </tr>
   </tbody>
 </table>
 
@@ -124,9 +115,9 @@ sudo sysctl -w kern.timer.coalescing_enabled=0
 sudo sysctl -w kern.timer.coalescing_enabled=1
 ```
 
-## Windows 11 (amd64 or arm64)
+## Windows 11 (amd64 only)
 
-Windows builds use the same hermetic LLVM/clang toolchain, targeting MinGW-w64 (UCRT), so you do not need Visual Studio or MSVC. arm64 support is still experimental and is not yet validated in CI.
+Windows builds use the same hermetic LLVM/clang toolchain, targeting MinGW-w64 (UCRT), so you do not need Visual Studio or MSVC.
 
 Install [Git for Windows](https://gitforwindows.org/), which provides the `bash` that Bazel uses for genrules, and bazelisk:
 
