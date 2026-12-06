@@ -1,6 +1,26 @@
 --- a/test/rcl/test_subscription.cpp
 +++ b/test/rcl/test_subscription.cpp
-@@ -151,6 +151,7 @@
+@@ -40,6 +40,19 @@
+ 
+ #include "./allocator_testing_utils.h"
+ #include "../mocking_utils/patch.hpp"
++
++// Upstream's test/CMakeLists.txt leaves RMW_TIMESTAMPS_SUPPORTED undefined for
++// rmw_connextdds on Windows, which reports zero message timestamps there. The
++// RMW is chosen when the test runs rather than when it is built here, so make
++// the same choice at run time.
++static bool rmw_timestamps_supported()
++{
++#ifdef _WIN32
++  return std::string(rmw_get_implementation_identifier()).find("rmw_connextdds") != 0;
++#else
++  return true;
++#endif
++}
+ 
+ class TestSubscriptionFixture : public ::testing::Test
+ {
+@@ -151,6 +164,7 @@
  MOCKING_UTILS_BOOL_OPERATOR_RETURNS_FALSE(rcutils_allocator_t, >)
  
  // Bad arguments for init and fini
@@ -8,7 +28,7 @@
  TEST_F(TestSubscriptionFixture, test_subscription_bad_init) {
    const rosidl_message_type_support_t * ts =
      ROSIDL_GET_MSG_TYPE_SUPPORT(test_msgs, msg, BasicTypes);
-@@ -261,6 +262,13 @@
+@@ -261,6 +275,13 @@
  
  /* Basic nominal test of a subscription
   */
@@ -22,21 +42,32 @@
  TEST_F(TestSubscriptionFixture, test_subscription_nominal) {
    rcl_ret_t ret;
    rcl_publisher_t publisher = rcl_get_zero_initialized_publisher();
-@@ -316,10 +324,11 @@
+@@ -315,12 +336,18 @@
+     ASSERT_EQ(RCL_RET_OK, ret) << rcl_get_error_string().str;
      ASSERT_EQ(42, msg.int64_value);
    #ifdef RMW_TIMESTAMPS_SUPPORTED
-     EXPECT_NE(0u, message_info.source_timestamp);
+-    EXPECT_NE(0u, message_info.source_timestamp);
 -    EXPECT_TRUE(pre_publish_time <= message_info.source_timestamp) <<
-+    // FastDDS Time_t::now() truncates timestamps to microsecond (1000 ns) resolution.
-+    EXPECT_TRUE((pre_publish_time / 1000) * 1000 <= message_info.source_timestamp) <<
-       pre_publish_time << " > " << message_info.source_timestamp;
-     EXPECT_NE(0u, message_info.received_timestamp);
+-      pre_publish_time << " > " << message_info.source_timestamp;
+-    EXPECT_NE(0u, message_info.received_timestamp);
 -    EXPECT_TRUE(pre_publish_time <= message_info.received_timestamp);
-+    EXPECT_TRUE((pre_publish_time / 1000) * 1000 <= message_info.received_timestamp);
-     EXPECT_TRUE(message_info.source_timestamp <= message_info.received_timestamp);
+-    EXPECT_TRUE(message_info.source_timestamp <= message_info.received_timestamp);
++    if (rmw_timestamps_supported()) {
++      EXPECT_NE(0u, message_info.source_timestamp);
++      // FastDDS Time_t::now() truncates timestamps to microsecond (1000 ns) resolution.
++      EXPECT_TRUE((pre_publish_time / 1000) * 1000 <= message_info.source_timestamp) <<
++        pre_publish_time << " > " << message_info.source_timestamp;
++      EXPECT_NE(0u, message_info.received_timestamp);
++      EXPECT_TRUE((pre_publish_time / 1000) * 1000 <= message_info.received_timestamp);
++      EXPECT_TRUE(message_info.source_timestamp <= message_info.received_timestamp);
++    } else {
++      EXPECT_EQ(0u, message_info.source_timestamp);
++      EXPECT_EQ(0u, message_info.received_timestamp);
++    }
    #else
      EXPECT_EQ(0u, message_info.source_timestamp);
-@@ -624,6 +633,7 @@
+     EXPECT_EQ(0u, message_info.received_timestamp);
+@@ -624,6 +651,7 @@
  
  /* Basic test for subscription loan functions
   */
@@ -44,7 +75,7 @@
  TEST_F(TestSubscriptionFixture, test_subscription_loaned) {
    rcl_ret_t ret;
    rcl_publisher_t publisher = rcl_get_zero_initialized_publisher();
-@@ -775,6 +785,7 @@
+@@ -775,6 +803,7 @@
  
  /* Test for all failure modes in subscription take with loaned messages function.
   */
@@ -52,7 +83,7 @@
  TEST_F(TestSubscriptionFixture, test_bad_take_loaned_message) {
    constexpr char topic[] = "rcl_loan";
    const rosidl_message_type_support_t * ts = ROSIDL_GET_MSG_TYPE_SUPPORT(test_msgs, msg, Strings);
-@@ -848,6 +859,7 @@
+@@ -848,6 +877,7 @@
  
  /* Test for all failure modes in subscription return loaned messages function.
   */
@@ -60,7 +91,7 @@
  TEST_F(TestSubscriptionFixture, test_bad_return_loaned_message) {
    constexpr char topic[] = "rcl_loan";
    const rosidl_message_type_support_t * ts = ROSIDL_GET_MSG_TYPE_SUPPORT(test_msgs, msg, Strings);
-@@ -1180,7 +1192,7 @@
+@@ -1180,7 +1210,7 @@
  
  /* A subscription without a content filtered topic setting at beginning.
   */
@@ -69,7 +100,7 @@
    rcl_ret_t ret;
    rcl_publisher_t publisher = rcl_get_zero_initialized_publisher();
    const rosidl_message_type_support_t * ts =
-@@ -1359,6 +1371,7 @@
+@@ -1359,6 +1389,7 @@
  
  /* bad take()
   */
@@ -77,7 +108,7 @@
  TEST_F(TestSubscriptionFixtureInit, test_subscription_bad_take) {
    test_msgs__msg__BasicTypes msg;
    rmw_message_info_t message_info = rmw_get_zero_initialized_message_info();
-@@ -1542,6 +1555,7 @@
+@@ -1542,6 +1573,7 @@
  
  /* bad take_serialized
   */
@@ -85,7 +116,7 @@
  TEST_F(TestSubscriptionFixtureInit, test_subscription_bad_take_serialized) {
    rcl_serialized_message_t serialized_msg = rmw_get_zero_initialized_serialized_message();
    size_t initial_serialization_capacity = 0u;
-@@ -1596,6 +1610,7 @@
+@@ -1596,6 +1628,7 @@
  
  /* Bad arguments take_sequence
   */
@@ -93,7 +124,7 @@
  TEST_F(TestSubscriptionFixtureInit, test_subscription_bad_take_sequence)
  {
    size_t seq_size = 3u;
-@@ -1677,6 +1692,7 @@
+@@ -1677,6 +1710,7 @@
  
  /* Test for all failure modes in subscription get_publisher_count function.
   */
@@ -101,7 +132,7 @@
  TEST_F(TestSubscriptionFixtureInit, test_bad_get_publisher_count) {
    size_t publisher_count = 0;
    EXPECT_EQ(
-@@ -1738,6 +1754,7 @@
+@@ -1738,6 +1772,7 @@
  
  /* Test for all failure modes in rcl_subscription_set_content_filter function.
   */
@@ -109,7 +140,7 @@
  TEST_F(TestSubscriptionFixtureInit, test_bad_rcl_subscription_set_content_filter) {
    EXPECT_EQ(
      RCL_RET_SUBSCRIPTION_INVALID,
-@@ -1798,6 +1815,7 @@
+@@ -1798,6 +1833,7 @@
  
  /* Test for all failure modes in rcl_subscription_get_content_filter function.
   */
