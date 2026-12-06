@@ -45,6 +45,36 @@ COMPATIBLE_WITH = [
 # Keep RTI binaries out of the shared remote cache, which is publicly readable.
 TAGS = ["no-remote-cache-upload"]
 
+LIBRARY = "lib/{library_prefix}%s.{shared_ext}"
+
+# RTI's Windows DLLs come without import libraries, which MinGW links against
+# instead of the DLLs themselves: generate them from each DLL's export table.
+WINDOWS = "{os}" == "windows"
+
+[
+    genrule(
+        name = name + "_import_library",
+        srcs = [LIBRARY % name],
+        outs = ["lib/%s.lib" % name],
+        cmd = " && ".join([
+            "{ echo 'LIBRARY %s.dll'; echo EXPORTS; " % name +
+            "$(execpath @llvm//tools:llvm-readobj) --coff-exports $< | sed -n 's/^  Name: //p'; } > $@.def",
+            "$(execpath @llvm//tools:llvm-dlltool) -m i386:x86-64 -d $@.def -l $@",
+            "rm $@.def",
+        ]),
+        tags = TAGS,
+        target_compatible_with = COMPATIBLE_WITH,
+        tools = [
+            "@llvm//tools:llvm-dlltool",
+            "@llvm//tools:llvm-readobj",
+        ],
+    )
+    for name in ([
+        "nddsc",
+        "nddscore",
+    ] if WINDOWS else [])
+]
+
 # The RTI License Agreement, exported so that anything bundling Connext can
 # ship it alongside (section 2.1.3.2 of the agreement requires this).
 filegroup(
@@ -63,14 +93,16 @@ filegroup(
 
 cc_import(
     name = "nddscore",
-    shared_library = "lib/libnddscore.{shared_ext}",
+    interface_library = "lib/nddscore.lib" if WINDOWS else None,
+    shared_library = LIBRARY % "nddscore",
     tags = TAGS,
     target_compatible_with = COMPATIBLE_WITH,
 )
 
 cc_import(
     name = "nddsc",
-    shared_library = "lib/libnddsc.{shared_ext}",
+    interface_library = "lib/nddsc.lib" if WINDOWS else None,
+    shared_library = LIBRARY % "nddsc",
     tags = TAGS,
     target_compatible_with = COMPATIBLE_WITH,
     deps = [":nddscore"],
@@ -83,8 +115,7 @@ cc_library(
     hdrs = glob(["include/ndds/**"]),
     defines = [
         "RTI_64BIT",
-        "{rti_os_define}",
-        "RTI_UNIX",
+        "{defines}",
     ],
     includes = [
         "include",

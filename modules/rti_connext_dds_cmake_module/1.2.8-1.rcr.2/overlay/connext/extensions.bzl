@@ -43,6 +43,14 @@ license files are plain text. The wheel must be exactly the same release as
 the debs (7.7.0): the QoS structs are passed by value across the C API, and
 headers from a different patch release crash in DDS_DataWriterQos_copy().
 
+RTI publishes no Debian packages for Windows either, so Windows x86_64 takes
+nddsc.dll and nddscore.dll from the same wheel's win_amd64 build in the same
+way. Those DLLs are built with MSVC against the UCRT, the C runtime the
+hermetic MinGW-w64 (UCRT) toolchain also targets, and only their C API is
+used. The wheel ships no import libraries, so BUILD.sdk.bazel generates MinGW
+ones from each DLL's export table with the toolchain's llvm-readobj and
+llvm-dlltool.
+
 One repository is declared per target (os, cpu) and fetched lazily, so the
 right binaries are used when cross-compiling (e.g. for Jetson from an x86_64
 host).
@@ -116,12 +124,22 @@ _MACOS_AARCH64_WHEEL = struct(
     sha256 = "326e35fe42aa6dc18c31f23e3bc8df0d3cba1d13665dc4ad390075daf6694119",
 )
 
+# The same release's wheel for CPython 3.12 on Windows x86_64, whose C API
+# DLLs likewise do not depend on the Python version.
+_WINDOWS_X86_64_WHEEL = struct(
+    url = "https://files.pythonhosted.org/packages/77/25/1deef0e0633cf3113c3446b5b98d51d49cf5c14ba9c5dbd1e492233875cf/rti_connext-7.7.0-cp312-cp312-win_amd64.whl",
+    sha256 = "6cd4eef904f5ccb797492767584d2c8b2e0cd1decb452a34b743a2b701010f26",
+)
+
 # Keyed by "<os>_<cpu>", using @platforms//os and @platforms//cpu values.
+# `defines` are the RTI platform macros its headers expect, and
+# `library_prefix` and `shared_ext` name the C API's shared libraries.
 PLATFORMS = {
     "linux_aarch64": struct(
         os = "linux",
         cpu = "aarch64",
-        rti_os_define = "RTI_LINUX",
+        defines = ["RTI_LINUX", "RTI_UNIX"],
+        library_prefix = "lib",
         shared_ext = "so",
         source = "Debian packages for arm64",
         rti_arch = "armv8Linux4gcc8.5.0",
@@ -131,7 +149,8 @@ PLATFORMS = {
     "linux_x86_64": struct(
         os = "linux",
         cpu = "x86_64",
-        rti_os_define = "RTI_LINUX",
+        defines = ["RTI_LINUX", "RTI_UNIX"],
+        library_prefix = "lib",
         shared_ext = "so",
         source = "Debian packages for amd64",
         rti_arch = "x64Linux4gcc8.5.0",
@@ -141,7 +160,8 @@ PLATFORMS = {
     "macos_aarch64": struct(
         os = "macos",
         cpu = "aarch64",
-        rti_os_define = "RTI_DARWIN",
+        defines = ["RTI_DARWIN", "RTI_UNIX"],
+        library_prefix = "lib",
         shared_ext = "dylib",
         source = "rti.connext wheel for macOS arm64, plus headers and licenses from the Debian packages",
         rti_arch = None,
@@ -153,6 +173,25 @@ PLATFORMS = {
             lib_dev = _LINUX_AARCH64_DEBS.lib_dev,
             common = _COMMON_DEB,
             ros = _LINUX_AARCH64_DEBS.ros,
+        ),
+    ),
+    "windows_x86_64": struct(
+        os = "windows",
+        cpu = "x86_64",
+        # NDDS_DLL_VARIABLE makes the headers declare the libraries' exported
+        # data with __declspec(dllimport).
+        defines = ["RTI_WIN32", "NDDS_DLL_VARIABLE"],
+        library_prefix = "",
+        shared_ext = "dll",
+        source = "rti.connext wheel for Windows x86_64, plus headers and licenses from the Debian packages",
+        rti_arch = None,
+        wheel = _WINDOWS_X86_64_WHEEL,
+        # As on macOS, only the architecture-independent parts are used.
+        debs = struct(
+            lib = None,
+            lib_dev = _LINUX_X86_64_DEBS.lib_dev,
+            common = _COMMON_DEB,
+            ros = _LINUX_X86_64_DEBS.ros,
         ),
     ),
 }
@@ -178,8 +217,9 @@ def _rti_connext_dds_repository_impl(rctx):
     substitutions = {
         "{cpu}": platform.cpu,
         "{env}": ACCEPT_LICENSE_ENV,
+        "\"{defines}\"": ", ".join(['"{}"'.format(d) for d in platform.defines]),
+        "{library_prefix}": platform.library_prefix,
         "{os}": platform.os,
-        "{rti_os_define}": platform.rti_os_define,
         "{shared_ext}": platform.shared_ext,
         "{source}": platform.source,
         "{version}": _VERSION,
@@ -195,7 +235,10 @@ def _rti_connext_dds_repository_impl(rctx):
         )
         return
 
-    libraries = ["libnddsc." + platform.shared_ext, "libnddscore." + platform.shared_ext]
+    libraries = [
+        "{}{}.{}".format(platform.library_prefix, name, platform.shared_ext)
+        for name in ("nddsc", "nddscore")
+    ]
     if platform.wheel:
         rctx.download_and_extract(
             url = platform.wheel.url,
@@ -247,6 +290,7 @@ def _rti_connext_dds_license_repository_impl(rctx):
             "{state}": "accepted" if accepted else "not accepted",
             "\"{linux}\"": "\"@platforms//os:linux\"" if accepted else "\"@platforms//:incompatible\"",
             "\"{macos}\"": "\"@platforms//os:macos\"" if accepted else "\"@platforms//:incompatible\"",
+            "\"{windows}\"": "\"@platforms//os:windows\"" if accepted else "\"@platforms//:incompatible\"",
         },
     )
 
