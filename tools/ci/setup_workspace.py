@@ -261,6 +261,16 @@ common:ci --ui_event_filters=-INFO,-DEBUG
 # For example, macos on macos, linux on linux, etc.
 common --enable_platform_specific_config
 
+# Short, all-lowercase output root on Windows. This avoids two problems:
+#  1. The rules_ruby msys64 glob crash: Bazel stores the output base
+#     lowercased ("c:/users/...") while Windows resolves it to its real case
+#     ("C:/Users/..."), and the case-sensitive PathFragment.relativeTo then
+#     aborts the whole build. A path with no capitalized component (no
+#     "Users") removes the mismatch.
+#  2. MAX_PATH (260 character) overruns deep in runfiles/typeshed trees.
+# CI overrides this with its own startup --output_user_root (a later rc file).
+startup:windows --output_user_root=C:/b
+
 # Stop the profiler from being fatal — even with less build pressure,
 # a resource issue shouldn't take down the whole bazel command.
 common --noexperimental_collect_system_network_usage
@@ -503,8 +513,7 @@ common:macos --host_action_env=PATH=/bin:/usr/bin:/usr/local/bin
 # job count: let Bazel use every core, but cap the memory it hands out to
 # concurrent actions at half of RAM. The other half is for the Bazel server
 # itself, whose JVM heap the CI workflows pin explicitly (-Xmx via
-# setup-bazel's bazelrc input, per runner OS) since startup options can't be
-# made per-platform here.
+# setup-bazel's bazelrc input, per runner OS).
 build:ci --local_resources=memory=HOST_RAM*.5
 build:ci --local_resources=cpu=HOST_CPUS
 
