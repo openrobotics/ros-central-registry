@@ -1,0 +1,64 @@
+--- a/test/examples/talker_listener_launch_test.py
++++ b/test/examples/talker_listener_launch_test.py
+@@ -25,6 +25,7 @@
+ 
+ import launch_testing.actions
+ from launch_testing.io_handler import ActiveIoHandler
++from launch_testing.util import NoMatchingProcessException
+ import launch_testing_ros
+ from launch_testing_ros.actions import EnableRmwIsolation
+ 
+@@ -151,6 +152,15 @@
+         finally:
+             self.node.destroy_publisher(pub)
+ 
++    @staticmethod
++    def _has_output(proc_output: ActiveIoHandler, expected_output: str, process: Node) -> bool:
++        # Non-blocking check; waitFor raises rather than returning False if the process
++        # hasn't written anything yet.
++        try:
++            return proc_output.waitFor(expected_output, process, timeout=0)
++        except NoMatchingProcessException:
++            return False
++
+     def test_fuzzy_data(self,
+                         launch_service: LaunchService,
+                         listener: Node,
+@@ -169,20 +179,30 @@
+             data_mangler
+         )
+         try:
+-            # Spin for a few seconds until we've republished some mangled messages
+-            end_time = time.time() + 10
++            # Messages republished before the republisher's publisher has matched the
++            # listener's subscription are dropped (volatile QoS), and that discovery can
++            # take a few seconds on some platforms and RMWs.  So spin until the listener
++            # demonstrably receives a mangled message, then until we've republished some
++            # more, and only check the ones republished after that point.
++            first_checked = None
++            end_time = time.time() + 30
+             while time.time() < end_time:
+                 rclpy.spin_once(self.node, timeout_sec=0.1)
+-                if republisher.get_num_republished() > 2:
++                num_republished = republisher.get_num_republished()
++                if first_checked is None:
++                    if num_republished > 0 and self._has_output(
++                        proc_output, 'Aloha World', listener
++                    ):
++                        first_checked = num_republished
++                elif num_republished - first_checked > 2:
+                     break
+ 
+-            self.assertGreater(republisher.get_num_republished(), 2)
+-
+             # Sanity check that we're changing 'Hello World'
+-            proc_output.assertWaitFor('Aloha World')
++            self.assertIsNotNone(first_checked, 'Listener never received a mangled message')
++            self.assertGreater(republisher.get_num_republished() - first_checked, 2)
+ 
+             # Check for the actual messages we sent
+-            for msg in republisher.get_republished():
++            for msg in republisher.get_republished()[first_checked:]:
+                 proc_output.assertWaitFor(msg.data, listener)
+         finally:
+             republisher.shutdown()
