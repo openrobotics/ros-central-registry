@@ -16,9 +16,11 @@
 # rules. Called (never triggered directly) from ci.yaml as part of the
 # stage-1 fail-fast gate, and from weekly_rollup.yml to check the rollup's
 # own diff against the same append-only guardrail enforced on human PRs.
-# This diffs against a base ref (github.base_ref for pull_request events,
-# or an explicit `base_ref` input for schedule/workflow_dispatch callers
-# like weekly_rollup.yml that have no github.base_ref of their own).
+# Pull requests are diffed against the first parent of GitHub's test merge
+# (the exact base the PR was merged onto, which keeps stacked PRs checked one
+# at a time); callers that pass an explicit `base_ref` input, like
+# weekly_rollup.yml, which has no github.base_ref of its own, are diffed
+# against that ref instead.
 
 name: _check_bazel_modules
 
@@ -64,20 +66,37 @@ jobs:
         bazelrc: common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
     - name: Generate PR diff and old metadata files
       run: |
-        BASE_REF="${{ inputs.base_ref || github.base_ref }}"
+        BASE_REF="${{ inputs.base_ref }}"
+        if [[ -z "$BASE_REF" && "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify --quiet HEAD^2 > /dev/null; then
+          # For pull requests, actions/checkout checks out GitHub's test merge
+          # (refs/pull/N/merge), whose first parent is exactly what the PR was
+          # merged onto. Diff against that rather than origin/$GITHUB_BASE_REF:
+          # for a PR in a stack, GitHub merges it onto main plus the PRs below
+          # it and reports main as the base ref, so a three-dot diff against
+          # origin/main would check the whole stack as if it were one PR.
+          DIFF_RANGE="HEAD^1 HEAD"
+          OLD_REV="HEAD^1"
+        else
+          BASE_REF="${BASE_REF:-${{ github.base_ref }}}"
+          DIFF_RANGE="origin/$BASE_REF...HEAD"
+          OLD_REV="origin/$BASE_REF"
+        fi
+        echo "Diffing $DIFF_RANGE"
 
         # Generate the diff name-status file
         # --no-renames: report renames as delete+add so the result does not depend on
         # git's rename-detection limit (big PRs exceed it and print warnings); the
         # deletion half is still caught by check_pr_modules.
-        git diff --no-renames --name-status "origin/$BASE_REF...HEAD" > /tmp/diff_status.txt
+        # shellcheck disable=SC2086 # DIFF_RANGE is deliberately split into two revisions.
+        git diff --no-renames --name-status $DIFF_RANGE > /tmp/diff_status.txt
 
         # Extract the old versions of any modified metadata.json or MODULE.bazel files under the matrix directory.
         # Only modified (M) files have an old version; added files would make `git show` fail.
         mkdir -p /tmp/old_metadata
-        git diff --no-renames --diff-filter=M --name-only "origin/$BASE_REF...HEAD" | grep -E "^${{ matrix.directory }}/[^/]*/metadata.json$|^${{ matrix.directory }}/[^/]*/[^/]*/MODULE.bazel$" | while read -r file; do
+        # shellcheck disable=SC2086
+        git diff --no-renames --diff-filter=M --name-only $DIFF_RANGE | grep -E "^${{ matrix.directory }}/[^/]*/metadata.json$|^${{ matrix.directory }}/[^/]*/[^/]*/MODULE.bazel$" | while read -r file; do
             mkdir -p "/tmp/old_metadata/$(dirname "$file")"
-            git show "origin/$BASE_REF:$file" > "/tmp/old_metadata/$file" || true
+            git show "$OLD_REV:$file" > "/tmp/old_metadata/$file" || true
         done
     - name: Run PR modules check
       run: |
