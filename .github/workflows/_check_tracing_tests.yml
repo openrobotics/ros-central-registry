@@ -12,10 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Reusable workflow: build and test the ros2_tracing packages with LTTng
-# tracing compiled in (--config=tracing, i.e. --@rosdistro//:enable_tracing).
-# The default distribution build compiles the tracepoints out, so the tests
-# that actually record and read back traces are otherwise never exercised.
+# Reusable workflow: run every test tagged "tracing" across the distribution
+# with LTTng tracing compiled in (--config=tracing, i.e.
+# --@rosdistro//:enable_tracing). The default distribution build compiles the
+# tracepoints out, so the tests that actually start an LTTng session or record
+# and read back traces are otherwise never exercised.
+#
+# Tagging convention: a test that only works (or only means anything) with
+# tracing enabled carries tags = ["tracing", "exclusive"]. "exclusive" because
+# concurrent LTTng sessions collide (LTTng-UST's /dev/shm objects are shared
+# across sandboxes); "tracing" is what this job selects on, so no package list
+# needs maintaining here.
+#
 # Everything LTTng needs (LTTng-UST, lttng-tools' session daemon) is hermetic
 # under @rosdistro//cc and each test starts its own session daemon, so a stock
 # runner is enough. Tracing is Linux-only.
@@ -48,16 +56,14 @@ jobs:
         shell: bash
     env:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
-      # The ros2_tracing packages: tracetools carries the tracepoints, the rest
-      # configure/record/read traces or wrap the lttng-ctl API.
-      TRACING_TARGETS: >-
-        @lttngpy//...
-        @ros2trace//...
-        @tracetools//...
-        @tracetools_launch//...
-        @tracetools_read//...
-        @tracetools_test//...
-        @tracetools_trace//...
+      # Every package in the release (--config=all), filtered down to the
+      # tests tagged "tracing" (and only what they need is built).
+      TRACING_FLAGS: >-
+        --config ci
+        --config=tracing
+        --config=all
+        --build_tests_only
+        --test_tag_filters=tracing
     strategy:
       fail-fast: false
       matrix:
@@ -104,15 +110,24 @@ jobs:
         bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
             ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
 
-    - name: Build (--config=tracing)
+    - name: Build tests tagged "tracing" (--config=tracing)
       id: build
       run: |
-        bazel build --config ci --config=tracing $TRACING_TARGETS 2>&1 | tee build.log
+        bazel build $TRACING_FLAGS 2>&1 | tee build.log
 
-    - name: Test (--config=tracing)
+    - name: Run tests tagged "tracing" (--config=tracing)
       id: test
       run: |
-        bazel test --config ci --config=tracing --test_output=errors $TRACING_TARGETS 2>&1 | tee test.log
+        set +e
+        bazel test $TRACING_FLAGS --test_output=errors 2>&1 | tee test.log
+        rc=${PIPESTATUS[0]}
+        # Bazel exits with 4 when nothing matches the tag filter, i.e. no
+        # test in the release is tagged "tracing" yet.
+        if [ "$rc" -eq 4 ]; then
+          echo "::notice title=No tracing tests::No test in this release is tagged \"tracing\"."
+          exit 0
+        fi
+        exit "$rc"
 
     - name: Collect test logs
       if: always()
