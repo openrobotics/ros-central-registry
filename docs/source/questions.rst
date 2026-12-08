@@ -81,16 +81,12 @@ Some differences from upstream's prebuilt LibTorch are worth knowing about: ther
 How do I enable LTTng tracing?
 ++++++++++++++++++++++++++++++
 
-By default the ``tracetools`` tracepoints are compiled out (as if ``TRACETOOLS_DISABLED`` were set), so tracing has no runtime cost and the tests that record traces are skipped. Opt in on Linux with ``--config=tracing`` (shorthand for ``--@rosdistro//:enable_tracing``):
+By default the ``tracetools`` tracepoints are compiled out (as if ``TRACETOOLS_DISABLED`` were set), so tracing has no runtime cost and the tests that record traces are skipped. Opt in on Linux with ``--config=tracing`` (shorthand for ``--@rosdistro//:enable_tracing``).
 
-.. code-block:: shell
-
-   bazel test --config=tracing @tracetools//... @tracetools_trace//... @lttngpy//...
-
-LTTng-UST and the ``lttng-tools`` session daemon are built hermetically from source, so no host LTTng installation is needed; the tests start their own session daemon. The flag has no effect on macOS or Windows.
-
-Tests that only work with tracing enabled are tagged ``tracing`` (and ``exclusive``, because concurrent LTTng sessions interfere with each other), so you can run all of them across the distribution with:
+Tests that only work with tracing enabled are tagged ``tracing`` (and ``exclusive``, because concurrent LTTng sessions interfere with each other), so you can select them by tag rather than by package. To run every one of them in the distribution:
 
 .. code-block:: shell
 
    bazel test --config=tracing --config=all --build_tests_only --test_tag_filters=tracing
+
+LTTng-UST and the ``lttng-tools`` session daemon are built hermetically from source, so no host LTTng installation is needed; the tests start their own session daemon. The flag has no effect on macOS or Windows.
