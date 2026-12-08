@@ -1,0 +1,135 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Reusable workflow: build and test the ros2_tracing packages with LTTng
+# tracing compiled in (--config=tracing, i.e. --@rosdistro//:enable_tracing).
+# The default distribution build compiles the tracepoints out, so the tests
+# that actually record and read back traces are otherwise never exercised.
+# Everything LTTng needs (LTTng-UST, lttng-tools' session daemon) is hermetic
+# under @rosdistro//cc and each test starts its own session daemon, so a stock
+# runner is enough. Tracing is Linux-only.
+
+name: _check_tracing_tests
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: 'Branch or ref to check out.'
+        required: true
+        type: string
+
+env:
+  ANDROID_HOME: ""
+
+jobs:
+  checkout-setup-build-test:
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      id-token: write
+    name: test_tracing_${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: workspace
+        shell: bash
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+      # The ros2_tracing packages: tracetools carries the tracepoints, the rest
+      # configure/record/read traces or wrap the lttng-ctl API.
+      TRACING_TARGETS: >-
+        @lttngpy//...
+        @ros2trace//...
+        @tracetools//...
+        @tracetools_launch//...
+        @tracetools_read//...
+        @tracetools_test//...
+        @tracetools_trace//...
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel:
+        - 9.x
+        ros:
+        - lyrical.2026-10-05.rcr.1
+        os:
+        - ubuntu-26.04
+    steps:
+
+    - name: Free disk space (Linux)
+      uses: jlumbroso/free-disk-space@v2.0.0
+
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+        ref: ${{ inputs.branch }}
+
+    - name: Authenticate to Google Cloud
+      if: (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry'
+      uses: "google-github-actions/auth@v3"
+      with:
+        workload_identity_provider: projects/367706864683/locations/global/workloadIdentityPools/github-automation/providers/build-dev
+        service_account: github-automation-bot@gha-openrobotics-rcr.iam.gserviceaccount.com
+        create_credentials_file: true
+
+    - name: Setup Bazel
+      uses: bazel-contrib/setup-bazel@0.19.0
+      with:
+        bazelisk-cache: true
+        disk-cache: false
+        repository-cache: true
+        # See _check_cuda_compiles.yml: half of the runner's RAM for the
+        # Bazel server, the other half for actions (build:ci).
+        bazelrc: |
+          common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
+          startup --host_jvm_args=-Xmx8g
+
+    - name: Prepare workspace
+      working-directory: .
+      run: |
+        bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
+            ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
+
+    - name: Build (--config=tracing)
+      id: build
+      run: |
+        bazel build --config ci --config=tracing $TRACING_TARGETS 2>&1 | tee build.log
+
+    - name: Test (--config=tracing)
+      id: test
+      run: |
+        bazel test --config ci --config=tracing --test_output=errors $TRACING_TARGETS 2>&1 | tee test.log
+
+    - name: Collect test logs
+      if: always()
+      run: |
+        if [ -d bazel-testlogs ]; then
+          find -L bazel-testlogs -name "*.xml" -print0 | tar -czf tracing_${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}.xml.tar.gz --null -T - || true
+          find -L bazel-testlogs -name "*.log" -print0 | tar -czf tracing_${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}.log.tar.gz --null -T - || true
+        fi
+
+    - name: Test logs
+      uses: actions/upload-artifact@v7
+      with:
+        name: Tracing logs ${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}
+        path: |
+          workspace/MODULE.bazel
+          workspace/.bazelrc
+          workspace/*.xml.tar.gz
+          workspace/*.log.tar.gz
+          workspace/*.log
+      if: always()

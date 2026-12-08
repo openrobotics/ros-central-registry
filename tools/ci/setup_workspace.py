@@ -366,6 +366,17 @@ build:cuda --@rules_cuda//cuda:copts=-Xcuda-fatbinary
 build:cuda --@rules_cuda//cuda:copts=--compress-all
 # ==============================================================================
 
+# ==============================================================================
+# LTTng tracing (opt-in: --config=tracing)
+# ==============================================================================
+# The default build compiles tracetools' tracepoints out (TRACETOOLS_DISABLED),
+# and every tracing test is incompatible or skips itself. --config=tracing
+# compiles them in against the hermetic @rosdistro//cc LTTng-UST/lttng-tools;
+# the tests start their own session daemon, so no host LTTng install is needed.
+# Linux only (@rosdistro//:tracing_enabled_linux); a no-op elsewhere.
+build:tracing --@rosdistro//:enable_tracing
+# ==============================================================================
+
 # rules_bison and rules_m4 ship a gnulib Windows configuration written for MSVC
 # (#pragma include_alias, mode_t/pid_t/ssize_t/off_t macro overrides, and
 # omitted C99 extern-inline instantiation units). When cross-compiling Linux
