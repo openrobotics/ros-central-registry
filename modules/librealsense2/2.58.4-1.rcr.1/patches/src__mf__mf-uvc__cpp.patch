@@ -1,0 +1,69 @@
+--- a/src/mf/mf-uvc.cpp
++++ b/src/mf/mf-uvc.cpp
+@@ -1,7 +1,7 @@
+ // License: Apache 2.0. See LICENSE file in root directory.
+ // Copyright(c) 2015 RealSense, Inc. All Rights Reserved.
+ 
+-#if (_MSC_FULL_VER < 180031101)
++#if defined(_MSC_FULL_VER) && (_MSC_FULL_VER < 180031101)
+ #error At least Visual Studio 2013 Update 4 is required to compile this backend
+ #endif
+ 
+@@ -40,6 +40,14 @@
+ #include <vidcap.h>
+ #include <ksmedia.h>    // Metadata Extension
+ #include <Mferror.h>
++
++#ifdef __MINGW32__
++// Missing from MinGW's <ksmedia.h>; the next value of the Windows SDK's
++// KSPROPERTY_VIDCAP_CAMERACONTROL after KSPROPERTY_CAMERACONTROL_FOCAL_LENGTH.
++#define KSPROPERTY_CAMERACONTROL_AUTO_EXPOSURE_PRIORITY     static_cast< KSPROPERTY_VIDCAP_CAMERACONTROL >( 19 )
++// MinGW's <ks.h> declares IKsControl without the IID that __uuidof() needs.
++__CRT_UUID_DECL( IKsControl, 0x28F54685, 0x06FD, 0x11D2, 0xB2, 0x7A, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96 )
++#endif
+ 
+ #pragma comment(lib, "Shlwapi.lib")
+ #pragma comment(lib, "mf.lib")
+@@ -340,13 +348,13 @@
+             next_struct += sizeof(KSPROPERTY_DESCRIPTION);
+ 
+             if (pDesc->MembersListCount < 1)
+-                throw std::exception("no data ksprop");
++                throw std::runtime_error("no data ksprop");
+ 
+             PKSPROPERTY_MEMBERSHEADER pHeader = reinterpret_cast<PKSPROPERTY_MEMBERSHEADER>(next_struct);
+             next_struct += sizeof(KSPROPERTY_MEMBERSHEADER);
+ 
+             if (pHeader->MembersCount < 1)
+-                throw std::exception("no data ksprop");
++                throw std::runtime_error("no data ksprop");
+ 
+             // The data fields are up to four bytes
+             auto field_width = std::min(sizeof(uint32_t), (size_t)length);
+@@ -359,7 +367,7 @@
+             {
+                 if (pDesc->DescriptionSize < sizeof(KSPROPERTY_DESCRIPTION) + sizeof(KSPROPERTY_MEMBERSHEADER) + 3 * sizeof(UCHAR))
+                 {
+-                    throw std::exception("no data ksprop");
++                    throw std::runtime_error("no data ksprop");
+                 }
+ 
+                 auto pStruct = next_struct;
+@@ -384,7 +392,7 @@
+                 {
+                     if (pDesc->DescriptionSize < sizeof(KSPROPERTY_DESCRIPTION) + sizeof(KSPROPERTY_MEMBERSHEADER) + sizeof(UCHAR))
+                     {
+-                        throw std::exception("no data ksprop");
++                        throw std::runtime_error("no data ksprop");
+                     }
+ 
+                     cfg.def.resize(option_range_size);
+@@ -393,7 +401,7 @@
+                 return;
+             }
+             default:
+-                throw  std::exception("unsupported");
++                throw  std::runtime_error("unsupported");
+             }
+         }
+ 

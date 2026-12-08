@@ -1,0 +1,104 @@
+--- a/test/rcl/test_service.cpp
++++ b/test/rcl/test_service.cpp
+@@ -14,8 +14,11 @@
+ 
+ #include <gtest/gtest.h>
+ 
++#include <string>
++
+ #include "rcl/service.h"
+ #include "rcl/rcl.h"
++#include "rmw/rmw.h"
+ 
+ #include "test_msgs/srv/basic_types.h"
+ 
+@@ -26,6 +29,19 @@
+ #include "wait_for_entity_helpers.hpp"
+ #include "./allocator_testing_utils.h"
+ #include "../mocking_utils/patch.hpp"
++
++// Upstream's test/CMakeLists.txt leaves RMW_TIMESTAMPS_SUPPORTED undefined for
++// rmw_connextdds on Windows, which reports zero message timestamps there. The
++// RMW is chosen when the test runs rather than when it is built here, so make
++// the same choice at run time.
++static bool rmw_timestamps_supported()
++{
++#ifdef _WIN32
++  return std::string(rmw_get_implementation_identifier()).find("rmw_connextdds") != 0;
++#else
++  return true;
++#endif
++}
+ 
+ class TestServiceFixture : public ::testing::Test
+ {
+@@ -182,9 +198,16 @@
+     EXPECT_EQ(1, service_request.uint8_value);
+     EXPECT_EQ(2UL, service_request.uint32_value);
+ #ifdef RMW_TIMESTAMPS_SUPPORTED
+-    EXPECT_GE(header.source_timestamp, start_timestamp);
+-    EXPECT_GE(header.received_timestamp, start_timestamp);
+-    EXPECT_GE(header.received_timestamp, header.source_timestamp);
++    if (rmw_timestamps_supported()) {
++      // Timestamps may be truncated to microseconds (FastDDS), and rmw_connextdds
++      // can land a nanosecond below that, so allow one microsecond.
++      EXPECT_GE(header.source_timestamp, (start_timestamp / 1000 - 1) * 1000);
++      EXPECT_GE(header.received_timestamp, (start_timestamp / 1000 - 1) * 1000);
++      EXPECT_GE(header.received_timestamp, header.source_timestamp);
++    } else {
++      EXPECT_EQ(0u, header.source_timestamp);
++      EXPECT_EQ(0u, header.received_timestamp);
++    }
+ #else
+     EXPECT_EQ(0u, header.source_timestamp);
+     EXPECT_EQ(0u, header.received_timestamp);
+@@ -209,9 +232,14 @@
+   EXPECT_EQ(client_response.uint64_value, 3ULL);
+   EXPECT_EQ(header.request_id.sequence_number, 1);
+ #ifdef RMW_TIMESTAMPS_SUPPORTED
+-  EXPECT_GE(header.source_timestamp, start_timestamp);
+-  EXPECT_GE(header.received_timestamp, start_timestamp);
+-  EXPECT_GE(header.received_timestamp, header.source_timestamp);
++  if (rmw_timestamps_supported()) {
++    EXPECT_GE(header.source_timestamp, (start_timestamp / 1000 - 1) * 1000);
++    EXPECT_GE(header.received_timestamp, (start_timestamp / 1000 - 1) * 1000);
++    EXPECT_GE(header.received_timestamp, header.source_timestamp);
++  } else {
++    EXPECT_EQ(0u, header.source_timestamp);
++    EXPECT_EQ(0u, header.received_timestamp);
++  }
+ #else
+   EXPECT_EQ(0u, header.source_timestamp);
+   EXPECT_EQ(0u, header.received_timestamp);
+@@ -462,6 +490,7 @@
+ 
+ /* Test failed service initialization using mocks
+  */
++// TODO(asymingt) enable once mocking works in Bazel.
+ TEST_F(TestServiceFixture, test_fail_ini_mocked) {
+   const rosidl_service_type_support_t * ts = ROSIDL_GET_SRV_TYPE_SUPPORT(
+     test_msgs, srv, BasicTypes);
+@@ -526,6 +555,7 @@
+ 
+ /* Test failed service finalization using mocks
+  */
++// TODO(asymingt) enable once mocking works in Bazel.
+ TEST_F(TestServiceFixture, test_fail_fini_mocked) {
+   const rosidl_service_type_support_t * ts = ROSIDL_GET_SRV_TYPE_SUPPORT(
+     test_msgs, srv, BasicTypes);
+@@ -550,6 +580,7 @@
+ 
+ /* Test failed service take_request_with_info using mocks and nullptrs
+  */
++// TODO(asymingt) enable once mocking works in Bazel.
+ TEST_F(TestServiceFixture, test_fail_take_request_with_info) {
+   const rosidl_service_type_support_t * ts = ROSIDL_GET_SRV_TYPE_SUPPORT(
+     test_msgs, srv, BasicTypes);
+@@ -618,6 +649,7 @@
+ 
+ /* Test failed service send_response using mocks and nullptrs
+  */
++// TODO(asymingt) enable once mocking works in Bazel.
+ TEST_F(TestServiceFixture, test_fail_send_response) {
+   const rosidl_service_type_support_t * ts = ROSIDL_GET_SRV_TYPE_SUPPORT(
+     test_msgs, srv, BasicTypes);
