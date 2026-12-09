@@ -36,6 +36,33 @@ on:
         required: false
         type: string
         default: ""
+      os:
+        description: 'JSON list of runner OSes to test on.'
+        required: false
+        type: string
+        default: '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025"]'
+      bazel_flags:
+        description: >
+          Extra flags passed to every bazel build/test invocation, e.g.
+          --repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1 for rmw_connextdds.
+        required: false
+        type: string
+        default: ""
+      remote_cache_write:
+        description: >
+          Whether to upload results to the shared remote cache and save the
+          GitHub Actions caches. Disable for RMWs built against proprietary
+          binaries that must not be redistributed (the shared remote cache is
+          publicly readable, and the Actions repository cache would hold the
+          downloaded proprietary archives).
+        required: false
+        type: boolean
+        default: true
+      allow_failure:
+        description: 'Report failures without failing the workflow.'
+        required: false
+        type: boolean
+        default: false
 
 env:
   ANDROID_HOME: ""
@@ -49,7 +76,7 @@ jobs:
       id-token: write
     name: test_${{ matrix.ros }}_${{ matrix.variant }}_${{ matrix.bazel }}_${{ matrix.os }}_${{ inputs.rmw }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ contains(fromJSON('["macos-26"]'), matrix.os) }}
+    continue-on-error: ${{ inputs.allow_failure || matrix.os == 'macos-26' }}
     defaults:
       run:
         working-directory: workspace
@@ -64,7 +91,7 @@ jobs:
         - lyrical.2026-10-05.rcr.1
         variant:
         - desktop_full
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     steps:
 
     # Pin Xcode explicitly on macOS runners.
@@ -135,6 +162,11 @@ jobs:
         bazelisk-cache: true
         disk-cache: false
         repository-cache: true
+        # The repository cache key doesn't depend on the RMW, so it is shared
+        # by every RMW's test job. A job fetching proprietary archives (e.g.
+        # RTI Connext's debs/wheel, which may not be redistributed) still
+        # restores it, but must never save it.
+        cache-save: ${{ inputs.remote_cache_write }}
         # Pin the Bazel server heap for the free GitHub-hosted runners: 16 GB
         # on ubuntu-26.04 / ubuntu-26.04-arm, 7 GB on the 3-core M1 macos-26
         # image. Half of RAM each way; the other half is what the workspace
@@ -144,8 +176,9 @@ jobs:
         # .bazelrc); without it the JVM would default to 25% of RAM, which is
         # too small to analyze the distribution.
         bazelrc: |
-          common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
+          common --repo_contents_cache=${{ runner.os == 'Windows' && 'D:/a/_temp' || runner.temp }}/repo_contents_cache
           startup --host_jvm_args=-Xmx${{ runner.os == 'macOS' && '3g' || '8g' }}
+          ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
 
     # Prepare the bazel workspace
     - name: Prepare workspace
@@ -153,7 +186,7 @@ jobs:
       working-directory: .
       run: |
         bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
-            ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
+            ${{ inputs.remote_cache_write && (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
 
     # Zenoh needs a router for the tests to discover each other. Start it in
     # its own step so it stays up across the analyze/build/test steps below;
@@ -176,14 +209,25 @@ jobs:
         # only builds and writes the script, then returns -- it never leaves
         # a command holding the lock) and launch that directly, so it no
         # longer contends with `bazel test` for the lock at all.
+        #
+        # On Windows the script is a batch file, so name it .bat and run it
+        # with cmd (by its full path, which cmd needs). Git for Windows has no
+        # nc, so probe the port with bash's /dev/tcp, at localhost: there the
+        # router listens on [::] only, which Windows does not share with IPv4,
+        # and localhost is also where the sessions connect by default.
         bazel build --config ci @rmw_zenoh_cpp//:rmw_zenohd
-        bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.sh"
-        nohup ./run_zenohd.sh >zenohd-stdout.log 2>zenohd-stderr.log &
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.bat"
+          cmd //c "$(cygpath -w "$PWD/run_zenohd.bat")" >zenohd-stdout.log 2>zenohd-stderr.log </dev/null &
+        else
+          bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.sh"
+          nohup ./run_zenohd.sh >zenohd-stdout.log 2>zenohd-stderr.log &
+        fi
         ZENOHD_PID=$!
         echo "$ZENOHD_PID" > "$RUNNER_TEMP/zenohd.pid"
         router_ready=false
         for i in $(seq 1 30); do
-          if nc -z 127.0.0.1 7447 2>/dev/null; then
+          if (exec 3<>/dev/tcp/localhost/7447) 2>/dev/null; then
             router_ready=true
             break
           fi
@@ -220,14 +264,14 @@ jobs:
     - name: Analyze
       id: analyze
       run: |
-        bazel build --nobuild --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.analyze.log
+        bazel build ${{ inputs.bazel_flags }} --nobuild --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.analyze.log
 
     # Build before testing: the compilation load causes time-based tests to
     # flake nondeterministically, creating lots of result noise.
     - name: Build
       id: build
       run: |
-        bazel build --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.build.log
+        bazel build ${{ inputs.bazel_flags }} --config ci --build_tests_only --config=${{ matrix.variant }} 2>&1 | tee ${{ inputs.rmw }}.build.log
 
     # Run the distribution tests for the implementation. --build_tests_only
     # matches the build step above: without it `bazel test` first builds every
@@ -236,7 +280,7 @@ jobs:
     - name: Test (${{ inputs.rmw }})
       id: test
       run: |
-        bazel test --config ci --build_tests_only --config=${{ matrix.variant }} --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} 2>&1 | tee ${{ inputs.rmw }}.test.log
+        bazel test ${{ inputs.bazel_flags }} --config ci --build_tests_only --config=${{ matrix.variant }} --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} 2>&1 | tee ${{ inputs.rmw }}.test.log
 
     # Also build/test whatever package(s) this PR actually touches, in case
     # they aren't part of the variant above -- see changed_packages' input
@@ -251,16 +295,16 @@ jobs:
           if grep -qxF "@${pkg}//..." "ros-${{ matrix.variant }}.txt"; then
             continue
           fi
-          if bazel query "@${pkg}//..." >/dev/null 2>&1; then
+          if bazel query ${{ inputs.bazel_flags }} "@${pkg}//..." >/dev/null 2>&1; then
             TARGETS="$TARGETS @${pkg}//..."
           else
             echo "Skipping @${pkg}//... (no targets found)"
           fi
         done
         if [ -n "$TARGETS" ]; then
-          if ! bazel build --config ci --build_tests_only $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.build.log; then
+          if ! bazel build ${{ inputs.bazel_flags }} --config ci --build_tests_only $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.build.log; then
             echo "::warning title=Build changed packages failed::Building changed packages ($TARGETS) tests failed, but will not block CI as some modules may be outside the supported collection."
-          elif ! bazel test --config ci --build_tests_only --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.test.log; then
+          elif ! bazel test ${{ inputs.bazel_flags }} --config ci --build_tests_only --test_env=RMW_IMPLEMENTATION=${{ inputs.rmw }} $TARGETS 2>&1 | tee ${{ inputs.rmw }}.changed_packages.test.log; then
             rc=${PIPESTATUS[0]}
             # Bazel exits with 4 when no test targets match the pattern,
             # which is expected for packages that don't declare any tests.
@@ -269,6 +313,21 @@ jobs:
             fi
           fi
         fi
+
+    # Bazel exits with code 37 without printing anything when its server
+    # fails to start or crashes; its own logs say why.
+    - name: Print Bazel server logs (Windows)
+      if: failure() && runner.os == 'Windows'
+      working-directory: workspace
+      run: |
+        find D:/b -maxdepth 3 2>/dev/null | head -50 || true
+        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
+          [ -f "$f" ] || continue
+          echo "===== $f"
+          tail -n 200 "$f"
+        done
+        echo "===== bazel --client_debug info"
+        bazel --client_debug info 2>&1 | tail -n 100 || true
 
     - name: Collect test logs
       if: always()
@@ -283,6 +342,10 @@ jobs:
       run: |
         if [ -f "$RUNNER_TEMP/zenohd.pid" ]; then
           kill "$(cat "$RUNNER_TEMP/zenohd.pid")" 2>/dev/null || true
+        fi
+        # On Windows, also make sure the router that cmd started is gone.
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          taskkill //F //IM rmw_zenohd.exe 2>/dev/null || true
         fi
     - name: Update status badge (${{ inputs.rmw }})
       uses: Schneegans/dynamic-badges-action@v1.8.0
