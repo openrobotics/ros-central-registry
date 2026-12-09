@@ -261,3 +261,30 @@ jobs:
       rmw: rmw_zenoh_cpp
       changed_packages: ${{ needs.changed-packages.outputs.packages }}
     secrets: inherit
+
+  # RTI Connext DDS is proprietary: it is only fetched once the RTI License
+  # Agreement is accepted (see @rti_connext_dds_cmake_module//connext), only
+  # supports linux x86_64/aarch64, macos arm64 and windows x86_64, and its binaries may not be redistributed,
+  # so this job never writes to the publicly readable shared remote cache.
+  # Non-blocking until the distribution's tests are known to pass on it.
+  test_rmw_connextdds:
+    name: Test RTI Connext
+    needs: [distribution_compiles, changed-packages]
+    if: |
+      !cancelled() &&
+      needs.distribution_compiles.result == 'success'
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_check_distribution_tests.yml
+    with:
+      branch: ${{ inputs.branch || github.ref }}
+      rmw: rmw_connextdds
+      changed_packages: ${{ needs.changed-packages.outputs.packages }}
+      os: '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025"]'
+      bazel_flags: --repo_env=RTI_CONNEXT_DDS_ACCEPT_LICENSE=1
+      remote_cache_write: false
+      allow_failure: true
+    secrets: inherit

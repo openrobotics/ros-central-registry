@@ -1,0 +1,99 @@
+--- a/src/common/rmw_impl_waitset_std.cpp
++++ b/src/common/rmw_impl_waitset_std.cpp
+@@ -295,10 +295,16 @@
+       RMW_Connext_Subscriber * const sub =
+         reinterpret_cast<RMW_Connext_Subscriber *>(subs->subscribers[i]);
+       RMW_Connext_SubscriberStatusCondition * const cond = sub->condition();
++      // Poll the reader rather than trusting triggered_data alone: taking the
++      // last loaned sample (return_messages()) and detach() both clear the
++      // flag, which can erase a wakeup for a sample that the listener
++      // signalled after the reader was last polled, leaving it unprocessed
++      // until some other condition wakes this waitset.
++      const bool data_available = sub->has_data();
+       cond->attach(
+         &this->mutex_internal, &this->condition, wait_active,
+-        [cond]() {
+-          return cond->triggered_data;
++        [cond, data_available]() {
++          return data_available || cond->triggered_data;
+         });
+       if (wait_active) {
+         return;
+@@ -311,10 +317,12 @@
+       RMW_Connext_Client * const client =
+         reinterpret_cast<RMW_Connext_Client *>(cls->clients[i]);
+       RMW_Connext_SubscriberStatusCondition * const cond = client->subscriber()->condition();
++      // See subscriptions above.
++      const bool data_available = client->subscriber()->has_data();
+       cond->attach(
+         &this->mutex_internal, &this->condition, wait_active,
+-        [cond]() {
+-          return cond->triggered_data;
++        [cond, data_available]() {
++          return data_available || cond->triggered_data;
+         });
+       if (wait_active) {
+         return;
+@@ -327,10 +335,12 @@
+       RMW_Connext_Service * const svc =
+         reinterpret_cast<RMW_Connext_Service *>(srvs->services[i]);
+       RMW_Connext_SubscriberStatusCondition * const cond = svc->subscriber()->condition();
++      // See subscriptions above.
++      const bool data_available = svc->subscriber()->has_data();
+       cond->attach(
+         &this->mutex_internal, &this->condition, wait_active,
+-        [cond]() {
+-          return cond->triggered_data;
++        [cond, data_available]() {
++          return data_available || cond->triggered_data;
+         });
+       if (wait_active) {
+         return;
+@@ -400,6 +410,7 @@
+       RMW_Connext_SubscriberStatusCondition * const cond = sub->condition();
+       const bool data_available = sub->has_data();
+       cond->detach(
++        &this->mutex_internal,
+         [cond, subs, sub, &active_conditions, i, data_available]() {
+           UNUSED_ARG(sub);
+           cond->triggered_data = data_available;
+@@ -422,6 +433,7 @@
+       RMW_Connext_SubscriberStatusCondition * const cond = client->subscriber()->condition();
+       const bool data_available = client->subscriber()->has_data();
+       cond->detach(
++        &this->mutex_internal,
+         [cond, cls, client, &active_conditions, i, data_available]() {
+           UNUSED_ARG(client);
+           cond->triggered_data = data_available;
+@@ -444,6 +456,7 @@
+       RMW_Connext_SubscriberStatusCondition * const cond = svc->subscriber()->condition();
+       const bool data_available = svc->subscriber()->has_data();
+       cond->detach(
++        &this->mutex_internal,
+         [cond, srvs, svc, &active_conditions, i, data_available]() {
+           UNUSED_ARG(svc);
+           cond->triggered_data = data_available;
+@@ -467,6 +480,7 @@
+         auto sub = RMW_Connext_Event::subscriber(event);
+         RMW_Connext_SubscriberStatusCondition * const cond = sub->condition();
+         cond->detach(
++          &this->mutex_internal,
+           [cond, evs, event, &active_conditions, i]() {
+             if (!cond->has_status(event->event_type)) {
+               evs->events[i] = nullptr;
+@@ -481,6 +495,7 @@
+         auto pub = RMW_Connext_Event::publisher(event);
+         RMW_Connext_PublisherStatusCondition * const cond = pub->condition();
+         cond->detach(
++          &this->mutex_internal,
+           [cond, evs, event, &active_conditions, i]() {
+             if (!cond->has_status(event->event_type)) {
+               evs->events[i] = nullptr;
+@@ -500,6 +515,7 @@
+       RMW_Connext_GuardCondition * const gcond =
+         reinterpret_cast<RMW_Connext_GuardCondition *>(gcs->guard_conditions[i]);
+       gcond->detach(
++        &this->mutex_internal,
+         [gcond, gcs, &active_conditions, i]() {
+           bool triggered = gcond->trigger_value;
+           gcond->trigger_value = false;
