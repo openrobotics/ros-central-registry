@@ -44,6 +44,8 @@ import binascii
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +61,25 @@ RELIABLE_HOSTS = frozenset({
     "mirror.bazel.build",
     "storage.googleapis.com",
 })
+
+# The only remote registry whose modules are mirrored. A lockfile from a
+# workspace that also resolves modules from some other (possibly private)
+# registry must not cause that registry's sources to be published.
+PUBLIC_REGISTRIES = ("https://bcr.bazel.build/",)
+
+# Never mirrored, whatever host it comes from: RTI Connext DDS is proprietary
+# and may not be redistributed (each user has to accept RTI's license before
+# the rti_connext_dds extension downloads it). The mirror is a public bucket.
+# Today nothing matching this can become a candidate anyway -- the SDK is
+# fetched by a module extension rather than declared in a source.json, and
+# from hosts outside SOURCE_MIRROR_HOSTS -- but this must keep holding if
+# either of those changes.
+NOT_REDISTRIBUTABLE_URL = re.compile(r"connext", re.IGNORECASE)
+
+
+def is_redistributable(url: str) -> bool:
+    """Whether the file at `url` may be published to the public mirror."""
+    return NOT_REDISTRIBUTABLE_URL.search(url) is None
 
 
 def sri_to_sha256_hex(integrity: str) -> Optional[str]:
@@ -90,8 +111,11 @@ def mirror_object_name(url: str, hosts: Iterable[str]) -> Optional[str]:
     rewrite rules redirect `url` to: "<host>/<path>". Returns None when the
     URL isn't served from the mirror: its host isn't one of `hosts`, or it
     carries a query string (which a GCS object name can't represent, so the
-    rewritten URL would resolve to the wrong object).
+    rewritten URL would resolve to the wrong object), or it must not be
+    redistributed (see NOT_REDISTRIBUTABLE_URL).
     """
+    if not is_redistributable(url):
+        return None
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         return None
@@ -113,7 +137,7 @@ def iter_local_source_jsons(repo_root: Path) -> Iterator[dict]:
 
 def iter_lockfile_source_jsons(lockfile: Path, repository_cache: Path) -> Iterator[dict]:
     """
-    Yield the parsed source.json of every remote-registry module version
+    Yield the parsed source.json of every PUBLIC_REGISTRIES module version
     recorded in a MODULE.bazel.lock. The lockfile maps each registry file's
     URL to its SHA-256, and Bazel keeps the file itself in the repository
     cache under that hash; entries that aren't cached are skipped.
@@ -123,6 +147,8 @@ def iter_lockfile_source_jsons(lockfile: Path, repository_cache: Path) -> Iterat
     for url, sha256_hex in sorted(registry_file_hashes.items()):
         # A null hash records that the file does not exist in that registry.
         if not url.endswith("/source.json") or not sha256_hex:
+            continue
+        if not url.startswith(PUBLIC_REGISTRIES):
             continue
         path = cached_file(repository_cache, sha256_hex)
         if not path.is_file():
@@ -158,7 +184,8 @@ def collect_candidates(
         name = mirror_object_name(url, hosts)
         if name is None:
             host = urlparse(url).netloc
-            if host and host not in hosts and host not in RELIABLE_HOSTS:
+            if (host and host not in hosts and host not in RELIABLE_HOSTS
+                    and is_redistributable(url)):
                 unlisted_hosts.add(host)
             continue
         candidates[name] = (path, sha256_hex)
@@ -225,9 +252,21 @@ def main():
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="Print what would be uploaded without contacting the mirror.",
+        help="List every tarball that is eligible for upload (object name, "
+             "size and SHA-256) without contacting the mirror or uploading "
+             "anything. Tarballs that are already mirrored are listed too, "
+             "since the mirror isn't consulted.",
     )
     args = parser.parse_args()
+
+    if not args.dry_run and shutil.which("gcloud") is None:
+        sys.exit(
+            "Error: the gcloud CLI is needed to list and upload to "
+            f"{args.mirror_url}, but it is not on PATH. Install it "
+            "(https://cloud.google.com/sdk/docs/install) and authenticate "
+            "with an account that can write to the bucket, or pass --dry-run "
+            "to only list what would be uploaded."
+        )
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
     repository_cache = args.repository_cache.expanduser().resolve()
@@ -258,16 +297,25 @@ def main():
     for name in missing:
         path, sha256_hex = candidates[name]
         if args.dry_run:
-            print(f"Would upload {name}")
+            size_mb = path.stat().st_size / (1 << 20)
+            print(f"Would upload {size_mb:8.1f} MB  sha256:{sha256_hex}  "
+                  f"{args.mirror_url.rstrip('/')}/{name}")
             continue
         # The mirror is trusted by every consumer's first download attempt,
         # so never publish bytes that don't match what source.json declares.
+        if not is_redistributable(name):
+            # Unreachable (mirror_object_name already refuses these); kept as
+            # a last check right before the only place anything is published.
+            sys.exit(f"Error: refusing to upload non-redistributable {name}.")
         if sha256_of_file(path) != sha256_hex:
             print(f"Error: {path} does not hash to {sha256_hex}; not uploading {name}.")
             failed = True
             continue
         print(f"Uploading {name}")
         upload(path, args.mirror_url, name)
+    if args.dry_run:
+        total_mb = sum(candidates[name][0].stat().st_size for name in missing) / (1 << 20)
+        print(f"Dry run: nothing uploaded. {len(missing)} tarball(s), {total_mb:.1f} MB in total.")
     if failed:
         sys.exit(1)
 

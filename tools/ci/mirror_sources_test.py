@@ -86,6 +86,46 @@ class TestMirrorObjectName(unittest.TestCase):
         self.assertIsNone(mirror_sources.mirror_object_name("https://www.alsa-project.org/", HOSTS))
 
 
+class TestNotRedistributable(MirrorSourcesTestCase):
+    """RTI Connext DDS is proprietary and must never reach the public mirror."""
+
+    RTI_URLS = (
+        "http://packages.ros.org/ros2/ubuntu/pool/main/r/rti-connext-dds-7.7.0/"
+        "rti-connext-dds-7.7.0-runtime_7.7.0_amd64.deb",
+        "https://files.pythonhosted.org/packages/c8/62/abc/"
+        "rti_connext-7.7.0-cp312-cp312-macosx_11_0_arm64.whl",
+        "https://www.rti.com/downloads/RTI_Connext_DDS-7.7.0.tar.gz",
+    )
+
+    def test_refused_even_from_a_mirrored_host(self):
+        for url in self.RTI_URLS:
+            self.assertFalse(mirror_sources.is_redistributable(url), url)
+            # Even if its host were (mistakenly) added to the mirrored hosts.
+            host = url.split("/")[2]
+            self.assertIsNone(mirror_sources.mirror_object_name(url, (host,)), url)
+
+    def test_never_a_candidate_nor_a_suggested_host(self):
+        sources = []
+        for url in self.RTI_URLS:
+            content = url.encode()
+            self.add_to_cache(content)
+            sources.append({"url": url, "integrity": sri(content)})
+        hosts = [url.split("/")[2] for url in self.RTI_URLS]
+        for mirrored_hosts in (hosts, HOSTS):
+            candidates, unlisted_hosts = mirror_sources.collect_candidates(
+                sources, self.cache, mirrored_hosts)
+            self.assertEqual(candidates, {})
+            # Nor should the tool suggest mirroring the hosts they came from.
+            self.assertEqual(unlisted_hosts, set())
+
+    def test_hosts_serving_the_sdk_are_not_mirrored(self):
+        for host in ("packages.ros.org", "files.pythonhosted.org", "www.rti.com"):
+            self.assertNotIn(host, mirror_sources.SOURCE_MIRROR_HOSTS)
+
+    def test_ordinary_tarballs_are_redistributable(self):
+        self.assertTrue(mirror_sources.is_redistributable(ALSA_URL))
+
+
 class TestCollectCandidates(MirrorSourcesTestCase):
 
     def test_only_cached_tarballs_from_mirrored_hosts(self):
@@ -138,6 +178,9 @@ class TestIterSourceJsons(MirrorSourcesTestCase):
             f"{base}/rclcpp/1.0.0/source.json": None,
             # Not in the repository cache.
             f"{base}/zlib/1.3/source.json": "0" * 64,
+            # Cached, but resolved from a registry that isn't public.
+            "https://registry.corp.example/modules/secret/1.0/source.json":
+                hashlib.sha256(source).hexdigest(),
         }}))
         self.assertEqual(
             list(mirror_sources.iter_lockfile_source_jsons(lockfile, self.cache)),
