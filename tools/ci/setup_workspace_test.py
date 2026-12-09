@@ -122,6 +122,41 @@ class TestRenderBazelrc(unittest.TestCase):
         self.assertIn("common:fuzztest --config=asan", content)
 
 
+class TestDownloaderConfig(unittest.TestCase):
+
+    def test_bazelrc_points_at_generated_config(self):
+        content = setup_workspace.render_bazelrc("lyrical", "", "/tmp")
+        self.assertIn("common --downloader_config=downloader.cfg\n", content)
+
+    def test_mirror_first_then_origin(self):
+        lines = setup_workspace.render_downloader_config().splitlines()
+        mirror = (
+            r"rewrite ^www\.alsa-project\.org/(.*)$ "
+            "storage.googleapis.com/intrinsic-opensource-buildcache/mirror/"
+            "www.alsa-project.org/$1"
+        )
+        origin = r"rewrite ^www\.alsa-project\.org/(.*)$ www.alsa-project.org/$1"
+        # Bazel tries the rewritten URLs in file order, and drops the original
+        # URL once any rewrite matches -- so the identity rule must be there,
+        # and must come second.
+        self.assertEqual(lines.index(origin), lines.index(mirror) + 1)
+
+    def test_every_host_has_both_rules_and_nothing_else_is_rewritten(self):
+        rules = [
+            line for line in setup_workspace.render_downloader_config().splitlines()
+            if not line.startswith("#")
+        ]
+        self.assertEqual(len(rules), 2 * len(setup_workspace.SOURCE_MIRROR_HOSTS))
+        self.assertTrue(all(rule.startswith("rewrite ") for rule in rules))
+        # Registries and GitHub must never be routed through the mirror.
+        for host in ("github.com", "bcr.bazel.build", "storage.googleapis.com"):
+            self.assertNotIn(host, setup_workspace.SOURCE_MIRROR_HOSTS)
+
+    def test_hosts_are_sorted_and_unique(self):
+        hosts = list(setup_workspace.SOURCE_MIRROR_HOSTS)
+        self.assertEqual(hosts, sorted(set(hosts)))
+
+
 class TestPlatforms(unittest.TestCase):
 
     def test_platforms_build_pins_glibc_2_34(self):
