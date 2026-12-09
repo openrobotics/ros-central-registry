@@ -16,6 +16,7 @@ import shlex
 import shutil
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from tools.ci import setup_workspace
@@ -139,6 +140,31 @@ class TestRenderBazelrc(unittest.TestCase):
             self.assertIn(f"common:{san} --@llvm//config:{san}", content)
             self.assertIn(f"test:{san} --test_tag_filters=-no{san}", content)
         self.assertIn("common:fuzztest --config=asan", content)
+
+
+    def test_macos_restricts_connext_to_udpv4(self):
+        content = setup_workspace.render_bazelrc("lyrical", "", "/tmp", workspace_dir="/ws")
+        for cmd in ("test_env", "run_env"):
+            # Absolute: Bazel does not expand %workspace% in env flags.
+            self.assertIn(
+                f"common:macos --{cmd}=NDDS_QOS_PROFILES=/ws/"
+                f"{setup_workspace.RTI_QOS_PROFILES_FILE}\n",
+                content,
+            )
+        self.assertNotIn("NDDS_QOS_PROFILES=%workspace%", content)
+        self.assertNotIn("common --test_env=NDDS_QOS_PROFILES", content)
+        self.assertNotIn("common:linux --test_env=NDDS_QOS_PROFILES", content)
+
+
+class TestRenderRtiQosProfiles(unittest.TestCase):
+
+    def test_default_profile_enables_only_udpv4(self):
+        root = ET.fromstring(setup_workspace.render_rti_qos_profiles())
+        profiles = root.findall("./qos_library/qos_profile")
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0].get("is_default_qos"), "true")
+        masks = profiles[0].findall("./domain_participant_qos/transport_builtin/mask")
+        self.assertEqual([m.text for m in masks], ["UDPv4"])
 
 
 class TestDownloaderConfig(unittest.TestCase):
