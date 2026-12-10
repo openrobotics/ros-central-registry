@@ -131,6 +131,44 @@ class TestRenderModuleDotBazel(unittest.TestCase):
             self.assertTrue(content.endswith(")\n"), content[-80:])
 
 
+class TestRetargetModuleVersion(unittest.TestCase):
+
+    def test_replaces_only_the_module_version(self):
+        text = (
+            'module(\n    name = "rosdistro",\n    version = "lyrical.2026-10-05.rcr.7",\n)\n'
+            'bazel_dep(name = "bison", version = "3.8.2")\n'
+        )
+        self.assertEqual(
+            bootstrap_release.retarget_module_version(text, "rolling.2026-12-10.rcr.0"),
+            text.replace("lyrical.2026-10-05.rcr.7", "rolling.2026-12-10.rcr.0"),
+        )
+
+
+class TestCarriedForwardDeps(unittest.TestCase):
+
+    def setUp(self):
+        self.modules_dir = Path(tempfile.mkdtemp())
+        for name in ("hand_added", "not_in_release"):
+            (self.modules_dir / name).mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.modules_dir)
+
+    def test_repins_registry_deps_and_keeps_outside_ones(self):
+        old = bootstrap_release.render_module_dot_bazel(
+            "pkg", "1.0.0.rcr.0",
+            {"hand_added": "1.0.0.rcr.0", "not_in_release": "1.0.0.rcr.0", "third_party": "3.0"},
+            "lyrical", "2026-10-05",
+        )
+        carried = bootstrap_release.carried_forward_deps(
+            old, {"hand_added": "2.0.0.rcr.0", "rosdistro": "rolling.2026-12-10.rcr.0"}, self.modules_dir
+        )
+        self.assertEqual(
+            carried,
+            {"hand_added": "2.0.0.rcr.0", "rosdistro": "rolling.2026-12-10.rcr.0", "third_party": "3.0"},
+        )
+
+
 class TestSelectTags(unittest.TestCase):
 
     DATES = ["2026-06-23", "2026-08-07", "2026-10-05"]
