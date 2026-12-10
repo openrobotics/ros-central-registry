@@ -91,8 +91,22 @@ jobs:
       # (workspace/) doesn't exist yet.
       working-directory: .
       run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends libegl1 libgl1 libglx0 libopengl0
+        # The runner's apt index is occasionally empty or its mirror unreachable
+        # ("E: Unable to locate package libegl1"). "apt-get update" exits 0 even
+        # when its fetches fail unless Error-Mode=any is set, so make it fail
+        # loudly and retry the update and install together.
+        for attempt in 1 2 3 4 5; do
+          if sudo apt-get update -o APT::Update::Error-Mode=any &&
+             sudo apt-get install -y --no-install-recommends libegl1 libgl1 libglx0 libopengl0; then
+            exit 0
+          fi
+          if [ "$attempt" -lt 5 ]; then
+            echo "::warning::apt attempt $attempt of 5 failed; retrying in $((attempt * 10))s"
+            sleep $((attempt * 10))
+          fi
+        done
+        echo "::error::Could not install the GL runtime libraries after 5 attempts"
+        exit 1
 
     # Setup bazel with controlled caching
     - name: Checkout repository
