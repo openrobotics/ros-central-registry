@@ -607,10 +607,10 @@ def find_candidate_patch_version(package_dir: Path) -> Optional[str]:
     for item in package_dir.iterdir():
         if not item.is_dir() or ".rcr." not in item.name:
             continue
-        parts = item.name.split(".")
-        patch_str = ".".join(parts[:-2])
-        patch_num = int(parts[-1])
-        candidates.append((patch_str, patch_num, item.name))
+        base, _, patch_num = item.name.rpartition(".rcr.")
+        # Compare numerically, so that 10.x sorts above 9.x.
+        version_key = tuple(int(n) for n in re.findall(r"\d+", base))
+        candidates.append((version_key, int(patch_num), item.name))
     if not candidates:
         return None
     candidates.sort()
@@ -632,13 +632,19 @@ def already_bootstrapped_dates(modules_dir: Path, distro: str) -> Set[str]:
     return result
 
 
-def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str, dry_run: bool) -> None:
-    print(f"Bootstrapping {distro}/{date}...")
-    distribution = rosdistro_lib.fetch_distribution_yaml(distro, date)
+def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str, dry_run: bool,
+                      commit: Optional[str] = None) -> None:
+    """
+    Bootstrap the "<distro>/<date>" tag, or, if `commit` is given, that
+    ros/rosdistro commit as release "<distro>.<date>".
+    """
+    print(f"Bootstrapping {distro}/{date}" + (f" at {commit}" if commit else "") + "...")
+    distribution = rosdistro_lib.fetch_distribution_yaml(distro, date, commit)
     packages = rosdistro_lib.resolve_packages(distribution, distro, date)
 
-    ros_url = f"https://github.com/ros/rosdistro/archive/refs/tags/{distro}/{date}.tar.gz"
-    ros_strip_prefix = rosdistro_lib.compute_default_strip_prefix("rosdistro", f"{distro}/{date}")
+    ref_path = commit or f"refs/tags/{distro}/{date}"
+    ros_url = f"https://github.com/ros/rosdistro/archive/{ref_path}.tar.gz"
+    ros_strip_prefix = rosdistro_lib.compute_default_strip_prefix("rosdistro", commit or f"{distro}/{date}")
     packages["ros"] = rosdistro_lib.PackageSource(
         version=f"{distro}.{date}", url=ros_url, default_strip_prefix=ros_strip_prefix,
         dependencies=set(packages.keys()),
@@ -790,6 +796,11 @@ def main():
         "--only-latest", action="store_true",
         help="Bootstrap only the newest new tag, skipping any intermediate tags",
     )
+    parser.add_argument(
+        "--commit",
+        help="Bootstrap this ros/rosdistro commit or branch instead of looking for new tags "
+             "(for distros that are no longer tagged, e.g. rolling)",
+    )
     args = parser.parse_args()
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
@@ -797,6 +808,14 @@ def main():
     cache_dir = repo_root / ".cache"
 
     bootstrapped = already_bootstrapped_dates(modules_dir, args.distro)
+    if args.commit:
+        sha, date = rosdistro_lib.resolve_commit(args.commit)
+        if f"{args.distro}.{date}" in bootstrapped:
+            print(f"Nothing to bootstrap -- {args.distro}.{date} already exists.")
+            return
+        bootstrap_one_tag(modules_dir, cache_dir, args.distro, date, args.dry_run, commit=sha)
+        return
+
     new_dates = rosdistro_lib.list_new_tags(args.distro, bootstrapped)
     if not new_dates:
         print(f"Nothing to bootstrap -- {args.distro} has no new tags beyond {sorted(bootstrapped)}.")
