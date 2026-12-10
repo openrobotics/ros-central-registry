@@ -176,6 +176,23 @@ jobs:
             echo "::warning title=Build changed packages failed::Building changed packages ($TARGETS) failed, but will not block CI as some modules may be outside the supported collection."
           fi
         fi
+    # Copy the source tarballs this job fetched from small upstream servers
+    # into the GCS mirror that the generated downloader.cfg tries first, so
+    # later runs (and forks, and users) don't depend on those servers being
+    # reachable. Only from main in the upstream repo: the mirror is the first
+    # place everyone downloads from, and only this job's credentials can
+    # write to it. Runs even if the build failed, since whatever was fetched
+    # before the failure is still worth mirroring.
+    - name: Setup gcloud
+      if: ${{ !cancelled() && steps.prepare_workspace.outcome == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'openrobotics/ros-central-registry' }}
+      uses: google-github-actions/setup-gcloud@v3
+
+    - name: Mirror source tarballs to GCS
+      if: ${{ !cancelled() && steps.prepare_workspace.outcome == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'openrobotics/ros-central-registry' }}
+      working-directory: .
+      run: |
+        bazel run //tools/ci:mirror_sources -- --repository-cache "$(bazel info repository_cache)"
+
     - name: Update status badge (build)
       uses: Schneegans/dynamic-badges-action@v1.8.0
       with:
