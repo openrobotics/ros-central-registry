@@ -79,6 +79,18 @@ selects.config_setting_group(
     ],
 )
 
+# Enable HTTP/2 with --@curl//:http2=true.
+bool_flag(
+    name = "http2",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "use_http2",
+    flag_values = {":http2": "true"},
+)
+
 bool_flag(
     name = "http_only",
     build_setting_default = True,
@@ -349,6 +361,9 @@ cc_library(
             "/DWIN32",
         ],
         "@platforms//os:macos": _BASE_CURL_COPTS,
+        "@platforms//os:openbsd": _BASE_CURL_COPTS + [
+            "-DHAVE_MSG_NOSIGNAL=1",
+        ],
         "//conditions:default": _BASE_CURL_COPTS + [
             "-DHAVE_LINUX_TCP_H=1",
             "-DHAVE_MSG_NOSIGNAL=1",
@@ -356,6 +371,7 @@ cc_library(
     }) + select({
         "@platforms//os:macos": ["-DCURL_OS=\"darwin\""],
         "@platforms//os:linux": ["-DCURL_OS=\"linux\""],
+        "@platforms//os:openbsd": ["-DCURL_OS=\"openbsd\""],
         "@platforms//os:windows": ["-DCURL_OS=\"windows\""],
         "//conditions:default": ["-DCURL_OS=\"unknown\""],
     }),
@@ -408,6 +424,10 @@ cc_library(
             'CURL_CA_BUNDLE=\\"/etc/ssl/certs/ca-certificates.crt\\"',
             'CURL_CA_PATH=\\"/etc/ssl/certs\\"',
         ],
+        "@platforms//os:openbsd": [
+            'CURL_CA_BUNDLE=\\"/etc/ssl/cert.pem\\"',
+            'CURL_CA_PATH=\\"/etc/ssl/certs\\"',
+        ],
         "//conditions:default": [],
     }) + select({
         ":use_boringssl": [
@@ -419,6 +439,9 @@ cc_library(
         "//conditions:default": [],
     }) + select({
         ":use_sectransport": ["USE_APPLE_SECTRUST"],
+        "//conditions:default": [],
+    }) + select({
+        ":use_http2": ["USE_NGHTTP2"],
         "//conditions:default": [],
     }) + select({
         ":http_only_setting": ["HTTP_ONLY"],
@@ -445,6 +468,9 @@ cc_library(
             "@openssl//:crypto",
             "@openssl//:ssl",
         ],
+        "//conditions:default": [],
+    }) + select({
+        ":use_http2": ["@nghttp2"],
         "//conditions:default": [],
     }),
 )
@@ -504,6 +530,12 @@ echo '\
 #include "curl/stdcheaders.h"
 
 int main() {
+    const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
+    if(((info->features & CURL_VERSION_HTTP2) != 0) != EXPECT_HTTP2 ||
+       (info->nghttp2_version != NULL) != EXPECT_HTTP2) {
+        fprintf(stderr, "HTTP/2 support does not match the http2 flag\\n");
+        return 1;
+    }
 #ifndef _WIN32
     /* The POSIX overlay configures the threaded resolver. */
     if(!(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_ASYNCHDNS)) {
@@ -530,6 +562,10 @@ cc_test(
         "@platforms//os:macos": ["-all_load"],
         "//conditions:default": [],
     }),
+    local_defines = select({
+        ":use_http2": ["EXPECT_HTTP2=1"],
+        "//conditions:default": ["EXPECT_HTTP2=0"],
+    }),
     visibility = ["//visibility:private"],
     deps = [":curl"],
 )
@@ -539,6 +575,10 @@ cc_test(
     srcs = [":gen_main"],
     dynamic_deps = [":curl_shared"],
     features = ["layering_check"],
+    local_defines = select({
+        ":use_http2": ["EXPECT_HTTP2=1"],
+        "//conditions:default": ["EXPECT_HTTP2=0"],
+    }),
     visibility = ["//visibility:private"],
     deps = [":curl_shared_lib_headers"],
 )
