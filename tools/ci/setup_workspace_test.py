@@ -277,6 +277,11 @@ class TestCuda(unittest.TestCase):
         self.assertIn("build:cuda --@rules_cuda//cuda:copts=--cuda-include-ptx=sm_90", content)
         self.assertIn("build --@rules_cuda//cuda:compiler=clang", content)
 
+    def test_tracing_is_opt_in(self):
+        content = setup_workspace.render_bazelrc("lyrical", "", "/tmp")
+        self.assertIn("build:tracing --@rosdistro//:enable_tracing", content)
+        self.assertNotIn("build --@rosdistro//:enable_tracing", content)
+
 
 class TestCalculatePackagesForVariant(unittest.TestCase):
 

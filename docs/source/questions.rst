@@ -77,3 +77,16 @@ This compiles CUDA with Clang (not ``nvcc``) against a hash-pinned CUDA 12.8.1 r
 Tests that move data through GPU memory (``test_cuda_buffer`` and the ``cuda_image_*`` launch tests) are tagged ``manual`` and ``requires-gpu``; run them explicitly on a machine with an NVIDIA GPU.
 
 Some differences from upstream's prebuilt LibTorch are worth knowing about: there is no MKL/LAPACK (CPU ``linalg`` operations raise at run time) and no cuDNN or FlashAttention. The MPS (Apple), Vulkan, ROCm and Intel XPU backends are present but switched off; see the comments at the top of the staged ``libtorch`` module's ``overlay/BUILD.bazel`` for the flags that enable them.
+
+How do I enable LTTng tracing?
+++++++++++++++++++++++++++++++
+
+By default the ``tracetools`` tracepoints are compiled out (as if ``TRACETOOLS_DISABLED`` were set), so tracing has no runtime cost and the tests that record traces are skipped. Opt in on Linux with ``--config=tracing`` (shorthand for ``--@rosdistro//:enable_tracing``).
+
+Tests that only work with tracing enabled are tagged ``tracing`` (and ``exclusive``, because concurrent LTTng sessions interfere with each other), so you can select them by tag rather than by package. To run every one of them in the distribution:
+
+.. code-block:: shell
+
+   bazel test --config=tracing --config=all --build_tests_only --test_tag_filters=tracing
+
+LTTng-UST and the ``lttng-tools`` session daemon are built hermetically from source, so no host LTTng installation is needed; the tests start their own session daemon. The flag has no effect on macOS or Windows.

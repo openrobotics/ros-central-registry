@@ -1,0 +1,150 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Reusable workflow: run every test tagged "tracing" across the distribution
+# with LTTng tracing compiled in (--config=tracing, i.e.
+# --@rosdistro//:enable_tracing). The default distribution build compiles the
+# tracepoints out, so the tests that actually start an LTTng session or record
+# and read back traces are otherwise never exercised.
+#
+# Tagging convention: a test that only works (or only means anything) with
+# tracing enabled carries tags = ["tracing", "exclusive"]. "exclusive" because
+# concurrent LTTng sessions collide (LTTng-UST's /dev/shm objects are shared
+# across sandboxes); "tracing" is what this job selects on, so no package list
+# needs maintaining here.
+#
+# Everything LTTng needs (LTTng-UST, lttng-tools' session daemon) is hermetic
+# under @rosdistro//cc and each test starts its own session daemon, so a stock
+# runner is enough. Tracing is Linux-only.
+
+name: _check_tracing_tests
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: 'Branch or ref to check out.'
+        required: true
+        type: string
+
+env:
+  ANDROID_HOME: ""
+
+jobs:
+  checkout-setup-build-test:
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      id-token: write
+    name: test_tracing_${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: workspace
+        shell: bash
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+      # Every package in the release (--config=all), filtered down to the
+      # tests tagged "tracing" (and only what they need is built).
+      TRACING_FLAGS: >-
+        --config ci
+        --config=tracing
+        --config=all
+        --build_tests_only
+        --test_tag_filters=tracing
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel:
+        - 9.x
+        ros:
+        - lyrical.2026-10-05.rcr.1
+        os:
+        - ubuntu-26.04
+    steps:
+
+    - name: Free disk space (Linux)
+      uses: jlumbroso/free-disk-space@v2.0.0
+
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+        ref: ${{ inputs.branch }}
+
+    - name: Authenticate to Google Cloud
+      if: (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry'
+      uses: "google-github-actions/auth@v3"
+      with:
+        workload_identity_provider: projects/367706864683/locations/global/workloadIdentityPools/github-automation/providers/build-dev
+        service_account: github-automation-bot@gha-openrobotics-rcr.iam.gserviceaccount.com
+        create_credentials_file: true
+
+    - name: Setup Bazel
+      uses: bazel-contrib/setup-bazel@0.19.0
+      with:
+        bazelisk-cache: true
+        disk-cache: false
+        repository-cache: true
+        # See _check_cuda_compiles.yml: half of the runner's RAM for the
+        # Bazel server, the other half for actions (build:ci).
+        bazelrc: |
+          common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
+          startup --host_jvm_args=-Xmx8g
+
+    - name: Prepare workspace
+      working-directory: .
+      run: |
+        bazel run //tools/ci:setup_workspace -- --release=${{ matrix.ros }} --tmpdir "$RUNNER_TEMP" \
+            ${{ (github.event.pull_request.head.repo.full_name || github.repository) == 'openrobotics/ros-central-registry' && '--remote-cache-write' || '' }}
+
+    - name: Build tests tagged "tracing" (--config=tracing)
+      id: build
+      run: |
+        bazel build $TRACING_FLAGS 2>&1 | tee build.log
+
+    - name: Run tests tagged "tracing" (--config=tracing)
+      id: test
+      run: |
+        set +e
+        bazel test $TRACING_FLAGS --test_output=errors 2>&1 | tee test.log
+        rc=${PIPESTATUS[0]}
+        # Bazel exits with 4 when nothing matches the tag filter, i.e. no
+        # test in the release is tagged "tracing" yet.
+        if [ "$rc" -eq 4 ]; then
+          echo "::notice title=No tracing tests::No test in this release is tagged \"tracing\"."
+          exit 0
+        fi
+        exit "$rc"
+
+    - name: Collect test logs
+      if: always()
+      run: |
+        if [ -d bazel-testlogs ]; then
+          find -L bazel-testlogs -name "*.xml" -print0 | tar -czf tracing_${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}.xml.tar.gz --null -T - || true
+          find -L bazel-testlogs -name "*.log" -print0 | tar -czf tracing_${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}.log.tar.gz --null -T - || true
+        fi
+
+    - name: Test logs
+      uses: actions/upload-artifact@v7
+      with:
+        name: Tracing logs ${{ matrix.ros }}_${{ matrix.bazel }}_${{ matrix.os }}
+        path: |
+          workspace/MODULE.bazel
+          workspace/.bazelrc
+          workspace/*.xml.tar.gz
+          workspace/*.log.tar.gz
+          workspace/*.log
+      if: always()
