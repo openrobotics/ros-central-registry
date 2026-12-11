@@ -52,7 +52,7 @@ jobs:
         - lyrical.2026-10-05.rcr.1
         variant:
         - perception
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26"]') }}
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025"]') }}
     steps:
 
     # Pin Xcode explicitly on macOS runners.
@@ -132,8 +132,9 @@ jobs:
         # .bazelrc); without it the JVM would default to 25% of RAM, which is
         # too small to analyze the distribution.
         bazelrc: |
-          common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
+          common --repo_contents_cache=${{ runner.os == 'Windows' && 'D:/a/_temp' || runner.temp }}/repo_contents_cache
           startup --host_jvm_args=-Xmx${{ runner.os == 'macOS' && '3g' || '8g' }}
+          ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
 
     # Checks examples
     - name: Analyze (examples)
@@ -162,6 +163,22 @@ jobs:
         for rmw in rmw_fastrtps_cpp rmw_fastrtps_dynamic_cpp rmw_cyclonedds_cpp rmw_zenoh_cpp; do
           bazel build --config ci $CACHE_WRITE_CONFIG --config portable --@rosdistro//:rmw=$rmw //:example_ros_publisher_cc 2>&1 | tee examples_static_$rmw.log
         done
+
+    # Bazel exits with code 37 without printing anything when its server
+    # fails to start or crashes; its own logs say why.
+    - name: Print Bazel server logs (Windows)
+      if: failure() && runner.os == 'Windows'
+      working-directory: ./examples
+      run: |
+        find D:/b -maxdepth 3 2>/dev/null | head -50 || true
+        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
+          [ -f "$f" ] || continue
+          echo "===== $f"
+          tail -n 200 "$f"
+        done
+        echo "===== bazel --client_debug info"
+        bazel --client_debug info 2>&1 | tail -n 100 || true
+
     - name: Update status badge (examples)
       uses: Schneegans/dynamic-badges-action@v1.8.0
       with:

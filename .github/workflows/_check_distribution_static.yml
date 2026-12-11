@@ -74,6 +74,7 @@ jobs:
         - ubuntu-26.04
         - ubuntu-26.04-arm
         - macos-26
+        - windows-2025
     steps:
 
     # Pin Xcode explicitly on macOS runners.
@@ -144,8 +145,9 @@ jobs:
         disk-cache: false
         repository-cache: true
         bazelrc: |
-          common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
+          common --repo_contents_cache=${{ runner.os == 'Windows' && 'D:/a/_temp' || runner.temp }}/repo_contents_cache
           startup --host_jvm_args=-Xmx${{ runner.os == 'macOS' && '3g' || '8g' }}
+          ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
 
     # Prepare the bazel workspace
     - name: Prepare workspace
@@ -169,6 +171,20 @@ jobs:
       id: build
       run: |
         bazel build --config ci --config=${{ matrix.variant }} --dynamic_mode=off 2>&1 | tee build_static.log
+
+    # Bazel exits with code 37 without printing anything when its server
+    # fails to start or crashes; its own logs say why.
+    - name: Print Bazel server logs (Windows)
+      if: failure() && runner.os == 'Windows'
+      run: |
+        find D:/b -maxdepth 3 2>/dev/null | head -50 || true
+        for f in D:/b/*/java.log* D:/b/*/server/jvm.out; do
+          [ -f "$f" ] || continue
+          echo "===== $f"
+          tail -n 200 "$f"
+        done
+        echo "===== bazel --client_debug info"
+        bazel --client_debug info 2>&1 | tail -n 100 || true
 
     - name: Update status badge (static build)
       uses: Schneegans/dynamic-badges-action@v1.8.0
