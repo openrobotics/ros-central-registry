@@ -144,17 +144,45 @@ class TestDownloaderConfig(unittest.TestCase):
     def test_every_host_has_both_rules_and_nothing_else_is_rewritten(self):
         rules = [
             line for line in setup_workspace.render_downloader_config().splitlines()
-            if not line.startswith("#")
+            if line and not line.startswith("#")
         ]
-        self.assertEqual(len(rules), 2 * len(setup_workspace.SOURCE_MIRROR_HOSTS))
+        self.assertEqual(len(rules), 2 * len(setup_workspace.SOURCE_MIRROR_ALL_HOSTS))
         self.assertTrue(all(rule.startswith("rewrite ") for rule in rules))
-        # Registries and GitHub must never be routed through the mirror.
-        for host in ("github.com", "bcr.bazel.build", "storage.googleapis.com"):
-            self.assertNotIn(host, setup_workspace.SOURCE_MIRROR_HOSTS)
+        # Registries (and the mirror's own host) must never be routed through
+        # the mirror.
+        for host in ("bcr.bazel.build", "bazel.ros.org", "storage.googleapis.com"):
+            self.assertNotIn(host, setup_workspace.SOURCE_MIRROR_ALL_HOSTS)
+
+    def test_github_is_origin_first_then_mirror_in_its_own_block(self):
+        lines = setup_workspace.render_downloader_config().splitlines()
+        mirror = (
+            r"rewrite ^github\.com/(.*)$ "
+            "storage.googleapis.com/intrinsic-opensource-buildcache/mirror/github.com/$1"
+        )
+        origin = r"rewrite ^github\.com/(.*)$ github.com/$1"
+        # The opposite order to every other host: GitHub itself is tried
+        # first, the mirror only if that fails.
+        self.assertEqual(lines.index(mirror), lines.index(origin) + 1)
+        # Its own block, after all the mirror-first hosts, separated by a
+        # blank line and introduced by the note explaining the difference.
+        blank = lines.index("")
+        self.assertEqual(lines.count(""), 1)
+        self.assertTrue(all(line.startswith("rewrite ") for line in lines[blank + 1:] if
+                            not line.startswith("#")))
+        self.assertEqual(lines[blank + 1], "# GitHub is the other way around: origin first, "
+                                           "mirror only as a fallback.")
+        self.assertEqual(lines[-2:], [origin, mirror])
+        self.assertNotIn("github.com", "\n".join(lines[:blank]))
+        self.assertNotIn("github.com", setup_workspace.SOURCE_MIRROR_HOSTS)
+        # Anchored: other GitHub-owned hosts (raw file and release asset
+        # servers, the API) keep going straight to the origin.
+        self.assertNotIn("githubusercontent", "\n".join(lines))
 
     def test_hosts_are_sorted_and_unique(self):
         hosts = list(setup_workspace.SOURCE_MIRROR_HOSTS)
         self.assertEqual(hosts, sorted(set(hosts)))
+        all_hosts = setup_workspace.SOURCE_MIRROR_ALL_HOSTS
+        self.assertEqual(len(all_hosts), len(set(all_hosts)))
 
 
 class TestPlatforms(unittest.TestCase):
