@@ -1,0 +1,256 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rosdistro//ament:defs.bzl", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rosidl_default_generators//:defs.bzl", "default_generators")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_license//rules:license.bzl", "license")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//:defs.bzl", "comm_launch_tests")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE",
+)
+
+exports_files(["package.xml"])
+
+# rosidl_generate_interfaces(${PROJECT_NAME} ${other_message_files} DEPENDENCIES test_msgs SKIP_INSTALL)
+default_generators(
+    dependencies = ["@test_msgs"],
+    package_xml = "package.xml",
+    deps = [
+        "//msg:FieldsWithSameType",
+        "//msg:Inner",
+        "//msg:Outer",
+        "//msg:UInt32",
+    ],
+)
+
+# The interfaces of test_msgs, as ament_index_get_resource(rosidl_interfaces test_msgs) splits them.
+MESSAGE_TYPES = [
+    "Arrays",
+    "BasicTypes",
+    "BoundedPlainSequences",
+    "BoundedSequences",
+    "Builtins",
+    "ComplexNestedKey",
+    "Constants",
+    "Defaults",
+    "Empty",
+    "KeyedLong",
+    "KeyedString",
+    "MultiNested",
+    "Nested",
+    "NonKeyedWithNestedKey",
+    "Strings",
+    "UnboundedSequences",
+    "WStrings",
+]
+
+SERVICE_TYPES = [
+    "Arrays",
+    "BasicTypes",
+    "Empty",
+]
+
+ACTION_TYPES = [
+    "Fibonacci",
+    "NestedMessage",
+]
+
+DEPENDENCIES = {
+    ":cc_shared": ":cc",
+    "@rcl//:rcl": "@rcl//:rcl_library",
+    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
+    "@rclcpp_action//:rclcpp_action": "@rclcpp_action//:rclcpp_action_library",
+    "@rcpputils//:rcpputils": "@rcpputils//:rcpputils_library",
+    "@rcutils//:rcutils": "@rcutils//:rcutils_library",
+    "@rmw//:rmw": "@rmw//:rmw_library",
+    "@rosidl_typesupport_c//:rosidl_typesupport_c": "@rosidl_typesupport_c//:rosidl_typesupport_c_library",
+    "@rosidl_typesupport_cpp//:rosidl_typesupport_cpp": "@rosidl_typesupport_cpp//:rosidl_typesupport_cpp_library",
+    "@test_msgs//:cc_shared": "@test_msgs//:test_msgs_cc",
+}
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "subscribe_types",
+    srcs = [
+        "test/subscribe_array_types.cpp",
+        "test/subscribe_basic_types.cpp",
+        "test/subscribe_helper.hpp",
+        "test/subscribe_key_types.cpp",
+        "test/subscribe_string_types.cpp",
+    ],
+    hdrs = [
+        "test/subscribe_array_types.hpp",
+        "test/subscribe_basic_types.hpp",
+        "test/subscribe_key_types.hpp",
+        "test/subscribe_string_types.hpp",
+    ],
+    includes = ["test"],
+    local_defines = ros_local_defines(),
+    visibility = ["//visibility:private"],
+    deps = [
+        "@rclcpp//:rclcpp_library",
+        "@test_msgs//:test_msgs_cc",
+    ],
+)
+
+# custom_executable(): every helper links the package's own typesupport, rclcpp, rclcpp_action and
+# test_msgs (plus subscribe_types / rcpputils where upstream adds them).
+[
+    cc_binary(
+        name = name,
+        srcs = ["test/{}.cpp".format(src)],
+        data = [":ament_index"],
+        dynamic_deps = [":transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = DEPENDENCIES.values() + extra_deps,
+    )
+    for name, src, extra_deps in [
+        (
+            "test_publisher_subscriber_cpp",
+            "test_publisher_subscriber",
+            [":subscribe_types"],
+        ),
+        ("test_subscription_valid_data_cpp", "test_subscription_valid_data", []),
+        ("test_publisher_cpp", "test_publisher", []),
+        (
+            "test_subscriber_cpp",
+            "test_subscriber",
+            [":subscribe_types"],
+        ),
+        ("test_requester_cpp", "test_requester", []),
+        ("test_replier_cpp", "test_replier", []),
+        ("test_action_client_cpp", "test_action_client", []),
+        ("test_action_server_cpp", "test_action_server", []),
+        # Regression test for https://github.com/ros2/rmw_fastrtps/issues/715
+        ("test_nested_types", "test_nested_types", []),
+    ]
+]
+
+# custom_test(test_publisher_subscriber_cpp TRUE): one run per message type.
+[
+    sh_test(
+        name = "test_publisher_subscriber_cpp__" + msg,
+        size = "small",
+        srcs = ["run_with_arg.sh"],
+        args = [
+            "$(rootpath :test_publisher_subscriber_cpp)",
+            msg,
+        ],
+        data = [":test_publisher_subscriber_cpp"],
+    )
+    for msg in MESSAGE_TYPES
+]
+
+# custom_test(<exe> FALSE). The "_test" suffix keeps the names apart from the executables.
+[
+    sh_test(
+        name = exe + "_test",
+        size = "small",
+        srcs = ["run_with_arg.sh"],
+        args = ["$(rootpath :{})".format(exe)],
+        data = [":" + exe],
+    )
+    for exe in [
+        "test_subscription_valid_data_cpp",
+        "test_nested_types",
+    ]
+]
+
+# custom_test_c(test_messages_c ...)
+cc_test(
+    name = "test_messages_c",
+    size = "medium",
+    srcs = ["test/test_messages_c.cpp"],
+    data = [":ament_index"],
+    dynamic_deps = [
+        ":transitive_dynamic_deps",
+        "@osrf_testing_tools_cpp//:memory_tools_interpose",
+    ],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + [
+        "@osrf_testing_tools_cpp//:memory_tools",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+# serialize() / pub_sub_serialized()
+[
+    cc_test(
+        name = name,
+        size = "small",
+        srcs = ["test/{}.cpp".format(src)],
+        data = [":ament_index"],
+        dynamic_deps = [":transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = DEPENDENCIES.values() + ["@rosdistro//cc:googletest"],
+    )
+    for name, src in [
+        ("test_serialize", "test_message_serialization"),
+        ("test_publisher_subscriber_serialized", "test_publisher_subscriber_serialized"),
+    ]
+]
+
+# multi_targets(): publisher/subscriber, requester/replier and action client/server launch tests
+# for every (client library 1, client library 2) pair.
+comm_launch_tests(
+    name = "test",
+    action_types = ACTION_TYPES,
+    cpp = {
+        "publisher": ":test_publisher_cpp",
+        "subscriber": ":test_subscriber_cpp",
+        "requester": ":test_requester_cpp",
+        "replier": ":test_replier_cpp",
+        "action_client": ":test_action_client_cpp",
+        "action_server": ":test_action_server_cpp",
+    },
+    data = [":ament_index"],
+    message_types = MESSAGE_TYPES,
+    py = {
+        "publisher": "test/publisher_py.py",
+        "subscriber": "test/subscriber_py.py",
+        "requester": "test/requester_py.py",
+        "replier": "test/replier_py.py",
+        "action_client": "test/action_client_py.py",
+        "action_server": "test/action_server_py.py",
+    },
+    py_deps = [
+        ":py",
+        "@rclpy",
+        "@test_msgs//:py",
+        "@test_msgs//:test_msgs_py",
+    ],
+    service_types = SERVICE_TYPES,
+)
+
+ament_package(
+    name = "ament_package",
+    package_xml = "package.xml",
+    deps = [":ament_index"],
+)

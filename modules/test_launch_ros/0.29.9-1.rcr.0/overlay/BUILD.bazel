@@ -1,0 +1,182 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@pip_ros//:requirements.bzl", "requirement")
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//python:defs.bzl", "py_pytest")
+load("@rules_license//rules:license.bzl", "license")
+load("//:libexec.bzl", "libexec_layout")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+    ],
+    license_text = "LICENSE",
+)
+
+### DATA
+
+# Pulls in the share/ index of the packages whose nodes/components the tests
+# launch by package name (composition, demo_nodes_py, lifecycle,
+# rclcpp_components).
+ament_index(
+    name = "ament_index",
+    package_xml = "package.xml",
+    deps = [
+        "@composition//:ament_index",
+        "@demo_nodes_py//:ament_index",
+        "@launch_ros//:ament_index",
+        "@lifecycle//:ament_index",
+        "@rclcpp_components//:ament_index",
+    ],
+)
+
+# launch_ros' Node(package=..., executable=...) resolves executables under
+# <prefix>/lib/<package>/; lay out the ones the tests start there.
+libexec_layout(
+    name = "libexec",
+    executables = {
+        "@demo_nodes_py//:listener_qos": "demo_nodes_py",
+        "@demo_nodes_py//:talker_qos": "demo_nodes_py",
+        "@lifecycle//:lifecycle_listener": "lifecycle",
+        "@lifecycle//:lifecycle_talker": "lifecycle",
+        "@rclcpp_components//:component_container": "rclcpp_components",
+    },
+)
+
+### TESTS
+
+PYTHON_DEPS = [
+    "@builtin_interfaces//:py",
+    "@composition_interfaces//:py",
+    "@launch",
+    "@launch_ros",
+    "@launch_xml",
+    "@launch_yaml",
+    "@lifecycle_msgs//:py",
+    "@rcl_interfaces//:py",
+    "@rclpy",
+    "@rosgraph_msgs//:py",
+    requirement("osrf-pycommon"),
+    requirement("pyyaml"),
+]
+
+YAML_DATA = [
+    "test/test_launch_ros/actions/example_parameters_0.yaml",
+    "test/test_launch_ros/actions/example_parameters_1.yaml",
+    "test/test_launch_ros/actions/example_parameters_multiple_entries.yaml",
+    "test/test_launch_ros/actions/example_parameters_multiple_nodes.yaml",
+    "test/test_launch_ros/actions/example_parameters_namespace.yaml",
+    "test/test_launch_ros/actions/example_parameters_nested_namespace.yaml",
+    "test/test_launch_ros/actions/example_parameters_no_name.yaml",
+    "test/test_launch_ros/actions/example_parameters_no_namespace.yaml",
+    "test/test_launch_ros/actions/example_parameters_wildcard.yaml",
+    "test/test_launch_ros/actions/example_parameters_wildcard_mixed.yaml",
+    "test/test_launch_ros/frontend/params.yaml",
+]
+
+TEST_DATA = YAML_DATA + [
+    "pytest.ini",
+    ":ament_index",
+    ":libexec",
+]
+
+TESTS = [
+    "actions/test_composable_node_container",
+    "actions/test_lifecycle_node",
+    "actions/test_lifecycle_transition",
+    "actions/test_load_composable_nodes",
+    "actions/test_node",
+    "actions/test_push_ros_namespace",
+    "actions/test_ros_timer",
+    "actions/test_set_parameter",
+    "actions/test_set_parameters_from_file",
+    "actions/test_set_remap",
+    "actions/test_set_ros_log_dir",
+    "descriptions/test_parameter",
+    "descriptions/test_parameter_file",
+    "events/test_matchers",
+    "frontend/test_component_container",
+    "frontend/test_lifecycle_node_frontend",
+    "frontend/test_node_frontend",
+    "frontend/test_parameter_substitution_frontend",
+    "frontend/test_push_ros_namespace_frontend",
+    "frontend/test_set_use_sim_timer_frontend",
+    "substitutions/test_find_package",
+    "substitutions/test_parameter_substitution",
+    "utilities/test_namespace_utils",
+    "utilities/test_normalize_parameters",
+    "utilities/test_normalize_remap_rule",
+    "utilities/test_track_node_names",
+]
+
+# One target per test file under test/test_launch_ros/, named e.g.
+# actions__test_node.
+[
+    py_pytest(
+        name = test.replace("/", "__"),
+        timeout = "moderate",
+        srcs = ["test/test_launch_ros/{0}.py".format(test)],
+        data = TEST_DATA,
+        deps = PYTHON_DEPS,
+    )
+    for test in TESTS
+]
+
+[
+    py_pytest(
+        name = "test_{0}".format(linter),
+        srcs = ["test/test_{0}.py".format(linter)],
+        data = [
+            "BUILD.bazel",
+            "CHANGELOG.rst",
+            "libexec.bzl",
+            "package.xml",
+            "pytest.ini",
+            "resource/test_launch_ros",
+            "setup.py",
+            "test/test_copyright.py",
+            "test/test_flake8.py",
+            "test/test_pep257.py",
+            "test/test_xmllint.py",
+            "test_launch_ros/__init__.py",
+        ] + YAML_DATA + [
+            "test/test_launch_ros/{0}.py".format(test)
+            for test in TESTS
+        ],
+        deps = ["@ament_{0}".format(linter)],
+    )
+    for linter in [
+        "copyright",
+        "flake8",
+        "pep257",
+        "xmllint",
+    ]
+]
+
+### PACKAGING
+
+ament_package(
+    name = "ament_package",
+    package_xml = "package.xml",
+    deps = [
+        ":ament_index",
+    ],
+)

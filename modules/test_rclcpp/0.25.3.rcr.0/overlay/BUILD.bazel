@@ -1,0 +1,388 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rosdistro//ament:defs.bzl", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rosidl_default_generators//:defs.bzl", "default_generators")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_license//rules:license.bzl", "license")
+load("//:defs.bzl", "configured_launch_test")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE",
+)
+
+exports_files(["package.xml"])
+
+# rosidl_generate_interfaces(${PROJECT_NAME} msg/UInt32.msg srv/AddTwoInts.srv SKIP_INSTALL)
+default_generators(
+    package_xml = "package.xml",
+    deps = [
+        "//msg:UInt32",
+        "//srv:AddTwoInts",
+    ],
+)
+
+TEST_DEPENDENCIES = {
+    ":cc_shared": ":cc",
+    "@rcl//:rcl": "@rcl//:rcl_library",
+    "@rcl_interfaces//:cc_shared": "@rcl_interfaces//:cc",
+    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
+    "@rcpputils//:rcpputils": "@rcpputils//:rcpputils_library",
+}
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = TEST_DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+# target_include_directories(... PRIVATE include)
+cc_library(
+    name = "test_rclcpp_utils",
+    testonly = True,
+    hdrs = ["include/test_rclcpp/utils.hpp"],
+    includes = ["include"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "@rclcpp//:rclcpp_library",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+# ament_add_gtest_executable() + ament_add_ros_isolated_gtest_test(), run once
+# against the RMW selected by RMW_IMPLEMENTATION (set workspace-wide through
+# --test_env) rather than once per available RMW.
+# name -> (srcs, timeout, deps)
+GTESTS = {
+    "gtest_avoid_ros_namespace_conventions_qos": (
+        [
+            "test/pub_sub_fixtures.hpp",
+            "test/test_avoid_ros_namespace_conventions_qos.cpp",
+        ],
+        "short",
+        [":cc"],
+    ),
+    "gtest_client_wait_for_service_shutdown": (
+        ["test/test_client_wait_for_service_shutdown.cpp"],
+        "short",
+        [
+            ":cc",
+            "@rcpputils//:rcpputils_library",
+        ],
+    ),
+    "gtest_executor": (
+        ["test/test_executor.cpp"],
+        "moderate",
+        [":cc"],
+    ),
+    "gtest_intra_process": (
+        ["test/test_intra_process.cpp"],
+        "short",
+        [":cc"],
+    ),
+    "gtest_local_parameters": (
+        [
+            "test/parameter_fixtures.hpp",
+            "test/test_local_parameters.cpp",
+        ],
+        "moderate",
+        ["@rcl_interfaces//:cc"],
+    ),
+    "gtest_multiple_service_calls": (
+        ["test/test_multiple_service_calls.cpp"],
+        "moderate",
+        [":cc"],
+    ),
+    "gtest_multithreaded": (
+        ["test/test_multithreaded.cpp"],
+        "moderate",
+        [":cc"],
+    ),
+    "gtest_publisher": (
+        [
+            "test/pub_sub_fixtures.hpp",
+            "test/test_publisher.cpp",
+        ],
+        "short",
+        [":cc"],
+    ),
+    "gtest_repeated_publisher_subscriber": (
+        ["test/test_repeated_publisher_subscriber.cpp"],
+        "short",
+        [":cc"],
+    ),
+    "gtest_services_in_constructor": (
+        ["test/test_services_in_constructor.cpp"],
+        "short",
+        [":cc"],
+    ),
+    "gtest_spin": (
+        ["test/test_spin.cpp"],
+        "short",
+        [":cc"],
+    ),
+    "gtest_subscription": (
+        [
+            "test/pub_sub_fixtures.hpp",
+            "test/test_subscription.cpp",
+        ],
+        "moderate",
+        [":cc"],
+    ),
+    "gtest_timeout_subscriber": (
+        ["test/test_timeout_subscriber.cpp"],
+        "short",
+        [":cc"],
+    ),
+    "gtest_timer": (
+        ["test/test_timer.cpp"],
+        "short",
+        [],
+    ),
+    "gtest_waitable": (
+        ["test/test_waitable.cpp"],
+        "moderate",
+        ["@rcl//:rcl_library"],
+    ),
+}
+
+[
+    cc_test(
+        name = name,
+        timeout = timeout,
+        srcs = srcs,
+        data = [":ament_index"],
+        dynamic_deps = [":transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = deps + [
+            ":test_rclcpp_utils",
+            "@rclcpp//:rclcpp_library",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for name, (srcs, timeout, deps) in GTESTS.items()
+]
+
+# Helper executables launched by the launch tests below: add_executable()
+# ones (with their own main()) and ament_add_gtest_executable() ones.
+# name -> (src, deps)
+EXECUTABLES = {
+    "node_check_names": ("test/node_check_names.cpp", []),
+    "node_name_list": ("test/node_name_list.cpp", []),
+    "node_with_name": ("test/node_with_name.cpp", []),
+    "test_client_scope_client_cpp": (
+        "test/test_client_scope_client.cpp",
+        [
+            ":cc",
+            "@rosdistro//cc:googletest",
+        ],
+    ),
+    "test_client_scope_consistency_client_cpp": (
+        "test/test_client_scope_consistency_client.cpp",
+        [
+            ":cc",
+            "@rosdistro//cc:googletest",
+        ],
+    ),
+    "test_client_scope_consistency_server_cpp": (
+        "test/test_client_scope_consistency_server.cpp",
+        [":cc"],
+    ),
+    "test_client_scope_server_cpp": (
+        "test/test_client_scope_server.cpp",
+        [":cc"],
+    ),
+    "test_parameters_server_cpp": ("test/test_parameters_server.cpp", []),
+    "test_remote_parameters_cpp": (
+        "test/test_remote_parameters.cpp",
+        [
+            "@rcl_interfaces//:cc",
+            "@rosdistro//cc:googletest",
+        ],
+    ),
+    "test_services_client_cpp": (
+        "test/test_services_client.cpp",
+        [
+            ":cc",
+            "@rosdistro//cc:googletest",
+        ],
+    ),
+    "test_services_server_cpp": (
+        "test/test_services_server.cpp",
+        [":cc"],
+    ),
+    "test_sigint_handler": ("test/test_sigint_handler.cpp", []),
+    "test_sigterm_handler": ("test/test_sigterm_handler.cpp", []),
+}
+
+[
+    cc_binary(
+        name = name,
+        srcs = [src] + (["test/parameter_fixtures.hpp"] if name == "test_remote_parameters_cpp" else []),
+        data = [":ament_index"],
+        dynamic_deps = [":transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = deps + ["@rclcpp//:rclcpp_library"],
+    )
+    for name, (src, deps) in EXECUTABLES.items()
+]
+
+# Launch tests need the RMW isolation hook used by EnableRmwIsolation().
+LAUNCH_TEST_DEPS = ["@rmw_test_fixture_implementation//:rmw_test_fixture_implementation_py"]
+
+# custom_launch_test_two_executables(). TEST_RMW_IMPLEMENTATION{1,2} are left
+# empty so both processes inherit RMW_IMPLEMENTATION from the test environment.
+[
+    configured_launch_test(
+        name = name,
+        timeout = "moderate",
+        data = [":ament_index"],
+        executables = [
+            ":" + exe1,
+            ":" + exe2,
+        ],
+        substitutions = {
+            "TEST_EXECUTABLE1": exe1,
+            "TEST_EXECUTABLE1_ARGS": args1,
+            "TEST_EXECUTABLE1_NAME": exe1,
+            "TEST_EXECUTABLE2": exe2,
+            "TEST_EXECUTABLE2_ARGS": args2,
+            "TEST_EXECUTABLE2_NAME": exe2,
+            "TEST_NAME": name,
+            "TEST_RMW_IMPLEMENTATION1": "",
+            "TEST_RMW_IMPLEMENTATION2": "",
+        },
+        template = "test/test_two_executables.py.in",
+        deps = LAUNCH_TEST_DEPS,
+    )
+    for name, exe1, exe2, args1, args2 in [
+        (
+            "test_client_scope_consistency_cpp",
+            "test_client_scope_consistency_server_cpp",
+            "test_client_scope_consistency_client_cpp",
+            "",
+            "",
+        ),
+        (
+            "test_client_scope_cpp",
+            "test_client_scope_server_cpp",
+            "test_client_scope_client_cpp",
+            "",
+            "",
+        ),
+        # cross_rmw_tests(): only the same-RMW combination. Upstream passes the
+        # RMW name as the node-name suffix; any fixed suffix works here.
+        (
+            "test_node_name",
+            "node_with_name",
+            "node_name_list",
+            "default_rmw",
+            "node_with_name_default_rmw",
+        ),
+        (
+            "test_parameter_server_cpp",
+            "test_parameters_server_cpp",
+            "test_remote_parameters_cpp",
+            "",
+            "",
+        ),
+        (
+            "test_services_cpp",
+            "test_services_server_cpp",
+            "test_services_client_cpp",
+            "",
+            "",
+        ),
+    ]
+]
+
+# custom_launch_n_nodes(10)
+configured_launch_test(
+    name = "test_n_nodes",
+    timeout = "short",
+    data = [":ament_index"],
+    executables = [
+        ":node_check_names",
+        ":node_with_name",
+    ],
+    substitutions = {
+        "TEST_EXECUTABLE1": "node_with_name",
+        "TEST_EXECUTABLE2": "node_check_names",
+        "TEST_NUM_NODES": "10",
+        "TEST_RMW_IMPLEMENTATION": "",
+    },
+    template = "test/test_n_nodes.py.in",
+    deps = LAUNCH_TEST_DEPS,
+)
+
+# custom_launch_test_executable_output(). @rmw_implementation@ (the RMW whose
+# known console noise is filtered out) is left empty: the RMW is only known at
+# runtime.
+[
+    configured_launch_test(
+        name = name,
+        timeout = "short",
+        data = [":ament_index"],
+        executables = [":" + exe],
+        expected_outputs = {
+            "TEST_EXECUTABLE_EXPECTED_OUTPUT": "test/expected_outputs/{}__expected_output.txt".format(name),
+            "TEST_EXECUTABLE_TRIGGER_SHUTDOWN_OUTPUT": "test/expected_outputs/{}__trigger_shutdown.txt".format(name),
+        },
+        substitutions = {
+            "TEST_EXECUTABLE": exe,
+            "TEST_EXECUTABLE_NAME": exe,
+            "TEST_NAME": name,
+            "rmw_implementation": "",
+        },
+        template = template,
+        deps = LAUNCH_TEST_DEPS,
+    )
+    for name, exe, template in [
+        (
+            "test_sigint_handler_after_shutdown",
+            "test_sigint_handler",
+            "test/test_executable_output.py.in",
+        ),
+        (
+            "test_sigint_handler_before_shutdown",
+            "test_sigint_handler",
+            "test/test_executable_output.py.in",
+        ),
+        (
+            "test_sigterm_handler_after_shutdown",
+            "test_sigterm_handler",
+            "test/test_sigterm.py.in",
+        ),
+        (
+            "test_sigterm_handler_before_shutdown",
+            "test_sigterm_handler",
+            "test/test_sigterm.py.in",
+        ),
+    ]
+]
+
+# Test-only package: nothing is installed beyond the package manifest.
+ament_package(
+    name = "ament_package",
+    package_xml = "package.xml",
+    deps = [":ament_index"],
+)

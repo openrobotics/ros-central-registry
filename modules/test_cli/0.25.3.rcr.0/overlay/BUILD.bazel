@@ -1,0 +1,93 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rosdistro//python:defs.bzl", "py_pytest")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE",
+)
+
+exports_files(["package.xml"])
+
+ament_index(
+    name = "ament_index",
+    package_xml = "package.xml",
+)
+
+DEPENDENCIES = {
+    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
+}
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+# add_executable(initial_params_rclcpp test/initial_params.cpp)
+cc_binary(
+    name = "initial_params_rclcpp",
+    srcs = ["test/initial_params.cpp"],
+    data = [":ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values(),
+)
+
+# ament_add_pytest_test(test_params_yaml ...). The helper executables' paths are passed as
+# INITIAL_PARAMS_RCLCPP / INITIAL_PARAMS_RCLPY relative to the test's working directory
+# (<runfiles>/_main), standing in for $<TARGET_FILE:initial_params_rclcpp> and the source path.
+py_pytest(
+    name = "test_params_yaml",
+    srcs = [
+        "test/__init__.py",
+        "test/test_params_yaml.py",
+        "test/utils.py",
+    ],
+    data = [
+        "test/initial_params.py",
+        ":ament_index",
+        ":initial_params_rclcpp",
+    ],
+    env = {
+        "INITIAL_PARAMS_RCLCPP": "../$(rlocationpath :initial_params_rclcpp)",
+        "INITIAL_PARAMS_RCLPY": "../$(rlocationpath test/initial_params.py)",
+    },
+    # Upstream marks this test SKIP_TEST (https://github.com/ros2/system_tests/issues/365), so it
+    # is kept out of //... here as well. When run, 16 of its 18 cases pass; the two
+    # test_multiple_parameter_files cases fail on an upstream typo (a missing comma joins
+    # '__node:=multi_params' and '--params-file' into one argument).
+    tags = ["manual"],
+    deps = [
+        "@rcl_interfaces//:py",
+        "@rclpy",
+    ],
+)
+
+ament_package(
+    name = "ament_package",
+    package_xml = "package.xml",
+    deps = [":ament_index"],
+)

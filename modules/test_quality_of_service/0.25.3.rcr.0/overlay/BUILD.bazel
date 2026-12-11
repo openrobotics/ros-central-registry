@@ -1,0 +1,118 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE",
+)
+
+TEST_DEPENDENCIES = {
+    "@rcl//:rcl": "@rcl//:rcl_library",
+    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
+    "@rcutils//:rcutils": "@rcutils//:rcutils_library",
+    "@rmw//:rmw": "@rmw//:rmw_library",
+    "@std_msgs//:cc_shared": "@std_msgs//:cc",
+    "@test_msgs//:cc_shared": "@test_msgs//:cc",
+}
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = TEST_DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+ament_index(
+    name = "ament_index",
+    package_xml = "package.xml",
+    deps = [
+        "@std_msgs//:ament_index",
+        "@test_msgs//:ament_index",
+    ],
+)
+
+# add_library(${PROJECT_NAME}_support ...). Test-only helper, linked statically
+# into each test. TEST_QUALITY_OF_SERVICE_BUILDING_LIBRARY is propagated (not
+# local) so that, on Windows, the tests linking this static library don't
+# expect dllimport'ed symbols.
+cc_library(
+    name = "test_quality_of_service_support",
+    testonly = True,
+    srcs = [
+        "test/qos_test_node.cpp",
+        "test/qos_test_publisher.cpp",
+        "test/qos_test_subscriber.cpp",
+    ],
+    hdrs = [
+        "include/test_quality_of_service/qos_test_node.hpp",
+        "include/test_quality_of_service/qos_test_publisher.hpp",
+        "include/test_quality_of_service/qos_test_subscriber.hpp",
+        "include/test_quality_of_service/qos_utilities.hpp",
+        "include/test_quality_of_service/visibility_control.hpp",
+    ],
+    defines = ["TEST_QUALITY_OF_SERVICE_BUILDING_LIBRARY"],
+    includes = ["include"],
+    local_defines = ros_local_defines(),
+    visibility = ["//visibility:private"],
+    deps = [
+        "@rclcpp//:rclcpp_library",
+        "@rcutils//:rcutils_library",
+        "@rosdistro//cc:googletest",
+        "@std_msgs//:cc",
+    ],
+)
+
+# call_for_each_rmw_implementation(tests): the RMW under test is whatever
+# RMW_IMPLEMENTATION selects at runtime (the workspace sets it via --test_env),
+# so each test is defined once. The fixture reads the active RMW at runtime
+# rather than from a per-RMW RMW_IMPLEMENTATION compile definition.
+[
+    cc_test(
+        name = name,
+        timeout = "moderate",
+        srcs = [
+            "test/{}.cpp".format(name),
+            "test/qos_utilities.cpp",
+        ],
+        data = [":ament_index"],
+        dynamic_deps = [":transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = TEST_DEPENDENCIES.values() + [
+            ":test_quality_of_service_support",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for name in [
+        "test_best_available",
+        "test_deadline",
+        "test_lifespan",
+        "test_liveliness",
+    ]
+]
+
+ament_package(
+    name = "ament_package",
+    package_xml = "package.xml",
+    deps = [":ament_index"],
+)
