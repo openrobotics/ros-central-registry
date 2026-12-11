@@ -120,7 +120,7 @@ class TestNotRedistributable(MirrorSourcesTestCase):
 
     def test_hosts_serving_the_sdk_are_not_mirrored(self):
         for host in ("packages.ros.org", "files.pythonhosted.org", "www.rti.com"):
-            self.assertNotIn(host, mirror_sources.SOURCE_MIRROR_HOSTS)
+            self.assertNotIn(host, mirror_sources.SOURCE_MIRROR_ALL_HOSTS)
 
     def test_ordinary_tarballs_are_redistributable(self):
         self.assertTrue(mirror_sources.is_redistributable(ALSA_URL))
@@ -138,7 +138,7 @@ class TestCollectCandidates(MirrorSourcesTestCase):
             {"url": "https://www.alsa-project.org/not-fetched.tar.gz",
              "integrity": sri(b"not fetched")},
             # Fetched, but from hosts that aren't mirrored.
-            {"url": "https://github.com/a/b/archive/1.tar.gz", "integrity": sri(b"github")},
+            {"url": "https://storage.googleapis.com/a/b/1.tar.gz", "integrity": sri(b"github")},
             {"url": "https://flaky.example.org/c.tar.gz", "integrity": sri(b"other")},
             # Not an archive with a sha256 integrity.
             {"type": "git_repository", "remote": "https://example.org/r.git"},
@@ -148,9 +148,62 @@ class TestCollectCandidates(MirrorSourcesTestCase):
             "www.alsa-project.org/files/pub/lib/alsa-lib-1.2.9.tar.bz2":
                 (alsa, hashlib.sha256(b"alsa").hexdigest()),
         })
-        # github.com is deliberately not mirrored, so only the unknown host is
-        # reported.
+        # storage.googleapis.com is deliberately not mirrored, so only the
+        # unknown host is reported.
         self.assertEqual(unlisted_hosts, {"flaky.example.org"})
+
+    def test_github_archives_and_release_assets(self):
+        archive = self.add_to_cache(b"archive")
+        asset = self.add_to_cache(b"asset")
+        sources = [
+            {"url": "https://github.com/ros2-gbp/rclcpp-release/archive/refs/tags/"
+                    "release/lyrical/rclcpp/32.0.0-1.tar.gz", "integrity": sri(b"archive")},
+            {"url": "https://github.com/hermeticbuild/rules_rs/releases/download/v0.1.0/"
+                    "rules_rs-v0.1.0.tar.gz", "integrity": sri(b"asset")},
+        ]
+        candidates, unlisted_hosts = mirror_sources.collect_candidates(sources, self.cache)
+        self.assertEqual(candidates, {
+            "github.com/ros2-gbp/rclcpp-release/archive/refs/tags/release/lyrical/rclcpp/"
+            "32.0.0-1.tar.gz": (archive, hashlib.sha256(b"archive").hexdigest()),
+            "github.com/hermeticbuild/rules_rs/releases/download/v0.1.0/rules_rs-v0.1.0.tar.gz":
+                (asset, hashlib.sha256(b"asset").hexdigest()),
+        })
+        self.assertEqual(unlisted_hosts, set())
+
+
+class TestMirrorTarballs(MirrorSourcesTestCase):
+
+    def test_uploads_everything_and_reports_failures(self):
+        tarballs = {}
+        for i in range(20):
+            content = f"tarball {i}".encode()
+            tarballs[f"github.com/a/b/{i}.tar.gz"] = (
+                self.add_to_cache(content), hashlib.sha256(content).hexdigest())
+        # Corrupt in the cache: must not be published.
+        corrupt = self.add_to_cache(b"expected")
+        corrupt.write_bytes(b"something else")
+        tarballs["github.com/a/b/corrupt.tar.gz"] = (
+            corrupt, hashlib.sha256(b"expected").hexdigest())
+        # Not redistributable: must not be published even if it got this far.
+        tarballs["github.com/a/rmw_connextdds/1.tar.gz"] = tarballs["github.com/a/b/0.tar.gz"]
+
+        uploaded = []
+
+        def upload(path, name):
+            if name.endswith("/7.tar.gz"):
+                raise RuntimeError("gcloud failed")
+            uploaded.append((name, path))
+
+        failed = mirror_sources.mirror_tarballs(tarballs, upload, jobs=4)
+        self.assertEqual(failed, [
+            "github.com/a/b/7.tar.gz",
+            "github.com/a/b/corrupt.tar.gz",
+            "github.com/a/rmw_connextdds/1.tar.gz",
+        ])
+        self.assertEqual(
+            sorted(uploaded),
+            sorted((name, tarballs[name][0]) for name in tarballs if name not in failed),
+        )
 
 
 class TestIterSourceJsons(MirrorSourcesTestCase):

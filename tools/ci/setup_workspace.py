@@ -181,8 +181,9 @@ common --remote_cache=https://storage.googleapis.com/intrinsic-opensource-buildc
 common --remote_upload_local_results=false
 common --remote_cache_compression=true
 
-# Fetch source tarballs hosted on small upstream servers from a mirror in
-# the same bucket first, falling back to the origin. See downloader.cfg.
+# Use a mirror in the same bucket for module source tarballs: before the
+# origin for small upstream servers, and as a fallback for GitHub. See
+# downloader.cfg.
 # (Relative paths here are resolved against the workspace root;
 # %workspace% isn't expanded for this flag.)
 common --downloader_config=downloader.cfg
@@ -612,13 +613,14 @@ platform(
 SOURCE_MIRROR_GCS_URL = "gs://intrinsic-opensource-buildcache/mirror"
 SOURCE_MIRROR_HTTP_PREFIX = "storage.googleapis.com/intrinsic-opensource-buildcache/mirror"
 
-# Hosts whose tarballs are mirrored, and redirected to the mirror by
-# downloader.cfg. This is every non-GitHub host a module's source.json points
-# at (in modules/, bcr_staging/ and the BCR modules the distribution resolves
-# to). It is an explicit list rather than a catch-all so that registry lookups
-# and downloads from large, reliable hosts (GitHub, PyPI, ...) don't pay for a
-# 404 from the mirror first. //tools/ci:mirror_sources warns about any host it
-# sees that is missing from here.
+# Small upstream hosts whose tarballs are mirrored, and which downloader.cfg
+# redirects to the mirror *before* the origin. Together with
+# SOURCE_MIRROR_FALLBACK_HOSTS this is every host a module's source.json
+# points at (in modules/, bcr_staging/ and the BCR modules the distribution
+# resolves to). It is an explicit list rather than a catch-all so that
+# registry lookups and downloads from hosts no source.json uses (PyPI, ...)
+# don't pay for a 404 from the mirror first. //tools/ci:mirror_sources warns
+# about any host it sees that is missing from both lists.
 SOURCE_MIRROR_HOSTS = (
     "archive.mesa3d.org",
     "bitbucket.org",
@@ -653,21 +655,60 @@ SOURCE_MIRROR_HOSTS = (
     "xcb.freedesktop.org",
 )
 
+# Hosts whose tarballs are mirrored too, but which downloader.cfg only
+# redirects to the mirror *after* the origin has failed -- see
+# GITHUB_FALLBACK_NOTE for why GitHub gets the opposite order.
+SOURCE_MIRROR_FALLBACK_HOSTS = (
+    "github.com",
+)
+
+# Every host //tools/ci:mirror_sources uploads tarballs for.
+SOURCE_MIRROR_ALL_HOSTS = SOURCE_MIRROR_HOSTS + SOURCE_MIRROR_FALLBACK_HOSTS
+
+GITHUB_FALLBACK_NOTE = """\
+# GitHub is the other way around: origin first, mirror only as a fallback.
+#
+# Nearly every module's source comes from github.com, and it is almost always
+# up, so sending it to the mirror first would move most of our download
+# traffic onto the bucket for no benefit. It would also make every GitHub
+# download that is never mirrored (those made by module extensions, e.g.
+# toolchains) pay for a 404 from the mirror first. What we need the mirror for
+# is GitHub's occasional 502/504, which Bazel does not retry; it moves
+# straight on to the next URL, i.e. the mirror.
+#
+# The small hosts above stay mirror-first because they fail slowly (a refused
+# connection costs about 13s per tarball before Bazel moves on, a hang much
+# longer) and are few enough that serving them from the bucket costs little.
+"""
+
 
 def render_downloader_rewrites() -> str:
     """
-    The --downloader_config rewrite rules that send downloads from
-    SOURCE_MIRROR_HOSTS to the mirror first. Bazel tries the result of every
-    matching rewrite in order, so the identity rule after each mirror rule
-    keeps the origin as a fallback for tarballs not mirrored (yet).
+    The --downloader_config rewrite rules for the source mirror, in two
+    blocks: SOURCE_MIRROR_HOSTS (mirror first, then origin), then
+    SOURCE_MIRROR_FALLBACK_HOSTS (origin first, then mirror) under a note
+    explaining the difference.
+
+    Bazel tries the result of every matching rewrite in file order, and drops
+    the original URL once any rewrite matches, so each host needs both a
+    mirror rule and an identity rule; their order decides which is tried
+    first.
     """
-    lines = []
-    for host in SOURCE_MIRROR_HOSTS:
+    def rules(host: str, mirror_first: bool) -> List[str]:
         # Anchored, so that e.g. ffmpeg.org's rules can't also match
         # code.ffmpeg.org.
         pattern = "^" + host.replace(".", r"\.") + "/(.*)$"
-        lines.append(f"rewrite {pattern} {SOURCE_MIRROR_HTTP_PREFIX}/{host}/$1")
-        lines.append(f"rewrite {pattern} {host}/$1")
+        mirror = f"rewrite {pattern} {SOURCE_MIRROR_HTTP_PREFIX}/{host}/$1"
+        origin = f"rewrite {pattern} {host}/$1"
+        return [mirror, origin] if mirror_first else [origin, mirror]
+
+    lines = []
+    for host in SOURCE_MIRROR_HOSTS:
+        lines += rules(host, mirror_first=True)
+    lines.append("")
+    lines += GITHUB_FALLBACK_NOTE.splitlines()
+    for host in SOURCE_MIRROR_FALLBACK_HOSTS:
+        lines += rules(host, mirror_first=False)
     return "\n".join(lines) + "\n"
 
 
