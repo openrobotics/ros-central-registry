@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: pendulum_control: src__pendulum_teleop__cpp.patch
+
+Imported from modules/pendulum_control/0.37.9-1.rcr.0/patches/src__pendulum_teleop__cpp.patch.
+---
+ pendulum_control/src/pendulum_teleop.cpp | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/pendulum_control/src/pendulum_teleop.cpp b/pendulum_control/src/pendulum_teleop.cpp
+index b22ff12466838c7505e32c3a4ef8e354e8a91aea..8806157eef339c037fe2fdbb2db0b9bd7d27d452 100644
+--- a/pendulum_control/src/pendulum_teleop.cpp
++++ b/pendulum_control/src/pendulum_teleop.cpp
+@@ -54,7 +54,22 @@ int main(int argc, char * argv[])
+   rclcpp::executors::SingleThreadedExecutor executor;
+   executor.add_node(teleop_node);
+ 
+-  rclcpp::sleep_for(500ms);
++  // This node exits about a second after publishing, so a setpoint sent before
++  // the demo's subscription has been matched is simply lost (the demo subscribes
++  // with volatile durability, so transient-local history doesn't help it either).
++  // Rather than relying on a fixed start delay, wait -- bounded -- for a
++  // subscriber to show up before publishing. Spin while waiting so RMWs that
++  // need the executor to process discovery (e.g. CycloneDDS) can match.
++  const auto deadline = std::chrono::steady_clock::now() + 10s;
++  while (rclcpp::ok() && pub->get_subscription_count() == 0 &&
++    std::chrono::steady_clock::now() < deadline)
++  {
++    executor.spin_some();
++    rclcpp::sleep_for(50ms);
++  }
++  if (pub->get_subscription_count() == 0) {
++    fprintf(stderr, "No subscriber found for pendulum_setpoint; publishing anyway.\n");
++  }
+   pub->publish(std::move(msg));
+   executor.spin_some();
+   printf("Teleop message published.\n");

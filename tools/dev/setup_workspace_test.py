@@ -1,0 +1,159 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.dev import recipes_lib as rl
+from tools.dev import setup_workspace as sw
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "Dev", "GIT_AUTHOR_EMAIL": "dev@example.org",
+    "GIT_COMMITTER_NAME": "Dev", "GIT_COMMITTER_EMAIL": "dev@example.org",
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+class TestRender(unittest.TestCase):
+
+    def test_module_has_toolchains_overrides_and_local_modules(self):
+        text = sw.render_module({"rclcpp": "src/rclcpp/rclcpp"}, {"rosdep-yaml": "../distros/rosdep/rosdep-yaml"},
+                                {"rosdistro": "lyrical.1"}, overrides=True)
+        self.assertIn('name = "rcr-dev-workspace"', text)
+        self.assertIn('include("//:overrides.MODULE.bazel")', text)
+        self.assertIn('bazel_dep(name = "rosdistro", version = "lyrical.1")', text)
+        self.assertIn('local_path_override(module_name = "rclcpp", path = "src/rclcpp/rclcpp")', text)
+        self.assertIn('local_path_override(module_name = "rosdep-yaml", path = "../distros/rosdep/rosdep-yaml")', text)
+        self.assertIn('register_toolchains("@llvm//toolchain:all")', text)
+        self.assertNotIn("include(", sw.render_module({}, {}, {}, overrides=False))
+
+    def test_bazelrc_uses_absolute_registries_and_layer_configs(self):
+        text = sw.render_bazelrc("lyrical", ["ros_core", "ros_base"], "/tmp", Path("/repo"))
+        self.assertIn("--registry=file:///repo", text)
+        self.assertNotIn("%workspace%/..", text)
+        self.assertNotIn("--vendor_dir", text)
+        self.assertIn("common:ros_base --target_pattern_file=ros-ros_base.txt", text)
+        self.assertIn("src\n", sw.render_bazelignore())
+
+
+class TestUnreferenced(unittest.TestCase):
+
+    def test_new_upstream_files_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            (pkg / "src").mkdir()
+            (pkg / "src" / "a.cpp").write_text("")
+            (pkg / "src" / "new.cpp").write_text("")
+            (pkg / "src" / "unused.cpp").write_text("")       # upstream doesn't build it either
+            (pkg / "CMakeLists.txt").write_text("add_library(x src/a.cpp src/new.cpp)\n")
+            (pkg / "BUILD.bazel").write_text('cc_library(srcs = ["src/a.cpp"])\n')
+            self.assertEqual(sw.unreferenced_sources(pkg), ["src/new.cpp"])
+            (pkg / "BUILD.bazel").write_text('cc_library(srcs = glob(["src/*.cpp"]))\n')
+            self.assertEqual(sw.unreferenced_sources(pkg), [])
+
+
+class TestDependencyClosure(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def module(self, name, deps):
+        path = self.tmp / name / "MODULE.bazel"
+        path.parent.mkdir()
+        path.write_text(f'module(name = "{name}")\n' + "".join(
+            f'bazel_dep(name = "{d}", version = "1")\n' for d in deps))
+        return path
+
+    def test_needed_and_outside(self):
+        files = {
+            "rclcpp": self.module("rclcpp", ["rcl", "rules_cc", "rosdep-yaml"]),
+            "rcl": self.module("rcl", ["proto_ts"]),
+            "extra": self.module("extra", ["unrelated"]),
+        }
+        ros = {"rclcpp", "rcl", "extra", "proto_ts", "unrelated"}
+        self.assertEqual(sw.needed_modules({"rclcpp"}, files, ros), {"proto_ts"})
+        self.assertEqual(sw.outside_workspace(files, ros),
+                         {"rclcpp": ["proto_ts"], "rcl": ["proto_ts"], "extra": ["unrelated"]})
+
+    def test_module_source_repo(self):
+        version = self.tmp / "modules" / "rosidl_adapter_proto" / "1.0.0.rcr.4"
+        version.mkdir(parents=True)
+        sha = "e3de421144f1dd080f234a8a03a2de90bf31314f"
+        (version / "source.json").write_text(json.dumps(
+            {"url": f"https://github.com/eclipse-ecal/rosidl_typesupport_protobuf/archive/{sha}.tar.gz"}))
+        self.assertEqual(sw.module_source_repo(self.tmp / "modules", "rosidl_adapter_proto"), (
+            "rosidl_typesupport_protobuf",
+            {"type": "git", "url": "https://github.com/eclipse-ecal/rosidl_typesupport_protobuf.git",
+             "version": sha}))
+
+
+class TestSyncRepo(unittest.TestCase):
+
+    def setUp(self):
+        self._env = dict(os.environ)
+        os.environ.update(IDENTITY)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self._env)))
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.up = self.tmp / "up"
+        self.up.mkdir()
+        rl.git(self.up, "init", "--quiet", "-b", "main")
+        (self.up / "a.txt").write_text("one\n")
+        rl.git(self.up, "add", ".")
+        rl.git(self.up, "commit", "--quiet", "-m", "one")
+        self.pin = rl.head(self.up)
+        self.clone = self.tmp / "clone"
+        rl.git(self.tmp, "clone", "--quiet", str(self.up), str(self.clone))
+        self.recipe = self.tmp / "recipe"
+        (self.recipe / "overlay").mkdir(parents=True)
+        (self.recipe / "overlay" / "BUILD.bazel").write_text("# build\n")
+
+    def sync(self, pin, rebase=False, force=False):
+        return sw.sync_repo(self.clone, "repo", pin, self.recipe, "rcr/test", rebase, force)
+
+    def test_apply_then_unchanged_then_protected(self):
+        self.assertEqual(self.sync(self.pin).action, "applied")
+        self.assertTrue((self.clone / "BUILD.bazel").exists())
+        self.assertEqual(self.sync(self.pin).action, "unchanged")
+
+        # Unsaved work is left alone ...
+        (self.clone / "a.txt").write_text("edited\n")
+        self.assertEqual(self.sync(self.pin).action, "skipped")
+        rl.git(self.clone, "commit", "--quiet", "-am", "local fix")
+        self.assertEqual(self.sync(self.pin).action, "skipped")
+
+        # ... even when upstream moves, unless asked to rebase.
+        (self.up / "b.txt").write_text("new upstream file\n")
+        rl.git(self.up, "add", ".")
+        rl.git(self.up, "commit", "--quiet", "-m", "two")
+        new_pin = rl.head(self.up)
+        report = self.sync(new_pin)
+        self.assertEqual(report.action, "skipped")
+        self.assertIn("--rebase", report.detail)
+        self.assertEqual(self.sync(new_pin, rebase=True).action, "rebased")
+        self.assertTrue((self.clone / "b.txt").exists())
+        self.assertEqual((self.clone / "a.txt").read_text(), "edited\n")   # the local fix survived
+
+        # --force resets to the recipe.
+        self.assertEqual(self.sync(new_pin, force=True).action, "applied")
+        self.assertEqual((self.clone / "a.txt").read_text(), "one\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclpy: src__rclpy__node__cpp.patch
+
+Imported from modules/rclpy/10.0.11-1.rcr.0/patches/src__rclpy__node__cpp.patch.
+---
+ rclpy/src/rclpy/node.cpp | 24 ++++++++++++++----------
+ 1 file changed, 14 insertions(+), 10 deletions(-)
+
+diff --git a/rclpy/src/rclpy/node.cpp b/rclpy/src/rclpy/node.cpp
+index 30093ec5ed355b36007d76f2eff1c0337292e2cd..5df694d78043a217f32759aafad2c370e2b31f99 100644
+--- a/rclpy/src/rclpy/node.cpp
++++ b/rclpy/src/rclpy/node.cpp
+@@ -468,22 +468,26 @@ Node::Node(
+     new rcl_node_t,
+     [enable_rosout](rcl_node_t * node)
+     {
+-      rcl_ret_t ret;
++      rcl_ret_t ret = RCL_RET_OK;
+       {
+         rclpy::LoggingGuard scoped_logging_guard;
+         if (rcl_logging_rosout_enabled() && enable_rosout) {
++          py::gil_scoped_release gil_release;
+           ret = rcl_logging_rosout_fini_publisher_for_node(node);
+-          if (ret != RCL_RET_OK) {
+-            // Warning should use line number of the current stack frame
+-            int stack_level = 1;
+-            PyErr_WarnFormat(
+-              PyExc_RuntimeWarning, stack_level, "Failed to fini rosout publisher: %s",
+-              rcl_get_error_string().str);
+-            rcl_reset_error();
+-          }
+         }
+       }
+-      ret = rcl_node_fini(node);
++      if (ret != RCL_RET_OK) {
++        // Warning should use line number of the current stack frame
++        int stack_level = 1;
++        PyErr_WarnFormat(
++          PyExc_RuntimeWarning, stack_level, "Failed to fini rosout publisher: %s",
++          rcl_get_error_string().str);
++        rcl_reset_error();
++      }
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_node_fini(node);
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;

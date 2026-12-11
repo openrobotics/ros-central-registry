@@ -1,0 +1,545 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Set up a Bazel workspace that builds a ROS distribution variant from upstream
+development branches (see distros/README.md).
+
+    bazel run //tools/dev:setup_workspace -- --distro lyrical --variant ros_core
+    cd workspace_dev && bazel build --config=ros_core
+
+1. Checks out distros/<distro>/repos/<variant>.repos with vcs2l into
+   <workspace>/src/ (repositories already there are left to step 2).
+2. Turns each repository's recipe (distros/<distro>/recipes/<repo>/) into a
+   local `rcr/<distro>` branch on top of its pin: one commit with the overlay,
+   then one commit per patch.
+3. Writes the workspace: MODULE.bazel (toolchains, include() of the
+   distribution's overrides.MODULE.bazel, and a bazel_dep + local_path_override
+   for every package with Bazel files and every rosdep proxy), .bazelrc,
+   .bazelignore, downloader.cfg, BUILD.bazel, platforms/ and one
+   ros-<layer>.txt target file per layer.
+
+A clone with uncommitted changes, or commits not yet saved to its recipe with
+//tools/dev:save_recipes, is never reset. If its pin moved, `--rebase`
+rebases its branch onto the new pin instead; otherwise it is left alone and
+reported. `--force` resets it anyway.
+
+Never prompts. A patch that doesn't apply, or a rebase that conflicts, is left
+in progress in that clone and reported, and the exit code is non-zero.
+`--report <file>` writes the same facts as JSON.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from tools.ci import setup_workspace as ci
+from tools.dev import recipes_lib as rl
+
+DEFAULT_WORKSPACE = "workspace_dev"
+SRC_DIR = "src"
+ROSDEP_DIR = Path("distros") / "rosdep"
+WORKSPACE_MODULE_NAME = "rcr-dev-workspace"
+OVERRIDES_FILE = "overrides.MODULE.bazel"
+# The RCR module that still provides the ament, Python and Rust rules.
+INFRA_MODULES = ("rosdistro",)
+
+
+@dataclass
+class RepoReport:
+    name: str
+    pin: str
+    action: str = ""            # cloned, applied, unchanged, rebased, skipped, failed
+    detail: str = ""
+    old_pin: Optional[str] = None
+    patches_applied: List[str] = field(default_factory=list)
+    patch_failed: Optional[str] = None
+    packages: Dict[str, str] = field(default_factory=dict)        # name -> path
+    without_bazel: List[str] = field(default_factory=list)
+    # Source files no BUILD file mentions, often added upstream after the recipe was written.
+    unreferenced: Dict[str, List[str]] = field(default_factory=dict)
+
+
+EXTRA_REPOS_FILE = "extra.repos"
+_ROSDISTRO_SHA = re.compile(r"^# rosdistro: https://github.com/ros/rosdistro/blob/([0-9a-f]{40})/", re.M)
+
+
+def package_repositories(distro: str, layer_file: Path) -> Dict[str, str]:
+    """
+    package -> repository, from the distribution.yaml commit the layer file
+    was generated from (recorded in its header).
+    """
+    from tools.ci import rosdistro_lib
+    from tools.dev import update_distros
+    m = _ROSDISTRO_SHA.search(layer_file.read_text())
+    distribution = rosdistro_lib.fetch_distribution_yaml_at_ref(distro, m.group(1) if m else "master")
+    repo_of, _urls = update_distros.released_packages(distribution)
+    return repo_of
+
+
+_GITHUB_ARCHIVE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/archive/([0-9a-f]{40})\.tar\.gz$")
+
+
+def module_source_repo(modules_dir: Path, module: str) -> Optional[Tuple[str, dict]]:
+    """
+    (repository name, vcs2l entry) for a module whose latest version is a
+    GitHub archive of a commit, so a package that isn't in rosdistro can still
+    be checked out at the commit the RCR builds.
+    """
+    from tools.dev.generate_rosdep import latest_modules
+    version = latest_modules(modules_dir).get(module)
+    if not version:
+        return None
+    source = json.loads((modules_dir / module / version / "source.json").read_text())
+    m = _GITHUB_ARCHIVE.match(source.get("url", ""))
+    if not m:
+        return None
+    owner, repo, sha = m.groups()
+    return repo, {"type": "git", "url": f"https://github.com/{owner}/{repo}.git", "version": sha}
+
+
+def render_extra_repos(names: List[str], all_repos: Dict[str, dict], header: Optional[List[str]] = None) -> str:
+    """A vcs2l file pinning extra repositories the Bazel files need."""
+    lines = (header or ["# Generated by //tools/dev:setup_workspace: repositories outside the variant that its",
+                        "# Bazel files depend on."]) + ["repositories:"]
+    for name in sorted(names):
+        entry = all_repos[name]
+        lines += [f"  {name}:", f"    type: {entry.get('type', 'git')}", f"    url: {entry['url']}",
+                  f"    version: {entry['version']}"]
+    return "\n".join(lines) + "\n"
+
+
+def run_vcs_import(layer_file: Path, src: Path) -> None:
+    """Clone every repository the layer names that isn't in `src` yet."""
+    src.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-c", "import sys; from vcs2l.commands.vcs import main; sys.exit(main())",
+           "import", "--input", str(layer_file), "--skip-existing", "--retry", "3", str(src)]
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    if result.returncode != 0:
+        raise rl.RecipeError(f"vcs import failed:\n{result.stdout}\n{result.stderr}")
+
+
+def sync_repo(repo_dir: Path, name: str, pin: str, recipe_dir: Path, branch: str,
+              rebase: bool, force: bool) -> RepoReport:
+    """Bring one clone to `pin` + its recipe, without losing unsaved work."""
+    report = RepoReport(name=name, pin=pin)
+    state = rl.read_state(repo_dir)
+    report.old_pin = state.get("pin")
+    unsaved = rl.unsaved_work(repo_dir, recipe_dir)
+    recipe_changed = state.get("recipe") != rl.recipe_hash(recipe_dir)
+    if state and unsaved is None and state.get("pin") == pin and not recipe_changed and not force:
+        report.action = "unchanged"
+        return report
+    if unsaved and not force:
+        if state.get("pin") == pin:
+            report.action = "skipped"
+            report.detail = f"{unsaved}; left as it is"
+            return report
+        if not rebase:
+            report.action = "skipped"
+            report.detail = f"{unsaved}; its pin moved to {pin[:12]}, run with --rebase to move it"
+            return report
+        if rl.is_dirty(repo_dir) or rl.operation_in_progress(repo_dir):
+            report.action = "failed"
+            report.detail = f"{unsaved}; commit or stash before rebasing"
+            return report
+        rl.ensure_commit(repo_dir, pin)
+        r = rl.git(repo_dir, "rebase", "--onto", pin, state["pin"], check=False)
+        if r.returncode != 0:
+            report.action = "failed"
+            report.detail = ("rebase stopped on a conflict; resolve it and run `git rebase --continue`, "
+                             "then save_recipes:\n" + (r.stdout + r.stderr).strip())
+            return report
+        report.action = "rebased"
+        return report
+    result = rl.apply_recipe(repo_dir, recipe_dir, pin, branch)
+    report.patches_applied = result.applied
+    if result.failed:
+        report.action = "failed"
+        report.patch_failed = result.failed
+        report.detail = (f"{result.failed} does not apply; `git am` is in progress in {repo_dir}: "
+                         f"fix it and run `git am --continue`, then save_recipes.\n{result.detail}")
+        return report
+    rl.write_state(repo_dir, pin, recipe_dir)
+    report.action = "applied" if (result.overlay_files or result.applied) else "pinned"
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Workspace files
+# ---------------------------------------------------------------------------
+
+
+def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versions: Dict[str, str],
+                  overrides: bool) -> str:
+    """
+    MODULE.bazel for the workspace. `packages` and `proxies` map module name to
+    its path relative to the workspace root.
+    """
+    lines = [ci.get_copyright_header().rstrip("\n"), ci.render_module_header(WORKSPACE_MODULE_NAME).rstrip("\n"), ""]
+    if overrides:
+        lines += [
+            "## KNOWN-GOOD THIRD-PARTY VERSIONS (copied from distros/<distro>/overrides.MODULE.bazel)",
+            "",
+            f'include("//:{OVERRIDES_FILE}")',
+            "",
+        ]
+    lines += ["## RCR INFRASTRUCTURE (rules not yet moved out of the registry)", ""]
+    for name in sorted(infra_versions):
+        lines.append(f'bazel_dep(name = "{name}", version = "{infra_versions[name]}")')
+    for title, modules in (("ROSDEP PROXIES (distros/rosdep/)", proxies),
+                           ("PACKAGES (src/, with their recipes applied)", packages)):
+        lines += ["", f"## {title}", ""]
+        for name in sorted(modules):
+            lines += [
+                f'bazel_dep(name = "{name}")',
+                f'local_path_override(module_name = "{name}", path = "{modules[name]}")',
+            ]
+    return "\n".join(lines) + "\n" + ci.render_module_toolchains()
+
+
+def render_bazelrc(distro: str, layers: List[str], tmpdir: str, repo_root: Path) -> str:
+    variants = "\n".join(f"common:{layer} --target_pattern_file=ros-{layer}.txt" for layer in layers)
+    text = ci.render_bazelrc(distro, variants, tmpdir)
+    # The CI workspace sits directly under the repository root; this one can be
+    # anywhere, so point the registries at the repository by absolute path.
+    text = text.replace("file:///%workspace%/..", f"file://{repo_root}")
+    return text.replace("common --vendor_dir=vendor\n", "")
+
+
+def render_bazelignore() -> str:
+    return ci.render_bazelignore() + f"{SRC_DIR}\n"
+
+
+SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".py", ".msg", ".srv", ".action")
+
+
+def unreferenced_sources(package_dir: Path) -> List[str]:
+    """
+    Source files upstream builds that no BUILD or .bzl file in the package
+    mentions. Upstream adds files the recipe's explicit file lists then miss
+    (a new source, a new test, a new Python module); this is a cheap hint at
+    where to look. A C/C++ or interface file counts as built upstream if
+    CMakeLists.txt names it (or its stem, as test macros do); a Python file if
+    it sits in a Python package (a directory with __init__.py) outside test/.
+    Packages whose BUILD files use glob() are skipped.
+    """
+    cmake = (package_dir / "CMakeLists.txt").read_text(errors="replace") \
+        if (package_dir / "CMakeLists.txt").exists() else ""
+    build_text = ""
+    for path in package_dir.rglob("*"):
+        if path.is_file() and (path.name in ("BUILD", "BUILD.bazel") or path.suffix == ".bzl"):
+            build_text += path.read_text(errors="replace")
+    if not build_text or "glob(" in build_text:
+        return []
+    missing = []
+    for path in sorted(package_dir.rglob("*")):
+        if path.is_file() and path.suffix in SOURCE_SUFFIXES and ".git" not in path.parts:
+            rel = path.relative_to(package_dir)
+            if rel.parts[0] in ("doc", "docs", "example", "examples"):
+                continue
+            if path.suffix == ".py":
+                upstream_builds = (path.parent / "__init__.py").exists() and rel.parts[0] != "test"
+            else:
+                upstream_builds = path.name in cmake or re.search(rf"\b{re.escape(path.stem)}\b", cmake)
+            if not upstream_builds:
+                continue
+            # A file counts as mentioned by name ("a.cpp"), by stem ("a", as macros that
+            # loop over test names use) or by path without extension.
+            if not any(token in build_text for token in (
+                    f"{path.name}\"", f"\"{path.stem}\"", f"/{path.stem}\"")):
+                missing.append(str(rel))
+    return missing
+
+
+_BAZEL_DEP_NAME = re.compile(r'(?m)^\s*bazel_dep\(\s*name = "([^"]+)"')
+
+
+def outside_workspace(module_files: Dict[str, Path], ros_modules: set) -> Dict[str, List[str]]:
+    """
+    Packages that (directly or transitively) depend on a ROS package that isn't
+    in the workspace, mapped to the missing packages. Bazel would take those
+    from the RCR registry, whose modules still use @rosdistro//cc targets, so
+    the same library could end up linked twice: these are left out of the
+    variant target files.
+    """
+    deps = {name: set(_BAZEL_DEP_NAME.findall(path.read_text())) for name, path in module_files.items()}
+    missing_direct = {name: sorted(d for d in ds if d in ros_modules and d not in module_files)
+                      for name, ds in deps.items()}
+    result: Dict[str, List[str]] = {}
+
+    def missing(name: str, seen: set) -> set:
+        if name in seen:
+            return set()
+        seen.add(name)
+        found = set(missing_direct.get(name, ()))
+        for d in deps.get(name, ()):
+            if d in module_files:
+                found |= missing(d, seen)
+        return found
+
+    for name in module_files:
+        m = missing(name, set())
+        if m:
+            result[name] = sorted(m)
+    return result
+
+
+def needed_modules(roots: set, module_files: Dict[str, Path], ros_modules: set) -> set:
+    """ROS packages reachable from `roots` through bazel_deps that the workspace lacks."""
+    needed: set = set()
+    seen: set = set()
+    stack = list(roots)
+    while stack:
+        name = stack.pop()
+        if name in seen or name not in module_files:
+            continue
+        seen.add(name)
+        for dep in _BAZEL_DEP_NAME.findall(module_files[name].read_text()):
+            if dep in module_files:
+                stack.append(dep)
+            elif dep in ros_modules:
+                needed.add(dep)
+    return needed
+
+
+def write_if_changed(path: Path, text: str) -> None:
+    if not path.exists() or path.read_text() != text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def latest_version(modules_dir: Path, name: str) -> str:
+    versions = [v.name for v in (modules_dir / name).iterdir() if v.is_dir() and v.name != "0.0.0"]
+    from tools.dev.generate_rosdep import _version_key
+    return max(versions, key=_version_key)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--distro", required=True)
+    parser.add_argument("--variant", required=True,
+                        help="Layer to check out: ros_core, ros_base, desktop, perception, simulation, "
+                             "desktop_full or rosdistro.")
+    parser.add_argument("--workspace", default=DEFAULT_WORKSPACE,
+                        help=f"Workspace directory, relative to the repository root (default {DEFAULT_WORKSPACE}).")
+    parser.add_argument("--repo", action="append", help="Only sync these repositories (repeatable).")
+    parser.add_argument("--rebase", action="store_true",
+                        help="Rebase clones with unsaved work onto their new pins.")
+    parser.add_argument("--force", action="store_true",
+                        help="Reset clones to their pin and recipe even if that loses work.")
+    parser.add_argument("--no-checkout", action="store_true", help="Don't clone missing repositories.")
+    parser.add_argument("--tmpdir", default=os.environ.get("TMPDIR", "/tmp"))
+    parser.add_argument("--report", type=Path, help="Write a JSON report here.")
+    args = parser.parse_args()
+
+    repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
+    distro_dir = repo_root / "distros" / args.distro
+    layer_file = distro_dir / "repos" / f"{args.variant}.repos"
+    if not layer_file.exists():
+        sys.exit(f"error: {layer_file} does not exist")
+    workspace = (repo_root / args.workspace).resolve()
+    src = workspace / SRC_DIR
+    repos = rl.read_layer(layer_file)
+    layers = rl.layer_chain(layer_file)
+    branch = rl.branch_name(args.distro)
+
+    try:
+        if not args.no_checkout:
+            print(f"Checking out {len(repos)} repositories from {layer_file.relative_to(repo_root)} ...")
+            run_vcs_import(layer_file, src)
+    except rl.RecipeError as e:
+        sys.exit(f"error: {e}")
+
+    all_repos = rl.distro_pins(distro_dir)
+    rosdistro_repos = rl.read_layer(distro_dir / "repos" / f"{rl.ALL_REPOS_LAYER}.repos")
+    bazel_repos_file = distro_dir / "repos" / rl.BAZEL_REPOS_FILE
+    # Recomputed from scratch every run, so repositories stop being added once
+    # nothing needs them.
+    bazel_repos: Dict[str, dict] = {}
+    extra_file = workspace / EXTRA_REPOS_FILE
+    extra: List[str] = []
+    from tools.dev.generate_rosdep import latest_modules
+    ros_modules = set(latest_modules(repo_root / "modules")) - set(INFRA_MODULES)
+    foreign_variants = {"ros_core", "ros_base", "desktop", "perception", "simulation", "desktop_full"} - set(layers)
+    repo_of: Optional[Dict[str, str]] = None
+    selected = set(args.repo) if args.repo else None
+    synced: Dict[str, RepoReport] = {}
+
+    def sync_all(names: List[str]) -> None:
+        """Apply recipes to clones not synced yet this run (so their Bazel files exist)."""
+        for name in names:
+            if name in synced:
+                continue
+            pin = str(all_repos[name]["version"]) if name in all_repos else str(repos[name]["version"])
+            repo_dir = src / name
+            if not (repo_dir / ".git").exists():
+                synced[name] = RepoReport(name=name, pin=pin, action="missing", detail="not checked out")
+                continue
+            if selected is not None and name not in selected:
+                synced[name] = RepoReport(name=name, pin=pin, action="not selected")
+                continue
+            try:
+                synced[name] = sync_repo(repo_dir, name, pin, distro_dir / "recipes" / name, branch,
+                                         args.rebase, args.force)
+            except rl.RecipeError as e:
+                synced[name] = RepoReport(name=name, pin=pin, action="failed", detail=str(e))
+
+    if args.no_checkout and extra_file.exists():
+        # Keep the extra repositories a previous run added, without cloning anything new.
+        extra = sorted(n for n in rl.read_layer(extra_file) if n in all_repos and n not in repos)
+    for _ in range(10):
+        if extra and not args.no_checkout:
+            write_if_changed(extra_file, render_extra_repos(extra, all_repos))
+            try:
+                run_vcs_import(extra_file, src)
+            except rl.RecipeError as e:
+                sys.exit(f"error: {e}")
+        sync_all(sorted(repos) + extra)
+        found: Dict[str, Path] = {}
+        for name in list(repos) + extra:
+            repo_dir = src / name
+            if (repo_dir / ".git").exists():
+                for pkg, path in rl.find_packages(repo_dir).items():
+                    if (repo_dir / path / "MODULE.bazel").exists():
+                        found[pkg] = repo_dir / path / "MODULE.bazel"
+        # Only the variant's own packages are roots: an extra repository is there for
+        # the packages something needs, not for everything else it holds.
+        layer_packages = {pkg for name in repos for pkg in rl.find_packages(src / name)
+                          if (src / name / ".git").exists()}
+        roots = {p for p in found if p in layer_packages and p not in foreign_variants}
+        needed = needed_modules(roots, found, ros_modules)
+        if not needed or args.no_checkout:
+            break
+        if repo_of is None:
+            repo_of = package_repositories(args.distro, layer_file)
+        wanted = set()
+        for m in needed:
+            if m in repo_of and repo_of[m] in all_repos:
+                wanted.add(repo_of[m])
+            elif m not in repo_of:
+                found_repo = module_source_repo(repo_root / "modules", m)
+                if found_repo:
+                    name, entry = found_repo
+                    if name not in rosdistro_repos:
+                        bazel_repos[name] = entry
+                        all_repos[name] = entry
+                    wanted.add(name)
+        new = sorted(wanted - set(repos) - set(extra))
+        if not new:
+            break
+        print(f"Bazel files need {len(needed)} more packages; adding repositories {', '.join(new)}")
+        extra = sorted(set(extra) | set(new))
+    for name in extra:
+        repos[name] = all_repos[name]
+    if not args.no_checkout:
+        if not bazel_repos and bazel_repos_file.exists():
+            bazel_repos_file.unlink()
+        if bazel_repos:
+            write_if_changed(bazel_repos_file, render_extra_repos(sorted(bazel_repos), bazel_repos, [
+                "# Generated by //tools/dev:setup_workspace -- do not edit by hand.",
+                "# Repositories outside rosdistro that this distribution's Bazel files depend on,",
+                "# pinned to the commits the RCR modules in ./modules build.",
+            ]))
+        if extra:
+            write_if_changed(extra_file, render_extra_repos(extra, all_repos))
+        elif extra_file.exists():
+            extra_file.unlink()
+
+    reports: List[RepoReport] = []
+    for name in sorted(repos):
+        report = synced[name]
+        repo_dir = src / name
+        if report.action != "missing":
+            report.packages = rl.find_packages(repo_dir)
+            report.without_bazel = sorted(p for p, path in report.packages.items()
+                                          if not (repo_dir / path / "MODULE.bazel").exists())
+            for pkg, path in report.packages.items():
+                if pkg not in report.without_bazel:
+                    missing = unreferenced_sources(repo_dir / path)
+                    if missing:
+                        report.unreferenced[pkg] = missing
+        reports.append(report)
+
+    # Workspace files.
+    packages: Dict[str, str] = {}
+    by_layer: Dict[str, List[str]] = {}
+    layer_repos = {layer: set(rl.read_layer(distro_dir / "repos" / f"{layer}.repos")) for layer in layers}
+    for r in reports:
+        for pkg, path in r.packages.items():
+            if pkg in r.without_bazel:
+                continue
+            packages[pkg] = os.path.relpath(src / r.name / path, workspace)
+            for layer, names in layer_repos.items():
+                if r.name in names:
+                    by_layer.setdefault(layer, []).append(pkg)
+    excluded = outside_workspace({p: workspace / path / "MODULE.bazel" for p, path in packages.items()},
+                                 ros_modules)
+    rosdep_dir = repo_root / ROSDEP_DIR
+    proxies = {d.name: os.path.relpath(d, workspace) for d in sorted(rosdep_dir.glob("rosdep-*"))
+               if (d / "MODULE.bazel").exists()}
+    infra = {name: latest_version(repo_root / "modules", name) for name in INFRA_MODULES}
+
+    overrides_src = distro_dir / OVERRIDES_FILE
+    has_overrides = overrides_src.exists()
+    if has_overrides:
+        write_if_changed(workspace / OVERRIDES_FILE, overrides_src.read_text())
+    write_if_changed(workspace / "MODULE.bazel", render_module(packages, proxies, infra, has_overrides))
+    write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root))
+    write_if_changed(workspace / ".bazelignore", render_bazelignore())
+    write_if_changed(workspace / "downloader.cfg", ci.render_downloader_config())
+    write_if_changed(workspace / ci.WORKSPACE_PLATFORMS_DIR / "BUILD.bazel", ci.render_platforms_build_file())
+    underlays = [layer for layer in layers if layer in packages]  # layers with a metapackage
+    write_if_changed(workspace / "BUILD.bazel",
+                     ci.get_copyright_header() + ci.render_underlay_build_file(underlays))
+    for layer in layers:
+        write_if_changed(workspace / f"ros-{layer}.txt", "\n".join(
+            f"@{p}//..." for p in sorted(by_layer.get(layer, [])) if p not in excluded) + "\n")
+
+    # Report.
+    failed = [r for r in reports if r.action in ("failed", "missing")]
+    for r in reports:
+        if r.action not in ("unchanged", "not selected"):
+            print(f"  {r.name}: {r.action}" + (f" -- {r.detail}" if r.detail else ""))
+    without = sorted(p for r in reports for p in r.without_bazel)
+    unreferenced = {p: m for r in reports for p, m in r.unreferenced.items()}
+    if unreferenced:
+        print(f"  {sum(len(m) for m in unreferenced.values())} source files in {len(unreferenced)} packages "
+              "aren't mentioned by any BUILD file (see --report for the list); new upstream files may need adding")
+    for pkg in sorted(excluded):
+        print(f"  {pkg}: left out of the target files; depends on {', '.join(excluded[pkg])}, "
+              "which isn't in the workspace")
+    print(f"Workspace at {workspace}: {len(packages)} packages with Bazel files, "
+          f"{len(without)} without, {len(proxies)} rosdep proxies.")
+    if args.report:
+        args.report.write_text(json.dumps({
+            "distro": args.distro, "variant": args.variant, "workspace": str(workspace),
+            "repositories": [asdict(r) for r in reports],
+            "packages_without_bazel": without,
+            "packages_depending_outside_workspace": excluded,
+        }, indent=2) + "\n")
+    if failed:
+        print(f"{len(failed)} repositories need attention: {', '.join(r.name for r in failed)}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

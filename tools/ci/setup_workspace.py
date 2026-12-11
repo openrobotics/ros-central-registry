@@ -736,6 +736,180 @@ def render_underlay_build_file(variant_names: List[str]) -> str:
     return "\n".join(lines)
 
 
+MODULE_HEADER_TEMPLATE = """module(
+    name = "{module_name}",
+)
+
+# BCR deps
+
+bazel_dep(name = "llvm", version = "0.8.25.rcr.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "protobuf", version = "36.2")
+bazel_dep(name = "rules_cc", version = "0.2.26.rcr.0")
+bazel_dep(name = "rules_cuda", version = "0.3.0.rcr.0")
+bazel_dep(name = "rules_go", version = "0.60.0")
+bazel_dep(name = "rules_python", version = "2.4.5")
+bazel_dep(name = "rules_rs", version = "0.1.0")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+
+# Patched third-party modules (zlib_shared, LINKABLE_MORE_THAN_ONCE tags, the
+# hermetic LLVM fixes, Windows/MinGW and macOS fixes, ...) are staged under
+# bcr_staging/modules/ and pinned by rosdistro's MODULE.bazel, so every
+# consumer -- not just this generated root -- picks them up. Do not add
+# single_version_override patches here: they only apply to the root module.
+
+## QT DEPS (from source, see tools/ci/setup_workspace.py:QT_MODULES)
+
+"""
+
+
+def render_module_header(module_name: str = "rcr-workspace") -> str:
+    """
+    The start of a workspace MODULE.bazel: the root module, BCR toolchain and
+    rule dependencies, and the from-source Qt modules. Shared with
+    //tools/dev:setup_workspace.
+    """
+    return MODULE_HEADER_TEMPLATE.replace("{module_name}", module_name) + render_qt_deps()
+
+
+MODULE_TOOLCHAINS_TEMPLATE = """
+## BOOTSTRAP
+
+# Register our hermetic compiler (clang)
+register_toolchains("@llvm//toolchain:all")
+
+# Extend the hermetic macOS SDK sysroot (@llvm//extensions:osx.bzl) with the
+# frameworks our dependencies needed on OSX.
+# WebKit and JavaScriptCore (QtWebView's macOS plugin) are symlinks into
+# System/Cryptexes/OS in the macOS 26 SDK; the staged llvm module's
+# osx_cryptex_frameworks.patch (bcr_staging/modules/llvm/*/patches/)
+# extracts the link targets too, so they resolve (the darwin sandbox rejects
+# dangling links whenever macOS is the execution platform).
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+osx.frameworks(
+    names = [
+        "AVFAudio",
+        "AVFoundation",
+        "AVRouting",
+        "Accelerate",
+        "AppKit",
+        "ApplicationServices",
+        "AudioToolbox",
+        "AudioUnit",
+        "CFNetwork",
+        "Carbon",
+        "CloudKit",
+        "Cocoa",
+        "ColorSync",
+        "CoreAudio",
+        "CoreAudioTypes",
+        "CoreBluetooth",
+        "CoreData",
+        "CoreFoundation",
+        "CoreGraphics",
+        "CoreHaptics",
+        "CoreImage",
+        "CoreLocation",
+        "CoreMIDI",
+        "CoreMedia",
+        "CoreServices",
+        "CoreText",
+        "CoreVideo",
+        "DiskArbitration",
+        "FontServices",
+        "ForceFeedback",
+        "Foundation",
+        "GameController",
+        "IOBluetooth",
+        "IOKit",
+        "IOSurface",
+        "JavaScriptCore",
+        "ImageIO",
+        "Kernel",
+        "MediaToolbox",
+        "Metal",
+        "MetalKit",
+        "ModelIO",
+        "Network",
+        "OSLog",
+        "OpenGL",
+        "PCSC",
+        "PrintCore",
+        "QuartzCore",
+        "Security",
+        "Symbols",
+        "SystemConfiguration",
+        "UniformTypeIdentifiers",
+        "VideoToolbox",
+        "WebKit",
+        "_LocationEssentials",
+    ],
+)
+
+# QtPrintSupport on macOS (qcocoaprintdevice.mm) uses the CUPS PPD API and
+# links -lcups; libcups.tbd is not in the default minimal sysroot.
+osx.libraries(names = ["libcups"])
+
+# Python configuration
+
+PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
+DEFAULT_PYTHON_VERSION = "3.12"
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+[
+    python.toolchain(
+        is_default = v == DEFAULT_PYTHON_VERSION,
+        python_version = v,
+    )
+    for v in PYTHON_VERSIONS
+]
+
+uv = use_extension("@rules_python//python/uv:uv.bzl", "uv")
+uv.configure(version = "0.9.7")
+
+# C++ configuration
+
+llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+# Pin the LLVM release used for libc++/compiler-rt sources (see
+# tools/ci/setup_workspace.py:LLVM_VERSION for why this is held back).
+llvm.version(llvm_version = "{LLVM_VERSION}")
+
+# Backends built into the from-source `@llvm-project` overlay (libclang for
+# qttools' lupdate/qdoc). The prebuilt cross-compiler always has every
+# backend, so this does not limit which `--platforms` we can target.
+llvm.configure(
+    targets = [
+        "AArch64",
+        "X86",
+    ],
+)
+use_repo(llvm, "llvm-project")
+
+{CUDA_TOOLKIT}
+# Rust configuration
+
+rs_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+rs_toolchains.toolchain(
+    edition = "2021",
+    version = "1.93.0",
+)
+use_repo(rs_toolchains, "default_rust_toolchains")
+
+register_toolchains(
+    "@default_rust_toolchains//...",
+)
+"""
+
+
+def render_module_toolchains() -> str:
+    """
+    The end of a workspace MODULE.bazel: compiler, Python, CUDA and Rust
+    toolchain configuration. Shared with //tools/dev:setup_workspace.
+    """
+    return MODULE_TOOLCHAINS_TEMPLATE.replace("{LLVM_VERSION}", LLVM_VERSION).replace(
+        "{CUDA_TOOLKIT}", render_cuda_toolkit())
+
+
 def calculate_packages_for_variant(
     module_dir: Path,
     start_name: str,
@@ -896,32 +1070,7 @@ def main():
     # Write MODULE.bazel
     with open(target_workspace / "MODULE.bazel", "w") as f:
         f.write(get_copyright_header())
-        f.write("""module(
-    name = "rcr-workspace",
-)
-
-# BCR deps
-
-bazel_dep(name = "llvm", version = "0.8.25.rcr.0")
-bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "36.2")
-bazel_dep(name = "rules_cc", version = "0.2.26.rcr.0")
-bazel_dep(name = "rules_cuda", version = "0.3.0.rcr.0")
-bazel_dep(name = "rules_go", version = "0.60.0")
-bazel_dep(name = "rules_python", version = "2.4.5")
-bazel_dep(name = "rules_rs", version = "0.1.0")
-bazel_dep(name = "rules_shell", version = "0.8.0")
-
-# Patched third-party modules (zlib_shared, LINKABLE_MORE_THAN_ONCE tags, the
-# hermetic LLVM fixes, Windows/MinGW and macOS fixes, ...) are staged under
-# bcr_staging/modules/ and pinned by rosdistro's MODULE.bazel, so every
-# consumer -- not just this generated root -- picks them up. Do not add
-# single_version_override patches here: they only apply to the root module.
-
-## QT DEPS (from source, see tools/ci/setup_workspace.py:QT_MODULES)
-
-""")
-        f.write(render_qt_deps())
+        f.write(render_module_header())
         f.write("""
 ## RCR deps
 
@@ -939,138 +1088,7 @@ bazel_dep(name = "rules_shell", version = "0.8.0")
                     f'version = "{overrides[name]}")\n'
                 )
 
-        f.write("""
-## BOOTSTRAP
-
-# Register our hermetic compiler (clang)
-register_toolchains("@llvm//toolchain:all")
-
-# Extend the hermetic macOS SDK sysroot (@llvm//extensions:osx.bzl) with the
-# frameworks our dependencies needed on OSX.
-# WebKit and JavaScriptCore (QtWebView's macOS plugin) are symlinks into
-# System/Cryptexes/OS in the macOS 26 SDK; the staged llvm module's
-# osx_cryptex_frameworks.patch (bcr_staging/modules/llvm/*/patches/)
-# extracts the link targets too, so they resolve (the darwin sandbox rejects
-# dangling links whenever macOS is the execution platform).
-osx = use_extension("@llvm//extensions:osx.bzl", "osx")
-osx.frameworks(
-    names = [
-        "AVFAudio",
-        "AVFoundation",
-        "AVRouting",
-        "Accelerate",
-        "AppKit",
-        "ApplicationServices",
-        "AudioToolbox",
-        "AudioUnit",
-        "CFNetwork",
-        "Carbon",
-        "CloudKit",
-        "Cocoa",
-        "ColorSync",
-        "CoreAudio",
-        "CoreAudioTypes",
-        "CoreBluetooth",
-        "CoreData",
-        "CoreFoundation",
-        "CoreGraphics",
-        "CoreHaptics",
-        "CoreImage",
-        "CoreLocation",
-        "CoreMIDI",
-        "CoreMedia",
-        "CoreServices",
-        "CoreText",
-        "CoreVideo",
-        "DiskArbitration",
-        "FontServices",
-        "ForceFeedback",
-        "Foundation",
-        "GameController",
-        "IOBluetooth",
-        "IOKit",
-        "IOSurface",
-        "JavaScriptCore",
-        "ImageIO",
-        "Kernel",
-        "MediaToolbox",
-        "Metal",
-        "MetalKit",
-        "ModelIO",
-        "Network",
-        "OSLog",
-        "OpenGL",
-        "PCSC",
-        "PrintCore",
-        "QuartzCore",
-        "Security",
-        "Symbols",
-        "SystemConfiguration",
-        "UniformTypeIdentifiers",
-        "VideoToolbox",
-        "WebKit",
-        "_LocationEssentials",
-    ],
-)
-
-# QtPrintSupport on macOS (qcocoaprintdevice.mm) uses the CUPS PPD API and
-# links -lcups; libcups.tbd is not in the default minimal sysroot.
-osx.libraries(names = ["libcups"])
-
-# Python configuration
-
-PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
-DEFAULT_PYTHON_VERSION = "3.12"
-
-python = use_extension("@rules_python//python/extensions:python.bzl", "python")
-[
-    python.toolchain(
-        is_default = v == DEFAULT_PYTHON_VERSION,
-        python_version = v,
-    )
-    for v in PYTHON_VERSIONS
-]
-
-uv = use_extension("@rules_python//python/uv:uv.bzl", "uv")
-uv.configure(version = "0.9.7")
-
-# C++ configuration
-
-llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
-""")
-        f.write(
-            "# Pin the LLVM release used for libc++/compiler-rt sources (see\n"
-            "# tools/ci/setup_workspace.py:LLVM_VERSION for why this is held back).\n"
-            f'llvm.version(llvm_version = "{LLVM_VERSION}")\n'
-        )
-        f.write("""
-# Backends built into the from-source `@llvm-project` overlay (libclang for
-# qttools' lupdate/qdoc). The prebuilt cross-compiler always has every
-# backend, so this does not limit which `--platforms` we can target.
-llvm.configure(
-    targets = [
-        "AArch64",
-        "X86",
-    ],
-)
-use_repo(llvm, "llvm-project")
-
-""")
-        f.write(render_cuda_toolkit())
-        f.write("""
-# Rust configuration
-
-rs_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
-rs_toolchains.toolchain(
-    edition = "2021",
-    version = "1.93.0",
-)
-use_repo(rs_toolchains, "default_rust_toolchains")
-
-register_toolchains(
-    "@default_rust_toolchains//...",
-)
-""")
+        f.write(render_module_toolchains())
 
     # Write .bazelrc
     distro = args.release.split(".")[0]

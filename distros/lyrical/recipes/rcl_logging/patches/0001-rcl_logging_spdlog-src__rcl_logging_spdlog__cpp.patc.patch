@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rcl_logging_spdlog: src__rcl_logging_spdlog__cpp.patch
+
+Imported from modules/rcl_logging_spdlog/3.4.1-3.rcr.2/patches/src__rcl_logging_spdlog__cpp.patch.
+---
+ rcl_logging_spdlog/src/rcl_logging_spdlog.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/rcl_logging_spdlog/src/rcl_logging_spdlog.cpp b/rcl_logging_spdlog/src/rcl_logging_spdlog.cpp
+index 0328b9421ba11c5141b8a349e0e89951de76d3a8..9e04cc74aa43a02205b9d13f9cc2b9da2065e82f 100644
+--- a/rcl_logging_spdlog/src/rcl_logging_spdlog.cpp
++++ b/rcl_logging_spdlog/src/rcl_logging_spdlog.cpp
+@@ -171,6 +171,20 @@ rcl_logging_ret_t rcl_logging_external_initialize(
+     return RCL_LOGGING_RET_OK;
+   }
+ 
++  // It is also possible for more than one copy of this library to be loaded
++  // into a single process (e.g. a Python process that imports rclpy, which
++  // statically bundles rcl and this backend, alongside a pybind11 module built
++  // against the shared rclcpp/rcl libraries). Each copy has its own
++  // g_root_logger, but spdlog is header-only and on macOS dyld coalesces its
++  // weak symbols across images, so all copies share a single spdlog registry.
++  // If another copy already registered a "root" logger, adopt it instead of
++  // trying to register a second one (which throws spdlog_ex).
++  if (auto existing_root_logger = spdlog::get("root")) {
++    g_root_logger = std::move(existing_root_logger);
++    g_root_logger->set_pattern("%v");
++    return RCL_LOGGING_RET_OK;
++  }
++
+   bool config_file_provided = (nullptr != config_file) && (config_file[0] != '\0');
+   if (config_file_provided) {
+     // TODO(clalancette): implement support for an external configuration file.

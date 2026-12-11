@@ -77,6 +77,10 @@ patch pipeline — see the skills in `.agent/skills/`:
 - `.agent/skills/setup-pull-request/` — get a change ready to merge: sign off
   every commit (DCO), run the local lint/tooling/module checks CI gates on,
   and fill in `.github/PULL_REQUEST_TEMPLATE.md` in full.
+- `.agent/skills/update-dev-workspace/` — work in progress: build a
+  distribution from upstream development branches with the `distros/` tooling
+  (layered `.repos` pins, recipes, `rosdep-<key>` proxy modules). See
+  `distros/README.md`. This is separate from the `modules/` workflow above.
 
 **Re-running `vendor-module` on a package you've already vendored discards
 any uncommitted edits to it**, even extensive ones — it re-fetches from

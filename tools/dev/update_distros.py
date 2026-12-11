@@ -13,26 +13,46 @@
 # limitations under the License.
 
 """
-Generate distros/<distro>/ros2.repos: one vcstool entry per repository in
-ros/rosdistro's <distro>/distribution.yaml, pinned to the commit SHA at the
-tip of the development branch that repository's `source` entry names.
+Generate layered vcs2l repository files for each distribution, one per ROS 2
+variant plus one for everything else in ros/rosdistro:
+
+    distros/<distro>/repos/ros_core.repos
+    distros/<distro>/repos/ros_base.repos      extends ros_core.repos
+    distros/<distro>/repos/desktop.repos       extends ros_base.repos
+    distros/<distro>/repos/perception.repos    extends ros_base.repos
+    distros/<distro>/repos/simulation.repos    extends ros_base.repos
+    distros/<distro>/repos/desktop_full.repos  extends desktop, perception, simulation
+    distros/<distro>/repos/rosdistro.repos     extends desktop_full.repos
+
+Each file lists only the repositories its layer adds; importing it with vcs2l
+also imports everything it `extends`. Importing rosdistro.repos therefore
+checks out every repository in <distro>/distribution.yaml.
 
 Usage:
     bazel run //tools/dev:update_distros                     # all DEFAULT_DISTROS
     bazel run //tools/dev:update_distros -- --distro rolling
+    bazel run //tools/dev:update_distros -- --distro lyrical --repo rclcpp   # re-pin one repository
 
-distribution.yaml is read from ros/rosdistro's master tip (pinned to the SHA
-it resolved to, recorded in the file header). Each branch tip is resolved
-with `git ls-remote`, so it works for any git host and costs no GitHub API
-quota. A repository with no `source` entry falls back to its `doc` entry
-(which names a URL and branch too); one with neither (release-only) is
-listed as a comment at the end of the file, since it has no development
-branch to track.
+Import a layer (vcs2l resolves `extends` relative to the input file, so it
+has to be given with --input rather than on stdin):
+    vcs import --input distros/rolling/repos/desktop.repos src
+
+Every repository is pinned to the commit SHA at the tip of the development
+branch its distribution.yaml `source` entry names. distribution.yaml is read
+from ros/rosdistro's master tip (pinned to the SHA it resolved to, recorded
+in each file header). Each branch tip is resolved with `git ls-remote`, so it
+works for any git host and costs no GitHub API quota. A repository with no
+`source` entry falls back to its `doc` entry (which names a URL and branch
+too); one with neither (release-only) is listed as a comment at the end of
+the layer that needs it, since it has no development branch to track.
+
+Which layer a repository belongs to comes from the variant metapackages in
+ros2/variants (see VARIANTS and generate_layers()).
 
 If a branch can't be resolved (network error, deleted branch, repo gone)
-and the existing file already pins that same URL, the old pin is kept and
-marked stale rather than dropped. If no entry changed, the existing file is
-left untouched, so a rosdistro-only header change never produces a diff.
+and an existing file already pins that same URL, the old pin is kept and
+marked stale rather than dropped. A file whose entries didn't change is left
+untouched, so a rosdistro-only header change never produces a diff.
 """
 
 import argparse
@@ -43,15 +63,36 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlparse
 
+import requests
 import yaml
 
 from tools.ci import rosdistro_lib
 
-DEFAULT_DISTROS = ("humble", "jazzy", "lyrical", "rolling")
+DEFAULT_DISTROS = ("lyrical", "rolling")
 ROSDISTRO_URL = "https://github.com/ros/rosdistro.git"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+# The ROS 2 variants (REP 2001) to write a layered .repos file for. Each is a
+# metapackage in https://github.com/ros2/variants; which variants it builds on
+# (and so which files it `extends`) comes from its package.xml, e.g. ros_base
+# exec_depends on ros_core and desktop_full on desktop, perception and
+# simulation.
+VARIANTS = ("ros_core", "ros_base", "desktop", "perception", "simulation", "desktop_full")
+# The distribution.yaml repository holding the variant metapackages.
+VARIANTS_REPO = "variants"
+# The last layer: every repository in distribution.yaml no variant needs.
+ROSDISTRO_LAYER = "rosdistro"
+# The layer files live in distros/<distro>/<REPOS_DIR>/.
+REPOS_DIR = "repos"
+# What earlier versions of this tool wrote, directly in distros/<distro>/; removed.
+LEGACY_REPOS_FILE = "ros2.repos"
+# Header lines recording where the inputs came from. They move whenever
+# rosdistro or ros2/variants gains an unrelated commit, so they alone never
+# cause a file to be rewritten (see write_if_changed).
+_PROVENANCE_PREFIXES = ("# rosdistro: ", "# variants: ")
 
 
 @dataclass(frozen=True)
@@ -142,11 +183,26 @@ def pin_sources(
     previous: Dict[str, dict],
     ls_remote: Callable[[str, str], str] = git_ls_remote,
     jobs: int = 32,
+    only: Optional[Set[str]] = None,
 ) -> Tuple[Dict[str, PinnedRepo], Dict[str, str]]:
     """
     Resolve every source to a SHA in parallel. Returns (pinned, failed). A
     failure falls back to the previous pin when it was for the same URL.
+
+    With `only`, every other repository keeps its previous pin (if it had one
+    for the same URL) without being resolved again, so only those pins move.
     """
+    pinned: Dict[str, PinnedRepo] = {}
+    if only is not None:
+        kept = {}
+        for name, src in sources.items():
+            old = previous.get(name) or {}
+            if (name not in only and old.get("url") == src.url
+                    and _SHA_RE.fullmatch(str(old.get("version", "")))):
+                pinned[name] = PinnedRepo(src, str(old["version"]))
+            else:
+                kept[name] = src
+        sources = kept
     def _one(src: RepoSource):
         try:
             return src, resolve_ref(src.url, src.ref, ls_remote), None
@@ -155,7 +211,6 @@ def pin_sources(
             msg = (getattr(e, "stderr", None) or str(e)).strip()
             return src, None, msg.splitlines()[-1] if msg else type(e).__name__
 
-    pinned: Dict[str, PinnedRepo] = {}
     failed: Dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for src, sha, err in pool.map(_one, sources.values()):
@@ -171,29 +226,26 @@ def pin_sources(
 
 
 def load_previous(path: Path) -> Dict[str, dict]:
-    """The `repositories` mapping of an existing ros2.repos, or {}."""
+    """The `repositories` mapping of an existing .repos file, or {}."""
     if not path.exists():
         return {}
     data = yaml.safe_load(path.read_text()) or {}
     return data.get("repositories") or {}
 
 
-def render_repos(
-    distro: str,
-    rosdistro_sha: str,
-    pinned: Dict[str, PinnedRepo],
-    excluded: Dict[str, str],
-) -> str:
-    """Render a deterministic vcstool .repos file (sorted, no timestamps)."""
-    lines = [
-        "# Generated by `bazel run //tools/dev:update_distros` -- do not edit by hand.",
-        f"# distro: {distro}",
-        f"# rosdistro: https://github.com/ros/rosdistro/blob/{rosdistro_sha}/{distro}/distribution.yaml",
-        "#",
-        "# Each version is the commit at the tip of the branch named in the",
-        "# trailing comment (from the repository's distribution.yaml entry).",
-        "repositories:",
-    ]
+def load_previous_pins(distro_dir: Path) -> Dict[str, dict]:
+    """Every repository pinned by any existing .repos file for a distro."""
+    previous: Dict[str, dict] = {}
+    for path in sorted(distro_dir.glob("*.repos")):
+        previous.update(load_previous(path))
+    return previous
+
+
+def _repositories_lines(pinned: Dict[str, PinnedRepo]) -> List[str]:
+    """The sorted `repositories:` block for `pinned`."""
+    if not pinned:
+        return ["repositories: {}"]
+    lines = ["repositories:"]
     for name in sorted(pinned):
         p = pinned[name]
         note = p.source.ref
@@ -207,15 +259,18 @@ def render_repos(
             f"    url: {p.source.url}",
             f"    version: {p.sha}  # {note}",
         ]
-    if excluded:
-        lines += ["", "# Not included (no development branch to pin):"]
-        lines += [f"#   {name}: {excluded[name]}" for name in sorted(excluded)]
-    return "\n".join(lines) + "\n"
+    return lines
+
+
+def _excluded_lines(title: str, excluded: Dict[str, str]) -> List[str]:
+    if not excluded:
+        return []
+    return ["", f"# {title}"] + [f"#   {name}: {excluded[name]}" for name in sorted(excluded)]
 
 
 def _entries(text: str) -> List[str]:
-    """Every line but the `# rosdistro:` provenance one, which moves every run."""
-    return [line for line in text.splitlines() if not line.startswith("# rosdistro: ")]
+    """Every line but the provenance ones, which move on unrelated commits."""
+    return [line for line in text.splitlines() if not line.startswith(_PROVENANCE_PREFIXES)]
 
 
 def write_if_changed(path: Path, text: str) -> bool:
@@ -227,14 +282,296 @@ def write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
-def generate(distro: str, rosdistro_sha: str, out_root: Path, jobs: int) -> Tuple[Path, bool, Dict[str, str]]:
+# ---------------------------------------------------------------------------
+# Variant layers
+# ---------------------------------------------------------------------------
+
+
+def _github_raw_url(repo_url: str, ref: str, path: str) -> str:
+    """raw.githubusercontent.com URL of `path` at `ref` in a GitHub repository."""
+    parsed = urlparse(repo_url)
+    if parsed.netloc != "github.com":
+        raise ValueError(f"not a GitHub repository: {repo_url}")
+    owner, repo = parsed.path.strip("/").split("/")[:2]
+    repo = repo[:-len(".git")] if repo.endswith(".git") else repo
+    return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+
+
+def released_packages(distribution: dict) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """
+    Map every released package in a parsed distribution.yaml to the
+    repository it comes from, and to the URL of its package.xml at its
+    release tag (the root of bloom's release branch). Returns
+    (package -> repository, package -> package.xml URL).
+    """
+    repo_of: Dict[str, str] = {}
+    package_xml_url: Dict[str, str] = {}
+    for repo_name, info in (distribution.get("repositories") or {}).items():
+        release = (info or {}).get("release") or {}
+        tag_template = (release.get("tags") or {}).get("release")
+        packages = release.get("packages") or [repo_name]
+        for package in packages:
+            repo_of[package] = repo_name
+            if release.get("url") and release.get("version") and tag_template:
+                tag = tag_template.format(package=package, version=release["version"])
+                try:
+                    package_xml_url[package] = _github_raw_url(release["url"], tag, "package.xml")
+                except ValueError:
+                    pass
+    return repo_of, package_xml_url
+
+
+def fetch_package_xml(url: str) -> Set[str]:
+    """Every dependency a package.xml at `url` declares (see rosdistro_lib)."""
+    response = requests.get(url, timeout=60)
+    response.raise_for_status()
+    return rosdistro_lib.parse_package_xml_dependencies(response.text)
+
+
+def dependency_closures(
+    roots: Dict[str, Set[str]],
+    known: Set[str],
+    deps_of: Callable[[str], Set[str]],
+    jobs: int = 32,
+) -> Dict[str, Set[str]]:
+    """
+    The transitive closure of each root package (the root included), over
+    the dependency names in `known` -- anything else is a system dependency.
+    `roots` maps each root to its direct dependencies, which are used
+    instead of `deps_of` whenever the walk reaches a root; every other
+    package's dependencies are looked up once with `deps_of`, `jobs` at a
+    time.
+    """
+    graph: Dict[str, Set[str]] = {root: set(deps) & known for root, deps in roots.items()}
+    frontier = set().union(*graph.values()) - set(graph) if graph else set()
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        while frontier:
+            batch = sorted(frontier)
+            for package, deps in zip(batch, pool.map(deps_of, batch)):
+                graph[package] = set(deps) & known
+            frontier = set().union(*(graph[p] for p in batch)) - set(graph)
+
+    def closure(root: str) -> Set[str]:
+        seen, stack = set(), [root]
+        while stack:
+            package = stack.pop()
+            if package not in seen:
+                seen.add(package)
+                stack.extend(graph.get(package, ()))
+        return seen
+
+    return {root: closure(root) for root in roots}
+
+
+def variant_parents(variant_deps: Dict[str, Set[str]]) -> Dict[str, List[str]]:
+    """
+    The variants each variant directly builds on, in VARIANTS order, minus
+    any already reachable through another parent (so desktop_full extends
+    desktop, perception and simulation, not ros_base too).
+    """
+    direct = {v: [p for p in VARIANTS if p in variant_deps.get(v, ())] for v in variant_deps}
+
+    def ancestors(v: str) -> Set[str]:
+        found: Set[str] = set()
+        for parent in direct[v]:
+            found |= {parent} | ancestors(parent)
+        return found
+
+    return {
+        v: [p for p in parents if not any(p in ancestors(q) for q in parents if q != p)]
+        for v, parents in direct.items()
+    }
+
+
+def variant_layers(
+    closures: Dict[str, Set[str]],
+    parents: Dict[str, List[str]],
+    repo_of: Dict[str, str],
+) -> Dict[str, Set[str]]:
+    """
+    The repositories each variant needs that none of the variants it
+    (transitively) extends already provide.
+    """
+    repos = {v: {repo_of[p] for p in closures[v] if p in repo_of} for v in closures}
+
+    def inherited(v: str) -> Set[str]:
+        found: Set[str] = set()
+        for parent in parents[v]:
+            found |= repos[parent] | inherited(parent)
+        return found
+
+    return {v: repos[v] - inherited(v) for v in closures}
+
+
+def render_layer(
+    distro: str,
+    layer: str,
+    parents: List[str],
+    rosdistro_sha: str,
+    variants_url: str,
+    pinned: Dict[str, PinnedRepo],
+    excluded: Dict[str, str],
+) -> str:
+    """Render one layer's vcs2l file (deterministic: sorted, no timestamps)."""
+    if layer == ROSDISTRO_LAYER:
+        what = [
+            f"# Every repository in {distro}/distribution.yaml that none of the",
+            "# variants needs, on top of the files it extends. Importing it imports",
+            "# the whole distribution.",
+        ]
+        excluded_title = "Not included (no development branch to pin):"
+    else:
+        what = [f"# The repositories the {layer} variant needs on top of the files it extends."]
+        excluded_title = f"Needed by {layer} but not included (no development branch to pin):"
+    lines = [
+        "# Generated by `bazel run //tools/dev:update_distros` -- do not edit by hand.",
+        f"# distro: {distro}",
+        f"# layer: {layer}" + (f" (extends {', '.join(parents)})" if parents else ""),
+        f"# rosdistro: https://github.com/ros/rosdistro/blob/{rosdistro_sha}/{distro}/distribution.yaml",
+        f"# variants: {variants_url}",
+        "#",
+        *what,
+        "# Each version is the commit at the tip of the branch named in the",
+        "# trailing comment (from the repository's distribution.yaml entry).",
+        "#",
+        "# Import with `vcs import --input <this file> <directory>`: vcs2l resolves",
+        "# `extends` relative to the input file, so piping it in on stdin doesn't work.",
+    ]
+    if len(parents) == 1:
+        lines.append(f"extends: {parents[0]}.repos")
+    elif parents:
+        lines.append("extends:")
+        lines += [f"  - {parent}.repos" for parent in parents]
+    lines += _repositories_lines(pinned)
+    lines += _excluded_lines(excluded_title, excluded)
+    return "\n".join(lines) + "\n"
+
+
+class LayerError(Exception):
+    """The layers can't be worked out; the message says why."""
+
+
+def plan_layers(
+    distribution: dict,
+    pinned: Dict[str, PinnedRepo],
+    excluded: Dict[str, str],
+    jobs: int,
+    fetch: Callable[[str], Set[str]] = fetch_package_xml,
+) -> Tuple[Dict[str, List[str]], Dict[str, Set[str]], str]:
+    """
+    Work out which repositories go in which layer. Returns (parents of each
+    layer, repositories each layer adds, URL of the ros2/variants tree read).
+
+    A variant's packages are its metapackage's dependency closure. The
+    metapackages' own package.xml files are read from ros2/variants at the
+    commit the layers pin it to; every other package.xml comes from that
+    package's release tag in rosdistro (the same release data the RCR's own
+    bootstrap reads), since the development branches are only known as
+    commits, not as file trees. All REP 149 dependency types count, test
+    dependencies included, matching how the RCR computes its variants.
+
+    The rosdistro layer extends desktop_full and adds every repository in
+    distribution.yaml (pinned or excluded) that no variant needs.
+
+    Raises LayerError if ros2/variants isn't pinned or any package.xml
+    can't be read, rather than producing incomplete layers.
+    """
+    variants_pin = pinned.get(VARIANTS_REPO)
+    if variants_pin is None:
+        raise LayerError(f"{VARIANTS_REPO} is not pinned, so its package.xml files can't be read")
+
+    repo_of, package_xml_url = released_packages(distribution)
+
+    def variant_url(variant: str) -> str:
+        return _github_raw_url(variants_pin.source.url, variants_pin.sha, f"{variant}/package.xml")
+
+    errors: Dict[str, str] = {}
+
+    def deps_of(package: str) -> Set[str]:
+        url = package_xml_url.get(package)
+        if url is None:
+            return set()  # Not released: nothing to read, and nothing can need it.
+        try:
+            return fetch(url)
+        except Exception as e:  # noqa: BLE001 -- any failure means incomplete layers
+            errors[package] = f"{url}: {e}"
+            return set()
+
+    try:
+        roots = {v: fetch(variant_url(v)) for v in VARIANTS}
+    except Exception as e:  # noqa: BLE001
+        raise LayerError(f"could not read the variant package.xml files ({e})") from e
+    closures = dependency_closures(roots, set(repo_of) | set(VARIANTS), deps_of, jobs)
+    if errors:
+        raise LayerError("could not read package.xml for " + "; ".join(
+            f"{name} ({errors[name]})" for name in sorted(errors)))
+
+    parents = variant_parents(roots)
+    layers = variant_layers(closures, parents, repo_of)
+    in_variants = set().union(*layers.values())
+    parents[ROSDISTRO_LAYER] = [VARIANTS[-1]]
+    layers[ROSDISTRO_LAYER] = (set(pinned) | set(excluded)) - in_variants
+
+    repo_url = variants_pin.source.url
+    tree = f"{repo_url[:-len('.git')] if repo_url.endswith('.git') else repo_url}/tree/{variants_pin.sha}"
+    return parents, layers, tree
+
+
+def generate_layers(
+    distro: str,
+    rosdistro_sha: str,
+    distribution: dict,
+    pinned: Dict[str, PinnedRepo],
+    excluded: Dict[str, str],
+    out_root: Path,
+    jobs: int,
+    fetch: Callable[[str], Set[str]] = fetch_package_xml,
+) -> List[Tuple[Path, str]]:
+    """
+    Write every layer for a distro (see plan_layers) into
+    distros/<distro>/repos/, and remove files earlier versions of this tool
+    wrote directly in distros/<distro>/. Returns
+    [(path, "wrote" | "unchanged" | "removed")]. Raises LayerError, having
+    written nothing, if the layers can't be worked out.
+    """
+    parents, layers, variants_tree = plan_layers(distribution, pinned, excluded, jobs, fetch)
+    results = []
+    for layer in VARIANTS + (ROSDISTRO_LAYER,):
+        repos = layers[layer]
+        text = render_layer(
+            distro, layer, parents[layer], rosdistro_sha, variants_tree,
+            {name: pinned[name] for name in repos if name in pinned},
+            {name: excluded.get(name, "not pinned") for name in repos if name not in pinned},
+        )
+        path = out_root / distro / REPOS_DIR / f"{layer}.repos"
+        results.append((path, "wrote" if write_if_changed(path, text) else "unchanged"))
+    for name in (LEGACY_REPOS_FILE, *(f"{layer}.repos" for layer in VARIANTS + (ROSDISTRO_LAYER,))):
+        legacy = out_root / distro / name
+        if legacy.exists():
+            legacy.unlink()
+            results.append((legacy, "removed"))
+    return results
+
+
+def generate(
+    distro: str, rosdistro_sha: str, out_root: Path, jobs: int, only: Optional[Set[str]] = None,
+) -> Tuple[List[Tuple[Path, str]], Dict[str, str]]:
     distribution = rosdistro_lib.fetch_distribution_yaml_at_ref(distro, rosdistro_sha)
     sources, skipped = select_sources(distribution)
-    path = out_root / distro / "ros2.repos"
-    pinned, failed = pin_sources(sources, load_previous(path), jobs=jobs)
-    changed = write_if_changed(path, render_repos(distro, rosdistro_sha, pinned, {**skipped, **failed}))
+    if only:
+        unknown = sorted(set(only) - set(sources) - set(skipped))
+        if unknown:
+            raise ValueError(f"not in {distro}/distribution.yaml: {', '.join(unknown)}")
+    previous = {**load_previous_pins(out_root / distro), **load_previous_pins(out_root / distro / REPOS_DIR)}
+    pinned, failed = pin_sources(sources, previous, jobs=jobs, only=set(only) if only else None)
     stale = {n: "stale" for n, p in pinned.items() if p.stale}
-    return path, changed, {**failed, **stale}
+    problems = {**failed, **stale}
+    try:
+        results = generate_layers(
+            distro, rosdistro_sha, distribution, pinned, {**skipped, **failed}, out_root, jobs)
+    except LayerError as e:
+        return [], {**problems, "(all layers)": f"not updated: {e}"}
+    return results, problems
 
 
 def main() -> None:
@@ -244,6 +581,9 @@ def main() -> None:
     parser.add_argument("--rosdistro-ref", default="master", help="ros/rosdistro branch, tag or SHA to read.")
     parser.add_argument("--output-root", type=Path, help="Default: <repo>/distros.")
     parser.add_argument("--jobs", type=int, default=32, help="Parallel git ls-remote calls.")
+    parser.add_argument("--repo", action="append",
+                        help="Only re-pin this repository (repeatable); every other pin stays as it is. "
+                             "Which layer a repository belongs to is still recomputed.")
     args = parser.parse_args()
 
     workspace = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
@@ -254,8 +594,12 @@ def main() -> None:
         sys.exit(f"error: could not resolve ros/rosdistro {args.rosdistro_ref}: {e}")
 
     for distro in args.distro or DEFAULT_DISTROS:
-        path, changed, problems = generate(distro, rosdistro_sha, out_root, args.jobs)
-        print(f"{distro}: {'wrote' if changed else 'unchanged'} {path}")
+        try:
+            results, problems = generate(distro, rosdistro_sha, out_root, args.jobs, args.repo)
+        except ValueError as e:
+            sys.exit(f"error: {e}")
+        for path, action in results:
+            print(f"{distro}: {action} {path}")
         for name in sorted(problems):
             print(f"  warning: {name}: {problems[name]}", file=sys.stderr)
 

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rviz_common:
+ include__rviz_common__factory__pluginlib_factory__hpp.patch
+
+Imported from modules/rviz_common/15.2.6-1.rcr.1/patches/include__rviz_common__factory__pluginlib_factory__hpp.patch.
+---
+ .../include/rviz_common/factory/pluginlib_factory.hpp  | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/rviz_common/include/rviz_common/factory/pluginlib_factory.hpp b/rviz_common/include/rviz_common/factory/pluginlib_factory.hpp
+index 96737fc4e0f2d72038f837b1344d1d00e85f963b..74c66c15814a715a62c7c02ef12e5eb631b56755 100644
+--- a/rviz_common/include/rviz_common/factory/pluginlib_factory.hpp
++++ b/rviz_common/include/rviz_common/factory/pluginlib_factory.hpp
+@@ -73,7 +73,15 @@ public:
+ 
+   virtual ~PluginlibFactory()
+   {
+-    delete class_loader_;
++    // Intentionally leak the class loader so plugin libraries are never
++    // dlclose()d. Objects created by plugins (e.g. rclcpp subscriptions made
++    // with std::make_shared) can leave control blocks whose vtables live in the
++    // plugin library and are still referenced by weak_ptrs held in the node's
++    // callback groups; unloading the library before the node is destroyed
++    // makes the node's destructor jump into unmapped memory. GCC-built
++    // plugins are implicitly non-unloadable (STB_GNU_UNIQUE symbols), which
++    // is why this only shows up with other toolchains.
++    class_loader_ = nullptr;
+   }
+ 
+   std::vector<PluginInfo> getDeclaredPlugins() override

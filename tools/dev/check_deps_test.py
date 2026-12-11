@@ -1,0 +1,72 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.dev import check_deps as c
+
+BUILD = '''load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+
+cc_library(
+    name = "lib",
+    deps = ["@rcutils//:rcutils"],
+)
+
+ament_index(
+    name = "ament_index",
+    deps = ["@rcutils//:ament_package"],
+)
+
+ament_package(
+    name = "ament_package",
+    deps = ["@rcutils//:ament_package"],
+)
+
+cc_test(
+    name = "test",
+    data = [":ament_package"],
+)
+'''
+
+
+class TestViolations(unittest.TestCase):
+
+    def test_only_ament_package_may_depend_on_ament_package(self):
+        self.assertEqual(c.violations(BUILD, "x/BUILD.bazel"), [
+            "x/BUILD.bazel:ament_index:ament_index",
+            "x/BUILD.bazel:cc_test:test",
+        ])
+
+    def test_baseline_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "b.txt"
+            path.write_text(c.render_baseline(["b", "a"]))
+            self.assertEqual(c.read_baseline(path), {"a", "b"})
+
+    def test_scan_recipes_and_proxies(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            recipe = root / "distros" / "lyrical" / "recipes" / "rcutils" / "overlay" / "rcutils"
+            recipe.mkdir(parents=True)
+            (recipe / "BUILD.bazel").write_text(BUILD)
+            proxy = root / "distros" / "rosdep" / "rosdep-yaml"
+            proxy.mkdir(parents=True)
+            (proxy / "BUILD.bazel").write_text('cc_library(\n    name = "yaml",\n)\n')
+            self.assertEqual(len(c.scan(root, "lyrical")), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

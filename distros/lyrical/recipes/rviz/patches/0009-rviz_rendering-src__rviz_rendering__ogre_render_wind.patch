@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rviz_rendering:
+ src__rviz_rendering__ogre_render_window_impl__cpp.patch
+
+Imported from modules/rviz_rendering/15.2.6-1.rcr.0/patches/src__rviz_rendering__ogre_render_window_impl__cpp.patch.
+---
+ .../rviz_rendering/ogre_render_window_impl.cpp   | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp b/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp
+index 27ff2ce14adbf7ee57a02bcfba02b41b5bf8f960..4732f8bf223a4dbf68daaeaadc62a52cb8f4ed49 100644
+--- a/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp
++++ b/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp
+@@ -66,6 +66,8 @@ RenderWindowImpl::RenderWindowImpl(QWindow * parent)
+   ogre_light_node_(nullptr),
+   animating_(false),
+   ogre_viewport_(nullptr),
++  last_width_(0),
++  last_height_(0),
+   ortho_scale_(1.0f),
+   pending_listeners_()
+ {
+@@ -243,6 +245,20 @@ RenderWindowImpl::resize(size_t width, size_t height)
+     return;
+   }
+   if (ogre_render_window_) {
++    // Only forward a genuine size change to Ogre. On macOS the Qt window is
++    // layer-backed and Ogre's CocoaWindow::windowMovedOrResized() always calls
++    // [NSOpenGLContext update], which re-attaches the GL drawable and
++    // invalidates the layer. That schedules another expose event, whose
++    // handler calls resize() again, and so on: the main thread never leaves
++    // this expose/resize cycle and rviz2 appears stuck on "Initializing...".
++    // Skipping the redundant no-op resize breaks that feedback loop and is
++    // harmless on every other platform.
++    if (width == last_width_ && height == last_height_) {
++      this->renderLater();
++      return;
++    }
++    last_width_ = width;
++    last_height_ = height;
+     this->setCameraAspectRatio();
+     ogre_render_window_->resize(
+       static_cast<unsigned int>(width),  // NOLINT

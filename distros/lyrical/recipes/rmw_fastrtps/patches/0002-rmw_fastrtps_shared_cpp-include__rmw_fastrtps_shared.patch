@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rmw_fastrtps_shared_cpp:
+ include__rmw_fastrtps_shared_cpp__custom_service_info__hpp.patch
+
+Imported from modules/rmw_fastrtps_shared_cpp/9.4.10-1.rcr.0/patches/include__rmw_fastrtps_shared_cpp__custom_service_info__hpp.patch.
+---
+ .../custom_service_info.hpp                   | 24 ++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp b/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp
+index 693e94b1ba06d8099caaf056b6809a56c360a6ba..250a5dbb7382eeb48b6c26297157f5759c8c2d4b 100644
+--- a/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp
++++ b/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp
+@@ -19,6 +19,7 @@
+ #include <mutex>
+ #include <unordered_set>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include "fastcdr/FastBuffer.h"
+ 
+@@ -97,7 +98,7 @@ public:
+ 
+   void
+   on_publication_matched(
+-    eprosima::fastdds::dds::DataWriter * /* writer */,
++    eprosima::fastdds::dds::DataWriter * writer,
+     const eprosima::fastdds::dds::PublicationMatchedStatus & info) final
+   {
+     std::lock_guard<std::mutex> lock(mutex_);
+@@ -112,6 +113,27 @@ public:
+         clients_endpoints_.erase(endpoint->second);
+         clients_endpoints_.erase(erase_endpoint_guid);
+       }
++    } else if (writer != nullptr) {
++      std::vector<eprosima::fastdds::dds::InstanceHandle_t> handles;
++      if (writer->get_matched_subscriptions(handles) == eprosima::fastdds::dds::RETCODE_OK) {
++        subscriptions_set_t current_subs;
++        for (const auto & handle : handles) {
++          current_subs.insert(eprosima::fastdds::rtps::iHandle2GUID(handle));
++        }
++        for (auto it = subscriptions_.begin(); it != subscriptions_.end(); ) {
++          if (current_subs.find(*it) == current_subs.end()) {
++            auto endpoint = clients_endpoints_.find(*it);
++            if (endpoint != clients_endpoints_.end()) {
++              clients_endpoints_.erase(endpoint->second);
++              clients_endpoints_.erase(*it);
++            }
++            it = subscriptions_.erase(it);
++          } else {
++            ++it;
++          }
++        }
++        subscriptions_ = std::move(current_subs);
++      }
+     } else {
+       return;
+     }

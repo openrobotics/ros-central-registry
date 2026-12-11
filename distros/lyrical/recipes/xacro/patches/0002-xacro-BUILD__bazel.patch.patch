@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: xacro: BUILD__bazel.patch
+
+Imported from modules/xacro/2.1.1-3.rcr.4/patches/BUILD__bazel.patch.
+---
+ BUILD.bazel | 76 +++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 74 insertions(+), 2 deletions(-)
+
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 3fc69230082d2ac3693205f77ced6499f241fd08..2e6c09bcff5b3ea84b0d504ea93680b54d196de5 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -1,9 +1,27 @@
++# Copyright 2026 Open Source Robotics Foundation, Inc.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
+ load("@bazel_skylib//rules:write_file.bzl", "write_file")
++load("@pip_ros//:requirements.bzl", "requirement")
++load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+ load("@rules_license//rules:license.bzl", "license")
++load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+ 
+ package(
+     default_applicable_licenses = [":license"],
++    default_visibility = ["//visibility:public"],
+ )
+ 
+ licenses(["notice"])
+@@ -16,6 +34,18 @@ license(
+     license_text = "LICENSE",
+ )
+ 
++ament_index(
++    name = "ament_index",
++    # Upstream installs scripts/xacro to bin/, so `$(find-exec xacro)` and
++    # FindExecutable(name="xacro") resolve it from <prefix>/bin on PATH.
++    executables = [":bin/xacro"],
++    # ...and to lib/xacro/ (ament_python_install_package's
++    # SCRIPTS_DESTINATION), where `ros2 run xacro xacro` and
++    # Node(package="xacro", executable="xacro") look for it.
++    lib_data = [":bin/xacro"],
++    package_xml = "package.xml",
++)
++
+ write_file(
+     name = "write_xacro_main",
+     out = "xacro_main.py",
+@@ -37,14 +67,23 @@ py_library(
+     imports = ["."],
+     visibility = ["//visibility:public"],
+     deps = [
++        "@ament_index_python",
+         "@rules_python//python/runfiles",
+-        "@xacro_python_dependencies//pyyaml:pkg",
++        requirement("pyyaml"),
+     ],
+ )
+ 
+ py_binary(
+     name = "xacro_main",
+     srcs = ["xacro_main.py"],
++    data = [":ament_index"],
++    main = "xacro_main.py",
++    deps = [":xacro_lib"],
++)
++
++py_binary(
++    name = "bin/xacro",
++    srcs = ["xacro_main.py"],
+     main = "xacro_main.py",
+     deps = [":xacro_lib"],
+ )
+@@ -70,7 +109,7 @@ filegroup(
+ )
+ 
+ py_test(
+-    name = "test_xacro",
++    name = "pytest",
+     srcs = ["test/test_xacro.py"],
+     data = [":test_data"],
+     main = "test/test_xacro.py",
+@@ -79,3 +118,36 @@ py_test(
+         "@rules_python//python/runfiles",
+     ],
+ )
++
++### PACKAGING
++
++pkg_files(
++    name = "completion_files",
++    srcs = ["scripts/completion.bash"],
++    prefix = "share/xacro/environment",
++)
++
++ament_package(
++    name = "ament_package",
++    cmake = ["cmake/xacro-extras.cmake"],
++    cmake_export_dependencies = False,
++    cmake_export_include_directories = False,
++    cmake_export_libraries = False,
++    cmake_export_targets = False,
++    cmake_extras = ["xacro-extras.cmake"],
++    console_programs = {"xacro": "xacro:main"},
++    console_scripts = {"xacro": "xacro:main"},
++    env_hooks = ["environment/completion.bash"],
++    install = [":completion_files"],
++    package_xml = "package.xml",
++    python = [":xacro_lib"],
++    deps = [
++        ":ament_index",
++        "@ament_cmake//:ament_package",
++        "@ament_cmake_pytest//:ament_package",
++        "@ament_cmake_python//:ament_package",
++        "@ament_index_python//:ament_package",
++        "@ament_lint_auto//:ament_package",
++        "@rosdistro//:ament_package",
++    ],
++)

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rviz_common: src__rviz_common__view_manager__cpp.patch
+
+Imported from modules/rviz_common/15.2.6-1.rcr.1/patches/src__rviz_common__view_manager__cpp.patch.
+---
+ rviz_common/src/rviz_common/view_manager.cpp | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/rviz_common/src/rviz_common/view_manager.cpp b/rviz_common/src/rviz_common/view_manager.cpp
+index b7e3182457a73ad1fd1624bafaa2f63e91292d1d..796fdbe118111eadce56b43d9eadcb4645393252 100644
+--- a/rviz_common/src/rviz_common/view_manager.cpp
++++ b/rviz_common/src/rviz_common/view_manager.cpp
+@@ -62,7 +62,12 @@ struct ViewManager::ViewManagerImpl
+   {}
+ 
+   ~ViewManagerImpl()
+-  {}
++  {
++    // Destroy the view controllers (owned by the property model) before the
++    // plugin factory that loaded their libraries.
++    property_model.reset();
++    factory.reset();
++  }
+ 
+   DisplayContext * context;
+   ViewControllerContainer * root_property;
+@@ -80,7 +85,16 @@ ViewManager::ViewManager(DisplayContext * context)
+ }
+ 
+ ViewManager::~ViewManager()
+-{}
++{
++  // The current view controller is owned by the property tree and is deleted
++  // when impl_ is destroyed; make sure its destroyed() signal can no longer
++  // reach onCurrentDestroyed(), which would dereference impl_ mid-destruction.
++  if (impl_ && impl_->current) {
++    disconnect(
++      impl_->current, SIGNAL(destroyed(QObject*)), this, SLOT(onCurrentDestroyed(QObject*)));
++    impl_->current = nullptr;
++  }
++}
+ 
+ void ViewManager::initialize()
+ {

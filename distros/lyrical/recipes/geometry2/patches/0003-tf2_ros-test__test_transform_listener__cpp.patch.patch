@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: tf2_ros: test__test_transform_listener__cpp.patch
+
+Imported from modules/tf2_ros/0.45.10-1.rcr.0/patches/test__test_transform_listener__cpp.patch.
+---
+ tf2_ros/test/test_transform_listener.cpp | 56 +++++++++++++++++-------
+ 1 file changed, 41 insertions(+), 15 deletions(-)
+
+diff --git a/tf2_ros/test/test_transform_listener.cpp b/tf2_ros/test/test_transform_listener.cpp
+index d982458157ccf01371e7dc9a2df2f3549796bbce..9f696a043085aadeb22e118ec907c03beb91b8be 100644
+--- a/tf2_ros/test/test_transform_listener.cpp
++++ b/tf2_ros/test/test_transform_listener.cpp
+@@ -230,6 +230,33 @@ TEST(tf2_test_static_transform_listener, static_transform_listener_with_intrapro
+   custom_node->init_static_tf_listener();
+ }
+ 
++// Keep re-publishing the dynamic transform and spinning until both buffers
++// hold the transforms they are expected to, or `timeout` elapses. Matching
++// between the broadcasters and listeners (even within one process) is
++// asynchronous, and under some RMWs (e.g. rmw_zenoh_cpp, which goes through a
++// router) it can take longer than the fixed 10 x 10 ms these tests used to
++// spin for, so a fixed iteration count is racy. The assertions that follow
++// still decide pass/fail; this only removes the timing assumption.
++template<typename ReadyFn>
++static void publish_and_spin_until(
++  rclcpp::executors::SingleThreadedExecutor & executor,
++  tf2_ros::TransformBroadcaster & broadcaster,
++  geometry_msgs::msg::TransformStamped & dynamic_trans,
++  const rclcpp::Clock::SharedPtr & clock,
++  ReadyFn && ready,
++  std::chrono::seconds timeout = std::chrono::seconds(10))
++{
++  const auto deadline = std::chrono::steady_clock::now() + timeout;
++  // Always do a few iterations so the dynamic buffer has recent data.
++  for (int i = 0; i < 10 || (!ready() && std::chrono::steady_clock::now() < deadline); ++i) {
++    dynamic_trans.header.stamp = clock->now();
++    broadcaster.sendTransform(dynamic_trans);
++
++    executor.spin_some();
++    rclcpp::sleep_for(std::chrono::milliseconds(10));
++  }
++}
++
+ TEST(tf2_test_listeners, static_vs_dynamic_deprecated)
+ {
+   auto node = rclcpp::Node::make_shared("tf2_ros_static_transform_listener");
+@@ -270,14 +297,13 @@ TEST(tf2_test_listeners, static_vs_dynamic_deprecated)
+ 
+   rclcpp::executors::SingleThreadedExecutor executor;
+   executor.add_node(node);
+-
+-  for (int i = 0; i < 10; ++i) {
+-    dynamic_trans.header.stamp = clock->now();
+-    broadcaster.sendTransform(dynamic_trans);
+-
+-    executor.spin_some();
+-    rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  }
++  publish_and_spin_until(
++    executor, broadcaster, dynamic_trans, clock,
++    [&]() {
++      return dynamic_buffer.canTransform("parent_dynamic", "child_dynamic", tf2::TimePointZero) &&
++             dynamic_buffer.canTransform("parent_static", "child_static", tf2::TimePointZero) &&
++             static_buffer.canTransform("parent_static", "child_static", tf2::TimePointZero);
++    });
+ 
+   // Dynamic buffer should have both dynamic and static transforms available
+   EXPECT_NO_THROW(
+@@ -317,13 +343,13 @@ TEST(tf2_test_listeners, static_vs_dynamic)
+ 
+   rclcpp::executors::SingleThreadedExecutor executor;
+   executor.add_node(node);
+-  for (int i = 0; i < 10; ++i) {
+-    dynamic_trans.header.stamp = clock->now();
+-    broadcaster.sendTransform(dynamic_trans);
+-
+-    executor.spin_some();
+-    rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  }
++  publish_and_spin_until(
++    executor, broadcaster, dynamic_trans, clock,
++    [&]() {
++      return dynamic_buffer.canTransform("parent_dynamic", "child_dynamic", tf2::TimePointZero) &&
++             dynamic_buffer.canTransform("parent_static", "child_static", tf2::TimePointZero) &&
++             static_buffer.canTransform("parent_static", "child_static", tf2::TimePointZero);
++    });
+ 
+   // Dynamic buffer should have both dynamic and static transforms available
+   EXPECT_NO_THROW(

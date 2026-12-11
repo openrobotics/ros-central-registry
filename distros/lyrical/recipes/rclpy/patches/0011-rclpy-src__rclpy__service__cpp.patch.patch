@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclpy: src__rclpy__service__cpp.patch
+
+Imported from modules/rclpy/10.0.11-1.rcr.0/patches/src__rclpy__service__cpp.patch.
+---
+ rclpy/src/rclpy/service.cpp | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/rclpy/src/rclpy/service.cpp b/rclpy/src/rclpy/service.cpp
+index 08253a702dee40e8e83242f75089144937815311..eba81bc40c7fa43eb319b5e16beb093816c5186d 100644
+--- a/rclpy/src/rclpy/service.cpp
++++ b/rclpy/src/rclpy/service.cpp
+@@ -70,7 +70,11 @@ Service::Service(
+     [node](rcl_service_t * service)
+     {
+       // Intentionally capture node by copy so shared_ptr can be transferred to copies
+-      rcl_ret_t ret = rcl_service_fini(service, node.rcl_ptr());
++      rcl_ret_t ret;
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_service_fini(service, node.rcl_ptr());
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;
+@@ -197,10 +201,14 @@ Service::set_callback(
+   rcl_event_callback_t callback,
+   const void * user_data)
+ {
+-  rcl_ret_t ret = rcl_service_set_on_new_request_callback(
+-    rcl_service_.get(),
+-    callback,
+-    user_data);
++  rcl_ret_t ret;
++  {
++    py::gil_scoped_release gil_release;
++    ret = rcl_service_set_on_new_request_callback(
++      rcl_service_.get(),
++      callback,
++      user_data);
++  }
+ 
+   if (RCL_RET_OK != ret) {
+     throw RCLError(std::string("Failed to set the on new request callback for service: ") +

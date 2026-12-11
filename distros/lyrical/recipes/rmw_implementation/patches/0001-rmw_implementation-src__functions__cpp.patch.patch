@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rmw_implementation: src__functions__cpp.patch
+
+Imported from modules/rmw_implementation/3.1.6-1.rcr.0/patches/src__functions__cpp.patch.
+---
+ rmw_implementation/src/functions.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/rmw_implementation/src/functions.cpp b/rmw_implementation/src/functions.cpp
+index 90cd8536ab51a35661a749ca416b51292654143d..b91ecb4648c5dbaa3a4948a82141fdc97ac5a9e3 100644
+--- a/rmw_implementation/src/functions.cpp
++++ b/rmw_implementation/src/functions.cpp
+@@ -45,7 +45,15 @@
+ #define STRINGIFY_(s) #s
+ #define STRINGIFY(s) STRINGIFY_(s)
+ 
+-static std::shared_ptr<rcpputils::SharedLibrary> g_rmw_lib = nullptr;
++// Intentionally leaked (never destroyed at exit). Destroying it from a static
++// destructor dlclose()s the RMW implementation while its middleware threads
++// (e.g. Fast DDS receive/event threads of participants that are still alive)
++// may still be running, which crashes the process on exit when the library
++// is actually unmapped (as happens with clang-built libraries, which have no
++// STB_GNU_UNIQUE symbols pinning them in memory). unload_library() still
++// releases it explicitly.
++static std::shared_ptr<rcpputils::SharedLibrary> & g_rmw_lib =
++  *new std::shared_ptr<rcpputils::SharedLibrary>();
+ 
+ static std::shared_ptr<rcpputils::SharedLibrary>
+ attempt_to_load_one_rmw(const std::string & library)

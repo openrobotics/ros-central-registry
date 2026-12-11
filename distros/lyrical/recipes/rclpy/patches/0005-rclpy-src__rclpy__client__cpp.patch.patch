@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclpy: src__rclpy__client__cpp.patch
+
+Imported from modules/rclpy/10.0.11-1.rcr.0/patches/src__rclpy__client__cpp.patch.
+---
+ rclpy/src/rclpy/client.cpp | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/rclpy/src/rclpy/client.cpp b/rclpy/src/rclpy/client.cpp
+index 407d0c69537d3e2e177f8040d2d69aa5b88aa339..81ff3ab1f4d884f65a4c2b7946948526abf937a1 100644
+--- a/rclpy/src/rclpy/client.cpp
++++ b/rclpy/src/rclpy/client.cpp
+@@ -70,7 +70,11 @@ Client::Client(
+     [node](rcl_client_t * client)
+     {
+       // Intentionally capture node by value so shared_ptr can be transferred to copies
+-      rcl_ret_t ret = rcl_client_fini(client, node.rcl_ptr());
++      rcl_ret_t ret;
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_client_fini(client, node.rcl_ptr());
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;
+@@ -193,10 +197,14 @@ Client::set_callback(
+   rcl_event_callback_t callback,
+   const void * user_data)
+ {
+-  rcl_ret_t ret = rcl_client_set_on_new_response_callback(
+-    rcl_client_.get(),
+-    callback,
+-    user_data);
++  rcl_ret_t ret;
++  {
++    py::gil_scoped_release gil_release;
++    ret = rcl_client_set_on_new_response_callback(
++      rcl_client_.get(),
++      callback,
++      user_data);
++  }
+ 
+   if (RCL_RET_OK != ret) {
+     throw RCLError(std::string("Failed to set the on new response callback for client: ") +

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclpy: src__rclpy__subscription__cpp.patch
+
+Imported from modules/rclpy/10.0.11-1.rcr.0/patches/src__rclpy__subscription__cpp.patch.
+---
+ rclpy/src/rclpy/subscription.cpp | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/rclpy/src/rclpy/subscription.cpp b/rclpy/src/rclpy/subscription.cpp
+index 563a699c32d888c57dc672b0f4938c6107a6c95b..3a7403bed9f9c0f1567a1eab5f4fe965df3f3d27 100644
+--- a/rclpy/src/rclpy/subscription.cpp
++++ b/rclpy/src/rclpy/subscription.cpp
+@@ -94,7 +94,11 @@ Subscription::Subscription(
+     [node](rcl_subscription_t * subscription)
+     {
+       // Intentionally capture node by copy so shared_ptr can be transferred to copies
+-      rcl_ret_t ret = rcl_subscription_fini(subscription, node.rcl_ptr());
++      rcl_ret_t ret;
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_subscription_fini(subscription, node.rcl_ptr());
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;
+@@ -258,10 +262,14 @@ Subscription::set_callback(
+   rcl_event_callback_t callback,
+   const void * user_data)
+ {
+-  rcl_ret_t ret = rcl_subscription_set_on_new_message_callback(
+-    rcl_subscription_.get(),
+-    callback,
+-    user_data);
++  rcl_ret_t ret;
++  {
++    py::gil_scoped_release gil_release;
++    ret = rcl_subscription_set_on_new_message_callback(
++      rcl_subscription_.get(),
++      callback,
++      user_data);
++  }
+ 
+   if (RCL_RET_OK != ret) {
+     throw RCLError(std::string("Failed to set the on new message callback for subscription: ") +

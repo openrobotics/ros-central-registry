@@ -1,0 +1,194 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.dev import generate_rosdep as g
+
+BUILD = '''# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("//python:defs.bzl", "wheel_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# tinyxml2
+
+alias(
+    name = "tinyxml2_library",
+    actual = "@tinyxml2",
+)
+
+cc_shared_library(
+    name = "tinyxml2",
+    exports_filter = [":tinyxml2_library"],
+    deps = [":tinyxml2_library"],
+)
+
+# fastdds
+
+alias(
+    name = "fastdds_library",
+    actual = "@fastdds//:fastdds",
+)
+
+cc_shared_library(
+    name = "fastdds",
+    dynamic_deps = [
+        ":sqlite3",
+        ":tinyxml2",
+    ],
+    exports_filter = [":fastdds_library"],
+    deps = [":fastdds_library"],
+)
+
+cc_shared_library(
+    name = "sqlite3",
+    deps = ["@sqlite3"],
+)
+
+cc_library(
+    name = "googletest",
+    srcs = ["gtest_main.cpp"],
+    target_compatible_with = select({
+        "//:dynamic_mode_off": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = ["@googletest//:gtest"],
+)
+
+wheel_binary(
+    name = "clang-format",
+    pkg = "@pip_ros//clang_format",
+)
+'''
+
+BAZEL_DEPS = {"tinyxml2": "10.0.0", "fastdds": "3.4.2", "sqlite3": "3.51.2", "googletest": "1.18.0",
+              "rules_cc": "0.2.26", "platforms": "1.1.0"}
+
+
+class TestParse(unittest.TestCase):
+
+    def test_targets_refs_and_repos(self):
+        parsed = g.parse_build(BUILD)
+        self.assertEqual(sorted(parsed.targets), [
+            "clang-format", "fastdds", "fastdds_library", "googletest", "sqlite3", "tinyxml2",
+            "tinyxml2_library"])
+        fastdds = parsed.targets["fastdds"]
+        self.assertEqual(fastdds.local_refs, {"sqlite3", "tinyxml2", "fastdds_library"})
+        self.assertEqual(parsed.targets["tinyxml2_library"].repos, {"tinyxml2"})   # bare "@repo"
+        self.assertEqual(parsed.targets["googletest"].repos, {"googletest", "platforms"})
+        self.assertEqual(parsed.targets["googletest"].rosdistro_refs, {"//:dynamic_mode_off"})
+        self.assertEqual(parsed.targets["fastdds"].group, "fastdds")
+        self.assertEqual(parsed.loads["wheel_binary"], "//python:defs.bzl")
+
+    def test_bazel_deps_and_stem(self):
+        self.assertEqual(g.parse_bazel_deps('bazel_dep(name = "a", version = "1")\nbazel_dep(name = "b", version = "2")'),
+                         {"a": "1", "b": "2"})
+        self.assertEqual(g.stem("console_bridge_library"), "console_bridge")
+        self.assertEqual(g.stem("lttng_ust_shared"), "lttng_ust")
+        self.assertEqual(g.proxy_name("Python3-NumPy"), "rosdep-python3-numpy")
+
+
+class TestOwnership(unittest.TestCase):
+
+    def test_owners_reject_double_claims(self):
+        with self.assertRaises(ValueError):
+            g.owners({"a": ["x"], "b": ["x"]})
+
+    def test_claim_closure(self):
+        parsed = g.parse_build(BUILD)
+        owner, conflicts = g.claim_closure({"fastdds": "fastdds", "tinyxml2": "tinyxml2"}, parsed.targets)
+        self.assertEqual(owner["fastdds_library"], "fastdds")
+        self.assertEqual(owner["sqlite3"], "fastdds")            # only fastdds needs it
+        self.assertEqual(owner["tinyxml2_library"], "tinyxml2")
+        self.assertEqual(conflicts, {})
+
+    def test_propose_prefers_specific_keys(self):
+        parsed = g.parse_build(BUILD)
+        usage = {"rmw_fastrtps": {"fastdds"}, "fastrtps_cmake": {"fastdds_library"},
+                 "a": {"googletest"}, "b": {"googletest"}}
+        declared = {"rmw_fastrtps": {"fastdds", "cmake"}, "fastrtps_cmake": {"fastdds", "cmake"},
+                    "a": {"cmake", "gtest"}, "b": {"cmake", "gtest"}, "c": {"cmake"}, "d": {"cmake"}}
+        proposals = g.propose_owners(usage, declared, parsed.targets, {})
+        self.assertEqual(proposals["fastdds"][0], "fastdds")
+        self.assertEqual(proposals["fastdds_library"][0], "fastdds")
+        self.assertEqual(proposals["googletest"][0], "gtest")    # not the generic `cmake`
+
+    def test_keys_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "keys.yaml"
+            path.write_text(g.render_keys({"b": ["y", "x"], "a": ["z"], "empty": []}, {"x": "because"}))
+            self.assertEqual(g.load_keys(path), {"a": ["z"], "b": ["x", "y"]})
+            self.assertIn("  - x  # proposed: because", path.read_text())
+
+
+class TestBuildProxy(unittest.TestCase):
+
+    def setUp(self):
+        self.parsed = g.parse_build(BUILD)
+        owner = {"fastdds": "fastdds", "fastdds_library": "fastdds", "sqlite3": "sqlite3",
+                 "tinyxml2": "tinyxml2", "tinyxml2_library": "tinyxml2", "googletest": "gtest",
+                 "clang-format": "clang-format"}
+        self.owner = owner
+
+    def proxy(self, key):
+        return g.build_proxy(key, self.parsed, self.owner, BAZEL_DEPS, {"gtest_main.cpp"}, "lyrical.1")
+
+    def test_cross_key_references_use_the_other_proxy(self):
+        p = self.proxy("fastdds")
+        self.assertIn('"@rosdep-sqlite3//:sqlite3"', p.build)
+        self.assertIn('"@rosdep-tinyxml2//:tinyxml2"', p.build)
+        self.assertIn('":fastdds_library"', p.build)
+        self.assertIn('bazel_dep(name = "fastdds", version = "3.4.2")', p.module)
+        self.assertIn('bazel_dep(name = "rosdep-sqlite3", version = "0.0.0")', p.module)
+        self.assertIn('bazel_dep(name = "rules_cc", version = "0.2.26")', p.module)
+        self.assertIn('name = "rosdep-fastdds"', p.module)
+        self.assertEqual(p.bridged, [])
+
+    def test_files_and_rosdistro_labels(self):
+        p = self.proxy("gtest")
+        self.assertEqual(p.files, ["gtest_main.cpp"])
+        self.assertIn('"@rosdistro//:dynamic_mode_off"', p.build)
+        self.assertIn('bazel_dep(name = "rosdistro", version = "lyrical.1")', p.module)
+        self.assertIn('bazel_dep(name = "platforms", version = "1.1.0")', p.module)
+
+    def test_self_contained_targets_are_copied(self):
+        parsed = g.parse_build(BUILD + '\ncc_library(\n    name = "empty",\n)\n')
+        p = g.build_proxy("tinyxml2", parsed, self.owner, BAZEL_DEPS, set(), "", {"empty": {"tinyxml2", "x"}})
+        self.assertIn('name = "empty"', p.build)
+
+    def test_extension_repositories_are_bridged(self):
+        p = self.proxy("clang-format")
+        self.assertEqual(p.bridged, ["clang-format"])
+        self.assertIn('actual = "@rosdistro//cc:clang-format"', p.build)
+
+    def test_write_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as d:
+            cc = Path(d) / "cc"
+            cc.mkdir()
+            (cc / "gtest_main.cpp").write_text("int main() {}\n")
+            out = Path(d) / "out"
+            p = self.proxy("gtest")
+            self.assertTrue(g.write_proxy(p, out, cc))
+            self.assertFalse(g.write_proxy(p, out, cc))
+            self.assertTrue((out / "rosdep-gtest" / "gtest_main.cpp").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
