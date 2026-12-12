@@ -1,0 +1,30 @@
+--- a/build_defs.bzl
++++ b/build_defs.bzl
+@@ -164,18 +164,21 @@
+             "//conditions:default": ["-fvisibility=hidden"],
+         }),
+         features = features + PYBIND_FEATURES,
+-        linkopts = linkopts + select({
+-            "@platforms//os:osx": ["-undefined", "dynamic_lookup"],
+-            Label("@pybind11//:msvc_compiler"): [],
+-            "//conditions:default": ["-Wl,-Bsymbolic"],
+-        }),
++        # This target is Windows-only. lld's COFF driver has no -Bsymbolic
++        # (PE/COFF binds DLL-internal references directly anyway).
++        linkopts = linkopts,
+         linkshared = 1,
+         tags = tags,
+         target_compatible_with = select({
+             "@platforms//os:windows": [],
+             "//conditions:default": ["@platforms//:incompatible"],
+         }),
+-        deps = deps + PYBIND_DEPS,
++        # MSVC pulls in the Python import library through a #pragma
++        # comment(lib) in pyconfig.h; MinGW toolchains must link it explicitly.
++        deps = deps + PYBIND_DEPS + select({
++            Label("@pybind11//:msvc_compiler"): [],
++            "//conditions:default": ["@rules_python//python/cc:current_py_cc_libs"],
++        }),
+         **kwargs
+     )
+ 

@@ -1,0 +1,33 @@
+--- a/cc/cc_library.bzl
++++ b/cc/cc_library.bzl
+@@ -16,4 +16,30 @@
+ load("@cc_compatibility_proxy//:proxy.bzl", _cc_library = "cc_library")
+ 
+ def cc_library(**kwargs):
++    pkg = native.module_name()
++    ver = native.module_version()
++    if kwargs.get("srcs") and not kwargs.get("testonly") and pkg and pkg != "fp16" and ver and ".rcr." in ver and "-" in ver and ".bcr" not in ver:
++        extra = [
++            "ROS_PACKAGE_NAME=\\\"{}\\\"".format(pkg),
++            "DEFAULT_RMW_IMPLEMENTATION=\"rmw_fastrtps_cpp\"",
++            "{}_BUILDING_DLL".format(pkg.upper()),
++            "{}_BUILDING_LIBRARY".format(pkg.upper()),
++            "{}_EXPORTS".format(pkg),
++            "{}_EXPORTS".format(pkg.upper()),
++        ]
++        lib_name = kwargs.get("name", "").removesuffix("_library").replace("-", "_").replace(".", "_")
++        if lib_name and lib_name != pkg:
++            extra.extend([
++                "{}_BUILDING_DLL".format(lib_name.upper()),
++                "{}_BUILDING_LIBRARY".format(lib_name.upper()),
++                "{}_EXPORTS".format(lib_name),
++                "{}_EXPORTS".format(lib_name.upper()),
++            ])
++        local_defines = kwargs.get("local_defines")
++        if local_defines == None:
++            kwargs["local_defines"] = extra
++        elif type(local_defines) == "list":
++            kwargs["local_defines"] = local_defines + [d for d in extra if d not in local_defines]
++        else:
++            kwargs["local_defines"] = local_defines + extra
+     _cc_library(**kwargs)
