@@ -107,6 +107,11 @@ def _rosdep_system_library_impl(ctx):
     )
 
     shared = [lib.dynamic_library for lib in libraries_to_link if lib.dynamic_library]
+    lib_symlinks = {
+        "lib/" + f.basename: f
+        for f in libs
+        if f.extension == "so" or ".so." in f.basename
+    }
     providers = []
     if shared:
         # Lets the target stand in for a cc_shared_library in `dynamic_deps`:
@@ -119,7 +124,10 @@ def _rosdep_system_library_impl(ctx):
             linker_input = linker_input,
         ))
     return providers + [
-        DefaultInfo(files = depset(shared), runfiles = ctx.runfiles(files = shared)),
+        DefaultInfo(
+            files = depset(shared),
+            runfiles = ctx.runfiles(files = shared + libs, symlinks = lib_symlinks),
+        ),
         cc_info,
         RosdepSystemInfo(runtime_packages = depset(
             ctx.attr.runtime_packages,

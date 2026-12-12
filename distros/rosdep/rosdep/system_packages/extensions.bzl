@@ -143,7 +143,7 @@ def _system_package_impl(rctx):
         _unpack_rpm(rctx)
     else:
         _unpack_deb(rctx)
-    for doc in ["usr/share/doc", "usr/share/man", "usr/share/licenses", "usr/share/lintian"]:
+    for doc in ["usr/share/doc", "usr/share/man", "usr/share/licenses", "usr/share/lintian", "usr/lib/systemd"]:
         rctx.delete(doc)
     for top in ["usr", "lib", "lib64", "etc", "opt"]:
         if rctx.path(top).exists:

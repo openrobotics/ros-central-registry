@@ -14,11 +14,13 @@
 
 """
 Split rosdep proxy modules (distros/rosdep/rosdep-<key>/) into BCR + per-OS
-subpackages from the declarative spec in distros/rosdep/os_packages.yaml.
+subpackages by resolving keys against upstream ros/rosdistro's rosdep metadata
+(rosdep/base.yaml + rosdep/python.yaml) plus minimal overrides in
+distros/rosdep/os_overrides.yaml.
 
-Two steps:
+Three steps:
 
-    # 1. Sync OS package and pip_packages entries into platforms/<source>.yaml:
+    # 1. Sync resolved OS packages and pip_packages into platforms/<source>.yaml:
     bazel run //tools/dev:split_rosdep_os -- sync-platforms
 
     # 2. Re-lock the OS manifests so <source>.lock.json has the dependency closure:
@@ -36,11 +38,17 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+import requests
 import yaml
 
 ROSDEP_DIR = Path("distros") / "rosdep"
-OS_PACKAGES_FILE = ROSDEP_DIR / "os_packages.yaml"
+OS_OVERRIDES_FILE = ROSDEP_DIR / "os_overrides.yaml"
 PLATFORMS_DIR = ROSDEP_DIR / "rosdep" / "platforms"
+
+ROSDEP_YAML_URLS = (
+    "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/base.yaml",
+    "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/python.yaml",
+)
 
 SOURCES = (
     "debian-trixie",
@@ -49,6 +57,23 @@ SOURCES = (
     "rhel-10",
     "ubuntu-resolute",
 )
+
+# Map each Bazel dependency source to (rosdep os_name, rosdep codename).
+SOURCE_ROSDEP_OS: Dict[str, Tuple[str, str]] = {
+    "debian-trixie": ("debian", "trixie"),
+    "fedora-44": ("fedora", "44"),
+    "fedora-45": ("fedora", "45"),
+    "rhel-10": ("rhel", "10"),
+    "ubuntu-resolute": ("ubuntu", "resolute"),
+}
+
+# Proxies managed by hand (do not overwrite automatically).
+HAND_MANAGED_PROXIES = {
+    "gtest",
+    "python3-orjson",
+    "python3-yaml",
+    "tinyxml2",
+}
 
 # Base system packages that are already provided by the OS rootfs / toolchain
 # and do not need to be pulled as Python runfiles or library data deps.
@@ -104,9 +129,143 @@ def proxy_dir_name(key: str) -> str:
     return "rosdep-" + re.sub(r"[^a-z0-9._-]", "_", key.lower())
 
 
-def load_os_spec(path: Path) -> Dict[str, Dict[str, Any]]:
-    data = yaml.safe_load(path.read_text()) or {}
-    return {str(k): dict(v) for k, v in data.items()}
+def fetch_rosdep_db(urls: Iterable[str] = ROSDEP_YAML_URLS) -> Dict[str, Any]:
+    """Fetch and merge upstream ros/rosdistro rosdep YAML databases."""
+    merged: Dict[str, Any] = {}
+    for url in urls:
+        resp = requests.get(url, timeout=60)
+        resp.raise_for_status()
+        data = yaml.safe_load(resp.text) or {}
+        merged.update(data)
+    return merged
+
+
+def _expand_rpm_macros(pkg: str) -> str:
+    return pkg.replace("%{python3_pkgversion}", "3")
+
+
+def resolve_rosdep_entry(
+    entry: Optional[Dict[str, Any]],
+    source: str,
+    is_python: bool,
+) -> Dict[str, Any]:
+    """
+    Resolve one rosdep DB entry for `source` into our normalized source config:
+      - `{"packages": [...]}` (for Python) or `{"dev": [...]}` (for C/C++)
+      - `{"pip": "<pkg>"}` (when rosdep specifies a pip installer for a Python key)
+      - `{"incompatible": True}` (when rosdep has no mapping for this OS)
+    """
+    if not entry:
+        return {"incompatible": True}
+    os_name, codename = SOURCE_ROSDEP_OS[source]
+    val = entry.get(os_name)
+    if val is None:
+        return {"incompatible": True}
+
+    def extract_pkgs(v: Any) -> Optional[Dict[str, Any]]:
+        if isinstance(v, list):
+            pkgs = [_expand_rpm_macros(str(p)) for p in v if p]
+            if not pkgs:
+                return None
+            return {"packages": pkgs} if is_python else {"dev": pkgs}
+        if isinstance(v, dict):
+            if codename in v:
+                return extract_pkgs(v[codename])
+            if "*" in v:
+                return extract_pkgs(v["*"])
+            if "pip" in v and is_python:
+                pip_val = v["pip"]
+                pip_pkgs = pip_val.get("packages") if isinstance(pip_val, dict) else pip_val
+                if isinstance(pip_pkgs, list) and pip_pkgs:
+                    return {"pip": str(pip_pkgs[0])}
+            if "packages" in v:
+                return extract_pkgs(v["packages"])
+        return None
+
+    res = extract_pkgs(val)
+    return res if res is not None else {"incompatible": True}
+
+
+def parse_bcr_target_names(build_text: str) -> List[str]:
+    """Extract top-level rule target names from a BUILD.bazel file."""
+    return list(dict.fromkeys(re.findall(r'^\s*name\s*=\s*"([^"]+)"', build_text, re.M)))
+
+
+def build_spec_from_rosdep(
+    rosdep_db: Dict[str, Any],
+    overrides: Dict[str, Any],
+    rosdep_dir: Path = ROSDEP_DIR,
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Construct the full proxy split spec by combining:
+      - upstream rosdep YAML (`rosdep_db`),
+      - minimal overrides (`overrides["package_overrides"]`, `overrides["cc_targets"]`),
+      - existing proxy directories under `rosdep_dir`.
+    """
+    pkg_overrides = overrides.get("package_overrides") or {}
+    cc_targets_map = overrides.get("cc_targets") or {}
+    spec: Dict[str, Dict[str, Any]] = {}
+
+    # 1. Python proxies: discover automatically from rosdep-python3-* dirs that
+    #    have either a rosdep DB entry or an explicit package_override.
+    for pdir in sorted(rosdep_dir.iterdir()):
+        if not pdir.is_dir() or not pdir.name.startswith("rosdep-python3-"):
+            continue
+        key = pdir.name[len("rosdep-"):]
+        if key in HAND_MANAGED_PROXIES:
+            continue
+        entry = rosdep_db.get(key)
+        ov = pkg_overrides.get(key) or {}
+        if not entry and not ov:
+            continue
+        # Skip python proxies whose only mapping is incompatible everywhere (e.g. pyside6/sip until configured).
+        bcr_file = pdir / "bcr" / "BUILD.bazel"
+        src_file = bcr_file if bcr_file.exists() else (pdir / "BUILD.bazel")
+        targets = parse_bcr_target_names(src_file.read_text())
+        if not targets:
+            continue
+        sources: Dict[str, Dict[str, Any]] = {}
+        for source in SOURCES:
+            if source in ov:
+                sources[source] = dict(ov[source])
+            else:
+                sources[source] = resolve_rosdep_entry(entry, source, is_python=True)
+        # Skip keys that aren't mapped cleanly on at least Ubuntu/Debian/Fedora (e.g. pyside6/sip).
+        if any(sources[s].get("incompatible") for s in ("ubuntu-resolute", "debian-trixie", "fedora-44", "fedora-45")):
+            continue
+        spec[key] = {"kind": "python", "targets": targets, "sources": sources}
+
+    # 2. C/C++ proxies: every key listed in overrides["cc_targets"].
+    for key, raw_targets in sorted(cc_targets_map.items()):
+        if key in HAND_MANAGED_PROXIES:
+            continue
+        pdir = rosdep_dir / proxy_dir_name(key)
+        if not pdir.is_dir():
+            continue
+        bcr_file = pdir / "bcr" / "BUILD.bazel"
+        src_file = bcr_file if bcr_file.exists() else (pdir / "BUILD.bazel")
+        bcr_names = parse_bcr_target_names(src_file.read_text())
+
+        targets_cfg: Dict[str, Dict[str, Any]] = {}
+        default_cfg = raw_targets.get("_default")
+        if default_cfg is not None:
+            for name in bcr_names:
+                targets_cfg[name] = dict(raw_targets.get(name, default_cfg))
+        else:
+            for name, cfg in raw_targets.items():
+                targets_cfg[name] = dict(cfg)
+
+        entry = rosdep_db.get(key)
+        ov = pkg_overrides.get(key) or {}
+        sources = {}
+        for source in SOURCES:
+            if source in ov:
+                sources[source] = dict(ov[source])
+            else:
+                sources[source] = resolve_rosdep_entry(entry, source, is_python=False)
+        spec[key] = {"kind": "cc", "targets": targets_cfg, "sources": sources}
+
+    return spec
 
 
 def load_lock(path: Path) -> Dict[str, Any]:
@@ -130,28 +289,52 @@ def _is_python_pkg(pkg: str) -> bool:
 def _is_shared_lib_pkg(pkg: str) -> bool:
     if _is_base_system(pkg) or _is_dev_pkg(pkg) or _is_python_pkg(pkg):
         return False
-    # Most runtime shared library packages start with lib*, or match common names
-    # on Fedora/RHEL (e.g. tinyxml2, spdlog, fmt, yaml-cpp, console-bridge, etc.).
     return True
 
 
-def dependency_closure(
+def _resolve_root_name(lock: Dict[str, Any], pkg: str, arch_pkgs: Dict[str, Any]) -> str:
+    if pkg in arch_pkgs:
+        return pkg
+    mapped = (lock.get("resolved_roots") or {}).get(pkg)
+    if mapped and mapped in arch_pkgs:
+        return mapped
+    # Fallback for older locks generated before `resolved_roots` existed.
+    compat_fallbacks = {
+        "SDL2-devel": "sdl2-compat-devel",
+        "zlib-devel": "zlib-ng-compat-devel",
+        "python3-lark-parser": "python3-lark",
+    }
+    fb = compat_fallbacks.get(pkg)
+    if fb and fb in arch_pkgs:
+        return fb
+    return pkg
+
+
+def dependency_closure_by_arch(
     lock: Dict[str, Any],
     roots: Iterable[str],
-) -> List[str]:
+) -> Tuple[List[str], Dict[str, List[str]]]:
     """
-    Compute the transitive dependency closure of `roots` in `lock`, intersected
-    across all architectures present in `lock["packages"]` so every returned
-    package exists on both x86_64/amd64 and aarch64/arm64.
+    Compute the transitive dependency closure of `roots` in `lock`.
+    Returns `(common_pkgs, arch_only_pkgs)` where `common_pkgs` exists on all
+    architectures and `arch_only_pkgs` maps Bazel CPU constraint
+    (`@platforms//cpu:x86_64`, `@platforms//cpu:aarch64`) to packages present
+    only on that architecture (e.g. `libvpl2` on amd64).
     """
     pkgs_by_arch = lock.get("packages") or {}
     if not pkgs_by_arch:
-        return sorted(set(roots))
+        return sorted(set(roots)), {}
 
-    per_arch_sets: List[Set[str]] = []
+    arch_to_cpu = {
+        "amd64": "@platforms//cpu:x86_64",
+        "x86_64": "@platforms//cpu:x86_64",
+        "arm64": "@platforms//cpu:aarch64",
+        "aarch64": "@platforms//cpu:aarch64",
+    }
+    per_arch: Dict[str, Set[str]] = {}
     for arch, arch_pkgs in pkgs_by_arch.items():
         visited: Set[str] = set()
-        stack = list(roots)
+        stack = [_resolve_root_name(lock, r, arch_pkgs) for r in roots]
         while stack:
             pkg = stack.pop()
             if pkg in visited:
@@ -164,10 +347,24 @@ def dependency_closure(
             for dep in arch_pkgs[pkg].get("depends") or []:
                 if dep in arch_pkgs and dep not in visited:
                     stack.append(dep)
-        per_arch_sets.append(visited)
+        per_arch[arch] = visited
 
-    common = set.intersection(*per_arch_sets) if per_arch_sets else set()
-    return sorted(common)
+    common = set.intersection(*per_arch.values()) if per_arch else set()
+    arch_only: Dict[str, List[str]] = {}
+    for arch, pkgs in sorted(per_arch.items()):
+        extra = sorted(pkgs - common)
+        cpu = arch_to_cpu.get(arch)
+        if extra and cpu:
+            arch_only[cpu] = extra
+    return sorted(common), arch_only
+
+
+def dependency_closure(
+    lock: Dict[str, Any],
+    roots: Iterable[str],
+) -> List[str]:
+    common, _ = dependency_closure_by_arch(lock, roots)
+    return common
 
 
 def sync_platform_yaml(
@@ -213,7 +410,6 @@ def sync_platform_yaml(
             out.append(line)
             i += 1
         if not found and items:
-            # Insert pip_packages right after `python: ...` if missing.
             inserted = False
             final: List[str] = []
             for line in out:
@@ -248,7 +444,7 @@ def sync_all_platforms(
         pips: Set[str] = set()
         for entry in spec.values():
             src_cfg = (entry.get("sources") or {}).get(source)
-            if not src_cfg:
+            if not src_cfg or src_cfg.get("incompatible"):
                 continue
             for p in src_cfg.get("packages") or []:
                 pkgs.add(p)
@@ -297,15 +493,18 @@ def render_python_source_build(
     ident = source_ident(source)
     lines = [COPYRIGHT.rstrip("\n"), ""]
 
-    if src_cfg.get("bcr_fallback"):
-        lines.append('package(default_visibility = ["//:__subpackages__"])')
+    if src_cfg.get("incompatible"):
+        lines.extend([
+            'load("@rules_python//python:defs.bzl", "py_library")',
+            "",
+            'package(default_visibility = ["//:__subpackages__"])',
+        ])
         for name in target_names:
             lines.extend([
                 "",
-                "alias(",
+                "py_library(",
                 f'    name = "{name}",',
-                f'    actual = "//bcr:{name}",',
-                f'    target_compatible_with = ["@rosdep//:{source}"],',
+                '    target_compatible_with = ["@platforms//:incompatible"],',
                 ")",
             ])
         return "\n".join(lines) + "\n"
@@ -333,7 +532,9 @@ def render_python_source_build(
             ])
         return "\n".join(lines) + "\n"
 
-    roots = list(src_cfg.get("packages") or [])
+    raw_roots = list(src_cfg.get("packages") or [])
+    first_arch = next(iter((lock.get("packages") or {}).values()), {})
+    roots = [_resolve_root_name(lock, r, first_arch) for r in raw_roots]
     closure = dependency_closure(lock, roots)
     py_pkgs = sorted(set(roots) | {p for p in closure if _is_python_pkg(p)})
     data_pkgs = sorted(
@@ -367,8 +568,6 @@ def render_python_source_build(
         ")",
     ])
     for extra in target_names[1:]:
-        # Extra targets like :whl or :dist_info fall back to //bcr on OS sources
-        # unless overridden, or alias to primary.
         lines.extend([
             "",
             "alias(",
@@ -389,37 +588,53 @@ def render_cc_source_build(
     ident = source_ident(source)
     lines = [COPYRIGHT.rstrip("\n"), ""]
 
-    if src_cfg.get("bcr_fallback"):
-        lines.append('package(default_visibility = ["//:__subpackages__"])')
+    if src_cfg.get("incompatible"):
+        lines.extend([
+            'load("@rules_cc//cc:defs.bzl", "cc_library")',
+            "",
+            'package(default_visibility = ["//:__subpackages__"])',
+        ])
         for name in targets_cfg:
             lines.extend([
                 "",
-                "alias(",
+                "cc_library(",
                 f'    name = "{name}",',
-                f'    actual = "//bcr:{name}",',
-                f'    target_compatible_with = ["@rosdep//:{source}"],',
+                '    target_compatible_with = ["@platforms//:incompatible"],',
                 ")",
             ])
         return "\n".join(lines) + "\n"
 
-    dev_pkgs = list(src_cfg.get("dev") or [])
-    explicit_runtime = list(src_cfg.get("runtime") or [])
-    closure = dependency_closure(lock, dev_pkgs + explicit_runtime)
+    first_arch = next(iter((lock.get("packages") or {}).values()), {})
+    dev_pkgs = [_resolve_root_name(lock, r, first_arch) for r in (src_cfg.get("dev") or [])]
+    explicit_runtime = [_resolve_root_name(lock, r, first_arch) for r in (src_cfg.get("runtime") or [])]
+    closure, arch_only = dependency_closure_by_arch(lock, dev_pkgs + explicit_runtime)
     hdr_pkgs = sorted(set(dev_pkgs) | {p for p in closure if _is_dev_pkg(p)})
     if explicit_runtime:
-        runtime_pkgs = sorted(explicit_runtime)
+        runtime_pkgs = sorted(
+            set(explicit_runtime)
+            | {p for p in closure if p not in hdr_pkgs and not _is_base_system(p) and not _is_python_pkg(p)}
+        )
         lib_pkgs = sorted(set(explicit_runtime) | {p for p in closure if _is_shared_lib_pkg(p)})
     else:
         runtime_pkgs = sorted(
             p for p in closure if p not in hdr_pkgs and not _is_base_system(p) and not _is_python_pkg(p)
         )
         lib_pkgs = runtime_pkgs
+    arch_lib_pkgs = {
+        cpu: [p for p in pkgs if _is_shared_lib_pkg(p)]
+        for cpu, pkgs in arch_only.items()
+    }
+    arch_lib_pkgs = {cpu: pkgs for cpu, pkgs in arch_lib_pkgs.items() if pkgs}
 
     includes = src_cfg.get("includes")
     defines = src_cfg.get("defines")
 
     lines.extend([
         'load("@rosdep//:defs.bzl", "rosdep_system_library")',
+    ])
+    if any(t.get("empty") or t.get("incompatible") for t in targets_cfg.values()):
+        lines.append('load("@rules_cc//cc:defs.bzl", "cc_library")')
+    lines.extend([
         "",
         'package(default_visibility = ["//:__subpackages__"])',
     ])
@@ -435,13 +650,21 @@ def render_cc_source_build(
                 ")",
             ])
             continue
-        if tcfg.get("bcr_fallback"):
+        if tcfg.get("empty"):
             lines.extend([
                 "",
-                "alias(",
+                "cc_library(",
                 f'    name = "{name}",',
-                f'    actual = "//bcr:{name}",',
                 f'    target_compatible_with = ["@rosdep//:{source}"],',
+                ")",
+            ])
+            continue
+        if tcfg.get("incompatible"):
+            lines.extend([
+                "",
+                "cc_library(",
+                f'    name = "{name}",',
+                '    target_compatible_with = ["@platforms//:incompatible"],',
                 ")",
             ])
             continue
@@ -487,7 +710,17 @@ def render_cc_source_build(
             lines.append("    shared_libraries = [")
             for p in lib_pkgs:
                 lines.append(f'        "@rosdep_{ident}//{p}:libs",')
-            lines.append("    ],")
+            if arch_lib_pkgs:
+                lines.append("    ] + select({")
+                for cpu, pkgs in sorted(arch_lib_pkgs.items()):
+                    lines.append(f'        "{cpu}": [')
+                    for p in pkgs:
+                        lines.append(f'            "@rosdep_{ident}//{p}:libs",')
+                    lines.append("        ],")
+                lines.append('        "//conditions:default": [],')
+                lines.append("    }),")
+            else:
+                lines.append("    ],")
         lines.extend([
             f'    target_compatible_with = ["@rosdep//:{source}"],',
             ")",
@@ -500,13 +733,15 @@ def update_module_bazel(
     module_path: Path,
     system_repos: List[str],
     pip_repos: List[str],
+    needs_platforms: bool = False,
+    needs_rules_cc: bool = False,
+    needs_rules_python: bool = False,
 ) -> None:
     """
     Ensure `module_path` has `bazel_dep(name = "rosdep", version = "0.0.0")`
     and the required `pip` / `system_packages` `use_repo` declarations.
     """
     text = module_path.read_text()
-    # Strip any existing system_packages or pip extension blocks so we rewrite them cleanly.
     text = re.sub(
         r"\n*(?:#[^\n]*\n)*system_packages\s*=\s*use_extension\([^)]*\)\nuse_repo\(\s*system_packages,[^)]*\)\n*",
         "\n",
@@ -524,13 +759,18 @@ def update_module_bazel(
             text,
             count=1,
         )
-    if pip_repos and 'bazel_dep(name = "rules_python"' not in text:
-        text = re.sub(
-            r'(bazel_dep\(name = "rosdep"[^)]*\)\n)',
-            r'\1bazel_dep(name = "rules_python")\n',
-            text,
-            count=1,
-        )
+    for dep, needed in (
+        ("platforms", needs_platforms),
+        ("rules_cc", needs_rules_cc),
+        ("rules_python", bool(pip_repos) or needs_rules_python),
+    ):
+        if needed and f'bazel_dep(name = "{dep}"' not in text:
+            text = re.sub(
+                r'(bazel_dep\(name = "rosdep"[^)]*\)\n)',
+                rf'\1bazel_dep(name = "{dep}")\n',
+                text,
+                count=1,
+            )
 
     parts = [text.rstrip("\n")]
     if pip_repos:
@@ -587,39 +827,61 @@ def write_proxies(
         sources_cfg = entry.get("sources") or {}
         system_repos: List[str] = []
         pip_repos: List[str] = []
+        needs_platforms = False
+        needs_rules_cc = False
+        needs_rules_python = False
         if kind == "python":
             if "@rosdep_pip//" in bcr_build.read_text():
                 pip_repos.append("rosdep_pip")
             target_names = list(entry["targets"])
             for source in SOURCES:
-                src_cfg = sources_cfg.get(source, {"bcr_fallback": True})
+                src_cfg = sources_cfg.get(source, {"incompatible": True})
                 sdir = pdir / source
                 sdir.mkdir(parents=True, exist_ok=True)
                 (sdir / "BUILD.bazel").write_text(
                     render_python_source_build(source, target_names, src_cfg, locks[source])
                 )
-                if src_cfg.get("pip"):
+                if src_cfg.get("incompatible"):
+                    needs_platforms = True
+                    needs_rules_python = True
+                elif src_cfg.get("pip"):
                     pip_repos.append(f"rosdep_pip_{source_ident(source)}")
-                elif not src_cfg.get("bcr_fallback"):
+                else:
                     system_repos.append(f"rosdep_{source_ident(source)}")
             root_build.write_text(render_root_build(key, target_names))
         elif kind == "cc":
             targets_cfg = entry["targets"]
             target_names = list(targets_cfg.keys())
+            if any(t.get("incompatible") for t in targets_cfg.values()):
+                needs_platforms = True
+                needs_rules_cc = True
+            if any(t.get("empty") for t in targets_cfg.values()):
+                needs_rules_cc = True
             for source in SOURCES:
-                src_cfg = sources_cfg.get(source, {"bcr_fallback": True})
+                src_cfg = sources_cfg.get(source, {"incompatible": True})
                 sdir = pdir / source
                 sdir.mkdir(parents=True, exist_ok=True)
-                (sdir / "BUILD.bazel").write_text(
-                    render_cc_source_build(source, targets_cfg, src_cfg, locks[source])
-                )
-                if not src_cfg.get("bcr_fallback"):
+                rendered = render_cc_source_build(source, targets_cfg, src_cfg, locks[source])
+                (sdir / "BUILD.bazel").write_text(rendered)
+                if "@platforms//" in rendered:
+                    needs_platforms = True
+                if src_cfg.get("incompatible"):
+                    needs_platforms = True
+                    needs_rules_cc = True
+                else:
                     system_repos.append(f"rosdep_{source_ident(source)}")
             root_build.write_text(render_root_build(key, target_names))
         else:
             raise ValueError(f"Unknown proxy kind {kind!r} for {key!r}")
 
-        update_module_bazel(pdir / "MODULE.bazel", system_repos, pip_repos)
+        update_module_bazel(
+            pdir / "MODULE.bazel",
+            system_repos,
+            pip_repos,
+            needs_platforms=needs_platforms,
+            needs_rules_cc=needs_rules_cc,
+            needs_rules_python=needs_rules_python,
+        )
         written.append(key)
 
     return written
@@ -636,7 +898,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     w.add_argument("keys", nargs="*", help="Optional subset of rosdep keys to write")
 
     args = parser.parse_args(argv)
-    spec = load_os_spec(OS_PACKAGES_FILE)
+    overrides = yaml.safe_load(OS_OVERRIDES_FILE.read_text()) or {}
+    rosdep_db = fetch_rosdep_db()
+    spec = build_spec_from_rosdep(rosdep_db, overrides)
 
     if args.cmd == "sync-platforms":
         res = sync_all_platforms(spec)

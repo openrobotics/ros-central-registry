@@ -844,6 +844,36 @@ why, so it can be revisited.
     (no URLs/SHAs), which `setup_workspace` uses to restrict `ros-ci.txt` to the strict `ros2.repos`
     subset. Extra packages inside checked-out repositories (such as `rcr-nightly/tools/extra_modules/`)
     are discovered automatically by `package.xml` scan.
+15. **OS builds strictly use OS-provided `rosdep-*` proxies — no `bcr_fallback` for C/C++.** Managed
+    declaratively via `distros/rosdep/os_packages.yaml` and `//tools/dev:split_rosdep_os`. If an OS
+    genuinely does not distribute a C/C++ library, that source's target is marked
+    `target_compatible_with = ["@platforms//:incompatible"]` rather than silently compiling a BCR
+    copy (which would break `.deb`/`.rpm` `Depends:`/`Requires:` resolution). For Python packages not
+    distributed as an OS deb/rpm, `@rosdep_pip_<source>` is used as a fallback (matching upstream
+    `rosdep`'s `pip:` rules). ROS-shipped vendor/middleware packages (`fastdds`, `cyclonedds`,
+    `gz_*_vendor`, `sdformat_vendor`, etc.) remain ROS-built and resolve their own third-party deps
+    through the appropriate `rosdep-*` keys.
+16. **Rocky Linux 10 for `rhel-10` and Fedora `updates` for `fedora-44`.** `rhel-10.yaml` uses Rocky
+    Linux 10 (`BaseOS`, `AppStream`, `CRB`) + EPEL 10 instead of UBI 10 so desktop/GUI/multimedia
+    packages are natively available without a Red Hat subscription. `fedora-44.yaml` includes
+    Fedora 44 `updates` alongside `releases` so packages updated post-release (e.g.
+    `orocos-kdl-devel`) resolve cleanly.
+17. **Hermetic OS test runner fixes.** `run_in_rootfs.sh` configures loopback multicast (`lo` up +
+    `224.0.0.0/4` route) inside `unshare -Urnm` for isolated tests while preserving host networking
+    (`unshare -Urm` + `/etc/resolv.conf`) when Bazel grants network access (`requires-network`),
+    and absolutizes relative `LD_LIBRARY_PATH` entries so subprocesses that `chdir` keep finding
+    runfiles `lib/`. `_system_package_impl` adds sibling `*.abi3.so` symlinks for Debian/Ubuntu's
+    `*.abi3-<triplet>.so` extensions so `rules_python`'s upstream CPython can import them, and
+    `rosdep_system_py_library` symlinks `data` `.so*` files into runfiles `lib/`.
+18. **OS proxy generation driven from upstream `rosdep` YAML + lock metadata.** `split_rosdep_os`
+    fetches `ros/rosdistro`'s `rosdep/{base,python}.yaml` directly and resolves keys for all five OS
+    sources, falling back to `distros/rosdep/os_overrides.yaml` only for non-`-dev` package overrides
+    and C++ target metadata (`libraries`/`includes`/`defines`). `lock_system` records `resolved_roots`
+    (`requested -> locked` virtual `Provides:` mappings such as `SDL2-devel -> sdl2-compat-devel`,
+    `zlib-devel -> zlib-ng-compat-devel`, `python3-lark-parser -> python3-lark`) and parses single-
+    capability RPM `with` version-range requirements (e.g. `(python3.14dist(pluggy) < 2~~ with
+    python3.14dist(pluggy) >= 1.5)`). `split_rosdep_os` also emits CPU-constrained `select()` blocks
+    for architecture-specific transitive runtime libraries (such as `libvpl2` on `amd64`).
 
 ## Decisions taken for the first version
 
@@ -1011,7 +1041,8 @@ copied over deliberately.
 |---|---|
 | `update_distros` | Pins every repository and writes the layered `<distro>/repos/*.repos` files; `--repo` re-pins selected repositories |
 | `generate_rosdep` | Writes `rosdep/rosdep-<key>/` proxies by copying target definitions and `bazel_dep`s out of the `rosdistro` module (without depending on it), pins their libraries in each `overrides.MODULE.bazel`, and lists targets it couldn't assign to a key |
-| `lock_system` | Resolves each system dependency source's packages (apt or rpm), and its base image's digest and layers, into `rosdep/rosdep/platforms/<source>.lock.json`; locks the source's pip packages and each distribution's `pyproject.toml` with uv |
+| `lock_system` | Resolves each system dependency source's packages (apt or rpm, including `resolved_roots` for virtual `Provides:` and single-capability RPM `with` version ranges), and its base image's digest and layers, into `rosdep/rosdep/platforms/<source>.lock.json`; locks the source's pip packages and each distribution's `pyproject.toml` with uv |
+| `split_rosdep_os` | Resolves `rosdep-*` keys against upstream `ros/rosdistro`'s `rosdep/{base,python}.yaml` + `rosdep/os_overrides.yaml`, syncs packages into `platforms/<source>.yaml`, and writes per-OS `<source>/BUILD.bazel` + dispatching root `BUILD.bazel` + `MODULE.bazel` (with zero `bcr_fallback`) |
 | `import_recipes` | Converts the latest `../modules` versions into `<distro>/recipes/<repo>/`, relabels third-party targets to the proxies, fixes compactness violations, and reports patches that don't apply at the pin |
 | `setup_workspace` | Checks out a variant with vcs2l, turns each recipe into a branch, rebases onto new pins with `--rebase`, and writes the workspace files |
 | `save_recipes` | Rolls each clone's branch back into its recipe's `overlay/` and `patches/` |
@@ -1030,81 +1061,83 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
 
 ## Done
 
-- **Layered pins:** `update_distros` writes `<distro>/repos/*.repos` for lyrical and rolling, with
-  `--repo` to move selected pins.
-- **rosdep proxies:** `generate_rosdep` writes a proxy per key in `rosdep/keys.yaml`. The 27
-  proxies there cover every third-party target lyrical `ros_core` uses, none of them depending on
-  the `rosdistro` module, with every library pinned per distribution.
-- **Recipes:** `import_recipes` seeded recipes for 81 lyrical repositories from `../modules`. Of the
-  230 patches involved, 13 didn't apply to the development branches and were left for
-  porting by hand (listed by the importer).
-- **Workspaces:** `setup_workspace`, `save_recipes`, `check_recipes` and `check_deps` implement the
-  [workflow](#developer-workflow) above, with JSON reports for CI. A workspace also checks out the
-  repositories its Bazel files need beyond the variant (for example `rosidl_typesupport_protobuf`,
-  which isn't in rosdistro and is pinned in `repos/bazel.repos`), and leaves out of the variant target
-  files any package that would still depend on a registry module.
-- **lyrical `ros_core` passes its tests on `bcr`** (2026-12-12): 669 of 676 tests pass, 5 are
-  skipped, and the rest were a timing flake (`rcl` `test_services` under full-suite load) and launch_ros
-  drift. launch_ros had added `substitutions/ament_index.py`, which the recipe's explicit file list
-  missed; it now uses a glob. All 81 recipes apply at their pins (`check_recipes`), with no new
-  compactness violations.
-- **lyrical `ros_core` builds** in a dev workspace (200 packages, plus the 30 from `demos`,
-  `example_interfaces` and `rosidl_typesupport_protobuf` its Bazel files need). Building and testing
-  it surfaced three upstream changes the RCR modules predate (a libc++ include in rclcpp, and a new
-  C++ source and Python module in rclpy), all fixed with the loop and saved as recipe changes;
-  rclpy's 58 tests then pass. A second workspace set up from the saved recipes alone has
-  byte-identical sources and also builds.
-- **Compact chains:** `check_deps` lists 7 existing violations in the lyrical recipes (in
-  `compactness_baseline.txt`) and fails on any new one.
-- **Hints:** `setup_workspace` lists source files that upstream builds but no BUILD file mentions,
-  which is how upstream additions show up (52 in lyrical `ros_core`, mostly new tests).
-- **Formatting:** the tools run buildifier (from `$BUILDIFIER` or `PATH`) on the Bazel files they
-  write, so recipes and proxies pass CI's lint.
-- **Agents:** `.agent/skills/update-dev-workspace/` describes the loop for people and agents.
+- **Tooling (`tools/dev/`):** Decoupled from `tools/ci` and `tools/chores`. `update_distros`,
+  `generate_rosdep`, `split_rosdep_os`, `lock_system`, `import_recipes`, `setup_workspace`,
+  `save_recipes`, `check_recipes`, `check_deps`, and `propose_change` are implemented with passing
+  unit tests (`bazel test //tools/dev/...`).
+- **Layered pins & `--config=ci`:** `update_distros` writes `<distro>/repos/*.repos` for lyrical
+  and rolling, including a non-duplicating `ci.repos` layer (`rosidl_dds`, `system_tests`) and a
+  pinless `ci.txt` filter (104 repos from `ros2/ros2` `lyrical/ros2.repos`). `setup_workspace`
+  discovers packages by scanning for `package.xml`, automatically picking up extra in-repo modules
+  (such as `rcr-nightly/tools/extra_modules/`).
+- **lyrical `desktop_full` on `bcr` (100% green, zero `rosdistro`):**
+  - `rosdistro` and `@pip_ros` are completely dissolved across all 142 lyrical `desktop_full`
+    recipes (`check_recipes`: 142/142 OK; `check_deps`: 0 violations, 0 baseline entries, 0 rosdep
+    proxies using `rosdistro`).
+  - `ament_package` returns an empty `DefaultInfo`, structurally enforcing compactness.
+  - All 6,185 targets build and 1,203/1,203 executable tests pass, plus all 11 lyrical
+    `extra_modules` (82/82 executable tests pass).
+- **OS dependency sources & split `rosdep-*` proxies:**
+  - Five system sources locked cleanly with zero `bcr_fallback`: `ubuntu-resolute` (2,310 pkgs),
+    `debian-trixie` (2,352 pkgs), `fedora-44` (2,219 pkgs, including `updates`), `fedora-45`
+    (2,225 pkgs), and `rhel-10` (1,455 pkgs, switched from UBI 10 to Rocky Linux 10 + EPEL 10).
+  - 83 `rosdep-*` proxies (plus 4 hand-managed: `gtest`, `tinyxml2`, `python3-yaml`,
+    `python3-orjson`) are split into `bcr/` + per-OS subpackages driven by `split_rosdep_os` from
+    upstream `rosdep/{base,python}.yaml` + `distros/rosdep/os_overrides.yaml`.
+  - **`ubuntu-resolute`:** `ros_core` passes 876/876 executable tests using OS-provided packages.
+    `desktop_full` passed 1,229/1,259 on the first run and all 29 failures + 1 build error
+    (`tf2_kdl` eigen3 include, OpenCV `libopenblas`/`libvpl2`, `python_qt_binding` PyQt6, curl
+    `libnghttp2`, rviz `libOpenGL`) have been fixed and verified individually.
+  - **`debian-trixie`:** `ros_core` ran 870/876 passing on the first run (6 CPU-contention flakes
+    plus `zlib`/`sdl2` fixes already applied).
+  - **`fedora-44` / `fedora-45` / `rhel-10`:** Locked with RPM `with` version-range dependency
+    support and proxies regenerated; full `desktop_full` runs not yet executed.
+- **Linking & Packaging:** `collect_transitive_dynamic_deps` moved to `@rosdep//cc:defs.bzl` with
+  `@rosdep//:linkage` and `--config=portable`. `:pkg`, `:image`, and `:image_load` build debs, rpms,
+  and Docker images for all five OS sources.
 
-- **Dependency sources:** the `rosdep` module, `lock_system` (apt and rpm), and five system sources
-  (`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`), proven on `tinyxml2`:
-  `pluginlib` builds against each distribution's own `libtinyxml2` and cross-compiles for aarch64.
-  This uses upstream hermetic-llvm main, with the known gap described under
-  [Toolchain](#toolchain-upstream-hermetic-llvm).
-- **Python proxies:** `rosdep-python3-yaml` and `rosdep-python3-orjson`, over the `rosdep_pip` hub
-  (`bcr`) or each distribution's `python3-*` packages, with each source's platform selecting its
-  Python version. Python 3.15 (fedora-45) is supported in the dev workspace and in `rosdistro`
-  `lyrical.2026-10-05.rcr.9` *(not yet merged)*.
-- **Testing inside the distribution:** bubblewrap runner, root filesystems from tarballs or base
-  images, test packages, and qemu through a namespaced binfmt_misc. rcutils' tests pass on
-  `ubuntu-resolute`, `rhel-10`, `fedora-45` and `ubuntu-resolute-aarch64`
-  ([Testing](#testing-inside-the-distribution)).
-- **Linking:** `collect_transitive_dynamic_deps` moved to `@rosdep//cc:defs.bzl` (89 recipe files
-  relabelled), with `@rosdep//:linkage` and `--config=portable` replacing `--dynamic_mode=off` as the
-  static-linking switch for rosidl, mimick and the proxies `generate_rosdep` writes.
-- **Packaging:** `:pkg` writes debs (they install with the distribution's own `dpkg`) and rpms (built
-  by an rpmbuild compiled from source) named as packages.ros.org names them, from the package's own
-  files only. `:image` and `:image_load` build and load an image for each of the five sources, and
-  they run in Docker ([Packaging](#packaging)).
+## Open complexity / design items to revisit
+
+Before pushing further across the remaining OS distros and `rosdistro` / `rolling`, three areas of
+accumulated complexity are worth reviewing and simplifying:
+
+1. **BCR-wrapped vendor packages vs. OS builds (`gz_*_vendor`, `sdformat_vendor`, `rosidl_typesupport_protobuf`):**
+   - `gz_*_vendor` and `sdformat_vendor` wrap upstream **BCR** Gazebo modules (`@gz-*`, `@sdformat`),
+     which hardcode BCR deps (`@zlib`, `@tinyxml2`, `@libpng`, `@protobuf`, `@boringssl`, etc.). On
+     OS builds those collide with OS `rosdep-*` proxies, forcing `gz_*_vendor` to explicitly point
+     at `@rosdep-*//bcr:*`.
+   - Similarly, `rosidl_adapter_proto` invokes BCR's `@protobuf` `protoc` (v30/Abseil), which does
+     not ABI-match Ubuntu/Debian's system `libprotobuf` (v3.21).
+2. **C++ target metadata in `distros/rosdep/os_overrides.yaml`:**
+   - Upstream `rosdep` supplies OS package names, not Bazel target names, sonames (`yaml-0`,
+     `SDL2-2.0`, `png16`), or include subdirs (`usr/include/eigen3`, `usr/include/opencv4`), so
+     ~170 lines of `cc_targets` metadata currently live in `os_overrides.yaml`. Inspecting
+     `pkgconfig/*.pc` and `lib*.so` symlinks from locked `-dev` packages could shrink this further,
+     at the cost of extra generator complexity.
+3. **Hermetic OS test runner plumbing:**
+   - Because `.deb`/`.rpm` archives are unpacked without `postinst`/`update-alternatives`,
+     `extensions.bzl` and `defs.bzl` currently carry several workarounds: symlinking transitive
+     `.so*`s into runfiles `lib/`, CPU `select()` for x86_64-only runtime libs (`libvpl2`), sibling
+     `*.abi3.so` symlinks for Debian's `*.abi3-<triplet>.so`, `usr/lib/systemd` deletion, and
+     `LD_LIBRARY_PATH` absolutization in `run_in_rootfs.sh`.
 
 ## Next
 
-1. Port the 13 patches that didn't apply, port the upstream tests the hints list, and run the full
-   `ros_core` test suite in the dev workspace.
-2. Widen to `ros_base`, `desktop` and `desktop_full`: extend `rosdep/keys.yaml` (`generate_rosdep
-   propose` drafts it), import the remaining recipes, and fix what the importer can't infer.
-3. Dissolve `rosdistro` as in [Where `rosdistro`'s contents go](#where-rosdistros-contents-go), adding
-   the `package.xml` dependencies that implies; `ament_package` gets its structural enforcement and a
-   light per-package `:ament_index`, the compactness baselines are deleted, and recipes move to globs.
-4. Packaging: the `RosInstallInfo` description with runtime and development halves; rpath rewriting
-   and `:install_test`; then `bcr` packaging, proven on `tinyxml2` and a package that uses it
-   (`urdf`): the proxy as an installable shared library, the C++ runtime package, a distroless `bcr`
-   image, and `bcr` tests in that root filesystem. Also a runtime-package layer for distribution
-   images.
-5. Toolchain: musl and libc++ for `bcr`; one C++ runtime per process with libstdc++ (port
-   `shared_cxx_runtime.patch`, ideally upstream) and rebase the remaining RCR llvm patches onto
-   upstream main; qemu for the rpm sources; teach `generate_rosdep` to write the source subpackages
-   from rosdep's own key resolution.
-6. Bring in rolling, starting from lyrical's recipes.
-7. Run `check_recipes` and `check_deps` in CI, then the agent job that re-pins, rebases, fixes,
-   tests and opens pull requests.
-8. Add the release workflow (`update_distros --release`, `setup_workspace --release`,
-   `render_modules`), prove it by rendering lyrical `ros_core` for an existing release and comparing
-   the result with the modules already in `../modules`, then retire the hand-maintained module
-   patches and hand the nightly bootstrap over to it.
+1. Review and simplify the open design items above (especially BCR-wrapped vendor packages and
+   `rosidl_typesupport_protobuf` on OS builds).
+2. Finish Milestone 6: run full `lyrical` `desktop_full` tests on all 5 OS sources
+   (`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`) and save any recipe
+   fixes.
+3. Milestone 7 (`lyrical` `--config=rosdistro` and `--config=ci`): import the remaining ~605
+   repositories in `distros/lyrical/repos/rosdistro.repos` (plus `rosidl_dds` and `system_tests`
+   with its 6 `extra_modules` overlays), dissolve `rosdistro` in all of them, build
+   `--config=rosdistro`, and pass `--config=ci`.
+4. Milestone 8 (`rolling`): run `update_distros --distro rolling`, seed `distros/rolling/recipes/`
+   from `lyrical` + `rcr-nightly` fixes (including rolling-only `extra_modules`), build
+   `--config=rosdistro`, and pass `--config=desktop_full` and `--config=ci`.
+5. Milestone 9 (Windows): bring in Windows changes from `origin/asymingt/add-windows-support-finally`.
+6. Packaging & Toolchain: `RosInstallInfo` runtime/dev split, rpath rewriting, `:install_test`,
+   `bcr` packaging (distroless image + `bcr` tests), musl/libc++ for `bcr`, `shared_cxx_runtime`
+   for libstdc++, and `qemu` for rpm sources.
+7. CI & Release workflow: run `check_recipes`/`check_deps` in CI, add `update_distros --release` /
+   `setup_workspace --release` / `render_modules`, and retire hand-maintained module patches.

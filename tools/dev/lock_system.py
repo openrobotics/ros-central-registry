@@ -238,10 +238,25 @@ _COMMON = "{http://linux.duke.edu/metadata/common}"
 _RPM = "{http://linux.duke.edu/metadata/rpm}"
 
 
-def _skip_requirement(name: str) -> bool:
-    # rpmlib() features are rpm's own; rich (boolean) dependencies are left out
-    # of the closure rather than half-evaluated.
-    return name.startswith(("rpmlib(", "("))
+_RICH_WITH_RE = re.compile(
+    r"^\(\s*([^\s()]+)(?:\s*(?:[<>=!]+)\s*[^\s()]+)?\s+with\s+([^\s()]+)(?:\s*(?:[<>=!]+)\s*[^\s()]+)?\s*\)$"
+)
+
+
+def _parse_rpm_requirement(name: str) -> Optional[str]:
+    """Return the required capability name, or None to skip."""
+    if name.startswith("rpmlib("):
+        return None
+    if name.startswith("("):
+        # Fedora/RHEL Python RPMs express version ranges as rich `with` deps,
+        # e.g. `(python3.14dist(pluggy) < 2~~ with python3.14dist(pluggy) >= 1.5)`.
+        # Extract the capability name when both sides name the same capability;
+        # still skip conditional/boolean deps (`if`, `unless`, `or`, `without`).
+        m = _RICH_WITH_RE.match(name)
+        if m and m.group(1) == m.group(2):
+            return m.group(1)
+        return None
+    return name
 
 
 def koji_url(koji: str, sourcerpm: str, arch: str, filename: str) -> Optional[str]:
@@ -276,10 +291,11 @@ def parse_primary(xml: bytes, base_url: str, archs: Iterable[str], koji: Optiona
             if permanent:
                 urls.insert(0, permanent)
         checksum = pkg.find(f"{_COMMON}checksum")
+        parsed_requires = [r for raw in requires if (r := _parse_rpm_requirement(raw))]
         packages.append(Package(
             name=pkg.findtext(f"{_COMMON}name"), version=version, arch=arch, urls=urls,
             sha256=checksum.text if checksum.get("type") == "sha256" else "",
-            depends=[[r] for r in dict.fromkeys(requires) if not _skip_requirement(r)],
+            depends=[[r] for r in dict.fromkeys(parsed_requires)],
             provides=provides,
         ))
     return packages
@@ -359,10 +375,21 @@ def render_lock(manifest: dict, closures: Dict[str, Dict[str, Package]],
     unknown = [p for p in test_packages if p not in manifest["packages"]]
     if unknown:
         raise ValueError(f"test_packages must also be listed in packages: {', '.join(unknown)}")
+    resolved_roots: Dict[str, str] = {}
+    for closure in closures.values():
+        providers: Dict[str, str] = {}
+        for n, p in sorted(closure.items()):
+            for virtual in p.provides:
+                providers.setdefault(virtual, n)
+        for r in manifest["packages"]:
+            if r not in closure and r in providers:
+                resolved_roots[r] = providers[r]
+
     lock = {
         "version": LOCK_VERSION,
         "format": manifest.get("format", "apt"),
         "roots": sorted(manifest["packages"]),
+        "resolved_roots": dict(sorted(resolved_roots.items())),
         # The base root filesystem tests run inside, per architecture: a
         # tarball ({"url", "sha256"}) or a base image's layers ({"layers": [...]}).
         "rootfs": rootfs if rootfs is not None else (manifest.get("rootfs") or {}),
