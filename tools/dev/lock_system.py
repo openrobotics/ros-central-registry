@@ -44,10 +44,17 @@ Two formats:
   rpm  `archs` (rpm arch names), `repos` (each a `url` with `{arch}` expanded,
        and optionally `koji`, a Koji packages URL whose per-build paths never
        change, tried before the repository), `packages`.
+
+Either format may name the root filesystem tests run inside and images start
+from: `rootfs` (a tarball per architecture, `url` and `sha256`) or
+`base_image` (`registry`, `repository`, `tag`: a multi-architecture image,
+locked to its digest and each architecture's layers). `test_packages` (also in
+`packages`) are installed on top of it for tests.
 """
 
 import argparse
 import gzip
+import hashlib
 import json
 import lzma
 import os
@@ -346,7 +353,8 @@ def resolved_depends(pkg: Package, closure: Dict[str, Package]) -> List[str]:
     return sorted(out)
 
 
-def render_lock(manifest: dict, closures: Dict[str, Dict[str, Package]]) -> str:
+def render_lock(manifest: dict, closures: Dict[str, Dict[str, Package]],
+                base_image: Optional[dict] = None, rootfs: Optional[Dict[str, dict]] = None) -> str:
     test_packages = sorted(manifest.get("test_packages") or [])
     unknown = [p for p in test_packages if p not in manifest["packages"]]
     if unknown:
@@ -355,8 +363,12 @@ def render_lock(manifest: dict, closures: Dict[str, Dict[str, Package]]) -> str:
         "version": LOCK_VERSION,
         "format": manifest.get("format", "apt"),
         "roots": sorted(manifest["packages"]),
-        # The base root filesystem tests run inside, per architecture: {"url", "sha256"}.
-        "rootfs": manifest.get("rootfs") or {},
+        # The base root filesystem tests run inside, per architecture: a
+        # tarball ({"url", "sha256"}) or a base image's layers ({"layers": [...]}).
+        "rootfs": rootfs if rootfs is not None else (manifest.get("rootfs") or {}),
+        # The registry image (pinned by digest) that images build on, if any;
+        # without one they start from the rootfs tarball.
+        "base_image": base_image or {},
         # Packages (in `packages`) installed, with their dependency closure, on
         # top of the root filesystem for tests, e.g. the python3 that a
         # `#!/usr/bin/env python3` test starts with.
@@ -389,6 +401,103 @@ def _get(url: str) -> bytes:
     r = requests.get(url, timeout=600)
     r.raise_for_status()
     return r.content
+
+
+# ---------------------------------------------------------------------------
+# Base images: a source's `base_image` (a registry image, by tag) is locked to
+# its index digest and, per architecture, the layer blobs that make up its
+# root filesystem (which tests run inside; images build on the image itself).
+
+_INDEX_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
+_MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+# Lock architecture names (Debian's or rpm's) -> OCI architecture.
+_OCI_ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def registry_host(registry: str) -> str:
+    """The host serving a registry's API (Docker Hub's isn't docker.io)."""
+    return "registry-1.docker.io" if registry in ("docker.io", "index.docker.io") else registry
+
+
+def parse_bearer_challenge(header: str) -> Optional[Dict[str, str]]:
+    """{realm, service, scope} from a `WWW-Authenticate: Bearer ...` header, or None."""
+    if not header.lower().startswith("bearer "):
+        return None
+    return dict(re.findall(r'(\w+)="([^"]*)"', header))
+
+
+class Registry:
+    """Just enough of the OCI distribution API for anonymous pulls."""
+
+    def __init__(self, registry: str, repository: str):
+        self.host = registry_host(registry)
+        self.repository = repository
+        self.auth: Optional[Dict[str, str]] = None
+        self._token: Optional[str] = None
+
+    def url(self, kind: str, ref: str) -> str:
+        return f"https://{self.host}/v2/{self.repository}/{kind}/{ref}"
+
+    def get(self, kind: str, ref: str, accept: Iterable[str] = ()) -> requests.Response:
+        headers = {"Accept": ", ".join(accept)} if accept else {}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        r = requests.get(self.url(kind, ref), headers=headers, timeout=600)
+        if r.status_code == 401 and not self._token:
+            self.auth = parse_bearer_challenge(r.headers.get("WWW-Authenticate", ""))
+            if not self.auth:
+                r.raise_for_status()
+            params = {k: v for k, v in self.auth.items() if k in ("service", "scope")}
+            t = requests.get(self.auth["realm"], params=params, timeout=600)
+            t.raise_for_status()
+            body = t.json()
+            self._token = body.get("token") or body.get("access_token")
+            return self.get(kind, ref, accept)
+        r.raise_for_status()
+        return r
+
+
+def lock_base_image(spec: dict, archs: Iterable[str]) -> Tuple[dict, Dict[str, dict]]:
+    """
+    Locks `base_image` ({registry, repository, tag}) to its index digest, and
+    each of `archs` to the layers of that architecture's image. Returns the
+    locked image ({registry, repository, tag, digest[, auth]}) and the root
+    filesystem per architecture ({"layers": [{urls, sha256, media_type}]}).
+    """
+    reg = Registry(spec["registry"], spec["repository"])
+    r = reg.get("manifests", str(spec.get("tag", "latest")), _INDEX_TYPES + _MANIFEST_TYPES)
+    digest = "sha256:" + hashlib.sha256(r.content).hexdigest()
+    index = r.json()
+    if index.get("mediaType", r.headers.get("Content-Type", "")).split(";")[0] not in _INDEX_TYPES:
+        raise ValueError(f"{spec['repository']}:{spec.get('tag')} is not a multi-architecture image index")
+    rootfs = {}
+    for arch in archs:
+        want = _OCI_ARCH[arch]
+        entries = [m for m in index["manifests"]
+                   if m.get("platform", {}).get("os") == "linux" and m.get("platform", {}).get("architecture") == want]
+        if not entries:
+            raise ValueError(f"{spec['repository']}@{digest} has no linux/{want} image")
+        manifest = reg.get("manifests", entries[0]["digest"], _MANIFEST_TYPES).json()
+        rootfs[arch] = {"layers": [
+            {
+                "urls": [reg.url("blobs", layer["digest"])],
+                "sha256": layer["digest"].split(":", 1)[1],
+                "media_type": layer["mediaType"],
+            }
+            for layer in manifest["layers"]
+        ]}
+    image = {k: spec[k] for k in ("registry", "repository") if k in spec}
+    image["tag"] = str(spec.get("tag", "latest"))
+    image["digest"] = digest
+    if reg.auth:
+        image["auth"] = {k: reg.auth[k] for k in ("realm", "service", "scope") if k in reg.auth}
+    return image, rootfs
 
 
 def _decompress(name: str, data: bytes) -> bytes:
@@ -485,6 +594,11 @@ def lock_platform(path: Path) -> Tuple[str, List[str]]:
         closures[arch] = closure
         problems += [f"{arch}: nothing provides {m}" for m in missing]
     problems += check_python(manifest, closures)
+    base_image, rootfs = None, None
+    if manifest.get("base_image"):
+        if manifest.get("rootfs"):
+            raise ValueError(f"{path}: set `rootfs` or `base_image`, not both")
+        base_image, rootfs = lock_base_image(manifest["base_image"], sorted(manifest["archs"]))
     pip_packages = manifest.get("pip_packages") or []
     pip_lock = path.with_name(path.stem + ".pip.txt")
     if pip_packages:
@@ -497,7 +611,7 @@ def lock_platform(path: Path) -> Tuple[str, List[str]]:
                 uv_compile(src, pip_lock, str(manifest["python"]), f"bazel run //tools/dev:lock_system -- {path.stem}")
     elif pip_lock.exists():
         pip_lock.unlink()
-    return render_lock(manifest, closures), problems
+    return render_lock(manifest, closures, base_image, rootfs), problems
 
 
 def lock_distro(pyproject: Path, repo_root: Path) -> Path:

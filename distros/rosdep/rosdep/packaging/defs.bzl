@@ -44,9 +44,12 @@ SOURCES = {
     "ubuntu-resolute": struct(format = "deb", release = "1resolute", base_depends = ["libc6"], python = "3.14"),
 }
 
-# Sources that publish a base root filesystem (`rootfs` in <source>.yaml), which
-# tests run inside and images start from.
-ROOTFS_SOURCES = ["ubuntu-resolute"]
+# Sources with a base root filesystem, which tests run inside and images start
+# from: a published tarball (`rootfs` in <source>.yaml), which becomes an
+# image's first layer, or a registry image (`base_image`), which images build on.
+TARBALL_BASE_SOURCES = ["ubuntu-resolute"]
+IMAGE_BASE_SOURCES = ["debian-trixie", "fedora-44", "fedora-45", "rhel-10"]
+ROOTFS_SOURCES = TARBALL_BASE_SOURCES + IMAGE_BASE_SOURCES
 
 _ARCH = {
     "deb": {"aarch64": "arm64", "x86_64": "amd64"},
@@ -118,7 +121,10 @@ def _ros_package_archive_impl(ctx):
     package_name = ctx.attr.package.label.repo_name.rstrip("+")
     ros_names = [n for n in ros.to_list() if n != package_name]
 
-    out = ctx.actions.declare_file("{}.{}".format(ctx.label.name, source.format))
+    # Named as on packages.ros.org (ros-<distro>-<pkg>_<version>_<arch>.deb or
+    # ros-<distro>-<pkg>-<version>-<release>.<arch>.rpm). The version is only
+    # known once package.xml is read, so the file goes in a directory.
+    out = ctx.actions.declare_directory(ctx.label.name)
     merged = ctx.actions.declare_file(ctx.label.name + "_merged.tar")
     args = ctx.actions.args()
     args.add("package")
@@ -135,7 +141,7 @@ def _ros_package_archive_impl(ctx):
     args.add("--arch", arch)
     args.add_all(ros_names, before_each = "--ros-depends")
     args.add_all(system, before_each = "--system-depends")
-    args.add("--out", out)
+    args.add("--out-dir", out.path)
     args.add("--merged-tar", merged)
     inputs = [manifest, ctx.file.package_xml] + dest_src_map.values()
     tools = []
@@ -296,16 +302,19 @@ _merged_tars = rule(
 def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyrical", tag = None, **kwargs):
     """A container image: the source's base root filesystem, the packages, and a setup.sh.
 
-    Under a dependency source's config this is an OCI image whose base layer is
-    the distribution's own root filesystem tarball (no registry pull), then one
-    layer per ROS package (merged into /opt/ros/<distro>), then setup.sh.
+    Under a dependency source's config this is an OCI image built on the
+    distribution's own base: its published root filesystem tarball as the first
+    layer (ubuntu-resolute), or its registry image pulled by digest (the
+    others). Then a layer of the ROS packages (merged into /opt/ros/<distro>)
+    and one with setup.sh.
     `bazel run :<name>_load` loads it into a local Docker/Podman/containerd.
 
     Args:
         name: target name.
         packages: ros_package_archive targets to install.
         prefix: install prefix (opt/ros/<distro>).
-        tag: image tag for the _load target (default ros-<name>:latest).
+        tag: image tag for the _load target (default ros-<module>:<source>,
+            e.g. ros-rcutils:rhel-10).
         **kwargs: common attributes.
     """
     visibility = kwargs.pop("visibility", None)
@@ -334,10 +343,13 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
     layer_from_tar(
         name = name + "_base_layer",
         src = select(dict(
-            [("@rosdep//:" + s, Label("//container:{}_base".format(s))) for s in ROOTFS_SOURCES],
-            **{"//conditions:default": Label("//container:{}_base".format(ROOTFS_SOURCES[0]))}
+            [("@rosdep//:" + s, Label("//container:{}_base".format(s))) for s in TARBALL_BASE_SOURCES],
+            **{"//conditions:default": Label("//container:{}_base".format(TARBALL_BASE_SOURCES[0]))}
         )),
-        target_compatible_with = compatible,
+        target_compatible_with = select(dict(
+            [("@rosdep//:" + s, []) for s in TARBALL_BASE_SOURCES],
+            **{"//conditions:default": ["@platforms//:incompatible"]}
+        )),
         visibility = ["//visibility:private"],
     )
     layer_from_tar(
@@ -354,8 +366,15 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
     )
     image_manifest(
         name = name,
-        layers = [
-            name + "_base_layer",
+        # A registry base image, or the tarball as the first layer.
+        base = select(dict(
+            [("@rosdep//:" + s, Label("//container:{}_base_image".format(s))) for s in IMAGE_BASE_SOURCES],
+            **{"//conditions:default": None}
+        )),
+        layers = select(dict(
+            [("@rosdep//:" + s, [name + "_base_layer"]) for s in TARBALL_BASE_SOURCES],
+            **{"//conditions:default": []}
+        )) + [
             name + "_packages_layer",
             name + "_setup_layer",
         ],
@@ -368,7 +387,11 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
     image_load(
         name = name + "_load",
         image = name,
-        tag = tag or "ros-{}:latest".format(native.module_name()),
+        # One tag per source, so images for different sources don't replace each other.
+        tag = tag or select(dict(
+            [("@rosdep//:" + s, "ros-{}:{}".format(native.module_name(), s)) for s in ROOTFS_SOURCES],
+            **{"//conditions:default": "ros-{}:latest".format(native.module_name())}
+        )),
         target_compatible_with = compatible,
         visibility = visibility,
     )

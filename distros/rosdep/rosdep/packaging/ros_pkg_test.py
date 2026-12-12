@@ -154,6 +154,13 @@ class RosPkgTest(unittest.TestCase):
         # Reproducible.
         self.assertEqual(deb, ros_pkg.build_deb(tree, pkg, "1resolute", "amd64", ["libc6", "ros-lyrical-rcutils"]))
 
+    def test_package_file_name(self):
+        pkg = ros_pkg.parse_package_xml(PACKAGE_XML)
+        self.assertEqual(ros_pkg.package_file_name("deb", "lyrical", pkg, "1resolute", "amd64"),
+                         "ros-lyrical-demo-pkg_1.2.3-1resolute_amd64.deb")
+        self.assertEqual(ros_pkg.package_file_name("rpm", "lyrical", pkg, "1.el10", "x86_64"),
+                         "ros-lyrical-demo-pkg-1.2.3-1.el10.x86_64.rpm")
+
     def test_rpm_macros(self):
         macros = ros_pkg.rpm_macros("%__mkdir @__MKDIR@\n%__git @__GIT@\n%_db_backend @DB_BACKEND@\n")
         self.assertEqual(macros, "%__mkdir /usr/bin/env mkdir\n%__git /bin/false\n%_db_backend dummy\n")

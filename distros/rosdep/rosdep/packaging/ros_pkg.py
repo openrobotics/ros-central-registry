@@ -317,6 +317,14 @@ def rpm_spec(tree: Tree, pkg: PackageXml, release: str, depends: List[str]) -> s
     return "\n".join(lines) + "\n"
 
 
+def package_file_name(fmt: str, distro: str, pkg: PackageXml, release: str, arch: str) -> str:
+    """The file name packages.ros.org uses (without the build farm's .<date>.<time> suffix)."""
+    name = ros_package_name(distro, pkg.name)
+    if fmt == "deb":
+        return f"{name}_{pkg.version}-{release}_{arch}.deb"
+    return f"{name}-{pkg.version}-{release}.{arch}.rpm"
+
+
 def build_rpm(tree: Tree, pkg: PackageXml, release: str, arch: str, depends: List[str],
               rpmbuild: str, macros_in: str, rpmrc_in: str) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
@@ -403,7 +411,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     pkg.add_argument("--arch", required=True, help="amd64/arm64 (deb) or x86_64/aarch64 (rpm)")
     pkg.add_argument("--ros-depends", action="append", default=[], help="ROS package names")
     pkg.add_argument("--system-depends", action="append", default=[], help="Distribution package names")
-    pkg.add_argument("--out", required=True)
+    pkg.add_argument("--out-dir", required=True, help="Directory to write <name>_<version>_<arch>.deb (or the .rpm) to")
     pkg.add_argument("--merged-tar", help="Also write the merged tree here (a layer)")
     pkg.add_argument("--rpmbuild")
     pkg.add_argument("--rpm-macros-in")
@@ -469,7 +477,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         except RuntimeError as e:
             print(e, file=sys.stderr)
             return 1
-    with open(args.out, "wb") as f:
+    os.makedirs(args.out_dir, exist_ok=True)
+    name = package_file_name(args.format, tree.distro, package_xml, args.release, args.arch)
+    with open(os.path.join(args.out_dir, name), "wb") as f:
         f.write(data)
     if args.merged_tar:
         with open(args.merged_tar, "wb") as f:

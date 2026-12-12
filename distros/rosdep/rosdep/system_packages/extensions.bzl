@@ -32,6 +32,8 @@ The lock file comes from `bazel run //tools/dev:lock_system`; nothing here talks
 to a live archive or resolves dependencies.
 """
 
+load("@rules_img//img:pull.bzl", "pull")
+
 _ARCH_TO_CPU = {
     "aarch64": "@platforms//cpu:aarch64",
     "amd64": "@platforms//cpu:x86_64",
@@ -325,10 +327,11 @@ sh_binary(
     visibility = ["//visibility:public"],
 )
 
-# The distribution's base root filesystem tarball, as published.
+# The distribution's base root filesystem tarball, as published (only for a
+# `rootfs` tarball; with a `base_image`, images build on the image itself).
 filegroup(
     name = "base",
-    srcs = ["base.tar.gz"],
+    srcs = glob(["base.tar.gz"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """
@@ -351,20 +354,99 @@ def _host_cpu(rctx):
     arch = rctx.os.arch
     return "@platforms//cpu:" + {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
 
+# OCI layer media types -> what rctx.extract calls them.
+_LAYER_TYPES = {
+    "application/vnd.docker.image.rootfs.diff.tar.gzip": "tar.gz",
+    "application/vnd.oci.image.layer.v1.tar": "tar",
+    "application/vnd.oci.image.layer.v1.tar+gzip": "tar.gz",
+    "application/vnd.oci.image.layer.v1.tar+zstd": "tar.zst",
+}
+
+def _registry_token(rctx, auth):
+    """An anonymous bearer token from a registry's token service (e.g. Docker Hub's)."""
+    url = auth["realm"] + "?" + "&".join(["{}={}".format(k, auth[k]) for k in ("service", "scope") if k in auth])
+    rctx.download(url = url, output = "_token.json")
+    body = json.decode(rctx.read("_token.json"))
+    rctx.delete("_token.json")
+    return body.get("token") or body.get("access_token")
+
+def _download_layer(rctx, layer, output, auth, token):
+    """Downloads a layer blob, by sha256 (so a cached blob needs no network or token)."""
+    result = rctx.download(url = layer["urls"], sha256 = layer["sha256"], output = output, allow_fail = bool(auth))
+    if result.success:
+        return token
+    token = token or _registry_token(rctx, auth)
+    rctx.download(
+        url = layer["urls"],
+        sha256 = layer["sha256"],
+        output = output,
+        headers = {"Authorization": "Bearer " + token},
+    )
+    return token
+
+def _apply_whiteouts(rctx, root):
+    """Applies (and removes) OCI whiteout files after a layer is extracted over earlier ones."""
+    stack = [rctx.path(root)]
+    for _ in range(1000000):  # Starlark has no while loops.
+        if not stack:
+            break
+        d = stack.pop()
+        for entry in d.readdir():
+            name = entry.basename
+            if name == ".wh..wh..opq":
+                # Opaque directory marker. Earlier layers' entries in `d` are
+                # kept (they can't be told apart from this layer's once both
+                # are extracted); base images are rarely more than one layer.
+                rctx.delete(entry)
+            elif name.startswith(".wh."):
+                rctx.delete(d.get_child(name[len(".wh."):]))
+                rctx.delete(entry)
+            elif entry.is_dir and not _is_link(rctx, entry):
+                stack.append(entry)
+
+def _is_link(rctx, path):
+    return str(path.realpath) != str(path)
+
+def _install_test_package(rctx, pkg, i):
+    tmp = "_pkg{}".format(i)
+    if rctx.attr.format == "rpm":
+        rctx.download(url = pkg["urls"], sha256 = pkg["sha256"], output = tmp + ".rpm")
+        # -P: the base image's lib64 etc. are symlinks into usr/ (the usr merge),
+        # and rpm paths like ./lib64/... must be extracted through them.
+        result = rctx.execute([rctx.path(rctx.attr.bsdtar), "-xPf", tmp + ".rpm", "-C", "rootfs"])
+        if result.return_code:
+            fail("{}: unpacking {}: {}".format(rctx.name, pkg["urls"][0], result.stderr))
+        rctx.delete(tmp + ".rpm")
+        return
+    rctx.download_and_extract(url = pkg["urls"], sha256 = pkg["sha256"], type = "deb", output = tmp)
+    data = [f for f in rctx.path(tmp).readdir() if f.basename.startswith("data.tar")]
+    if data:
+        rctx.extract(data[0], output = "rootfs")
+    rctx.delete(tmp)
+
 def _rootfs_impl(rctx):
-    # The tarball itself is also the base layer of images built for this
-    # source (see @rosdep//packaging:defs.bzl).
-    rctx.download(url = rctx.attr.urls, sha256 = rctx.attr.sha256, output = "base.tar.gz")
-    rctx.extract("base.tar.gz", output = "rootfs")
+    if rctx.attr.layers:
+        # A base image's layers, in order. Images build on the image itself
+        # (pulled by digest), so no tarball is kept.
+        auth = json.decode(rctx.attr.auth) if rctx.attr.auth else None
+        token = None
+        layers = json.decode(rctx.attr.layers)
+        for i, layer in enumerate(layers):
+            blob = "_layer{}".format(i)
+            token = _download_layer(rctx, layer, blob, auth, token)
+            rctx.extract(blob, output = "rootfs", type = _LAYER_TYPES.get(layer["media_type"], "tar.gz"))
+            rctx.delete(blob)
+            if i:
+                _apply_whiteouts(rctx, "rootfs")
+    else:
+        # The tarball itself is also the base layer of images built for this
+        # source (see @rosdep//packaging:defs.bzl).
+        rctx.download(url = rctx.attr.urls, sha256 = rctx.attr.sha256, output = "base.tar.gz")
+        rctx.extract("base.tar.gz", output = "rootfs")
 
     # The test packages' payloads go on top (maintainer scripts aren't run).
     for i, pkg in enumerate(json.decode(rctx.attr.packages) if rctx.attr.packages else []):
-        tmp = "_pkg{}".format(i)
-        rctx.download_and_extract(url = pkg["urls"], sha256 = pkg["sha256"], type = "deb", output = tmp)
-        data = [f for f in rctx.path(tmp).readdir() if f.basename.startswith("data.tar")]
-        if data:
-            rctx.extract(data[0], output = "rootfs")
-        rctx.delete(tmp)
+        _install_test_package(rctx, pkg, i)
 
     # When this root filesystem is a foreign architecture, keep the host
     # architecture's static qemu-user binary for it next to the runner.
@@ -403,13 +485,20 @@ _rootfs = repository_rule(
     implementation = _rootfs_impl,
     attrs = {
         "arch": attr.string(mandatory = True),
+        # JSON {"realm", "service", "scope"}: where to get a token for `layers`.
+        "auth": attr.string(),
+        "bsdtar": attr.label(doc = "bsdtar for the host, to unpack rpm test packages."),
+        "format": attr.string(default = "apt", values = ["apt", "rpm"]),
+        # JSON [{"urls", "sha256", "media_type"}]: a base image's layers, instead of a tarball.
+        "layers": attr.string(),
         "lock": attr.string(),
-        # JSON [{"urls", "sha256"}] of the debs installed on top for tests.
+        # JSON [{"urls", "sha256"}] of the packages installed on top for tests.
         "packages": attr.string(),
         # JSON {arch: {"urls", "sha256"}} of the qemu-user package per architecture.
         "qemu": attr.string(),
-        "sha256": attr.string(mandatory = True),
-        "urls": attr.string_list(mandatory = True),
+        # A tarball root filesystem.
+        "sha256": attr.string(),
+        "urls": attr.string_list(),
     },
 )
 
@@ -423,7 +512,16 @@ filegroup(
     }}),
     visibility = ["//visibility:public"],
 )
-{run}"""
+{run}{base_image}"""
+
+_HUB_BASE_IMAGE = """
+# The distribution's base image, pulled by digest: what images build on.
+alias(
+    name = "base_image",
+    actual = "@{repo}//:image",
+    visibility = ["//visibility:public"],
+)
+"""
 
 _HUB_RUN = """
 # Runs a command inside the distribution's root filesystem (--run_under).
@@ -494,6 +592,7 @@ def _hub_impl(rctx):
             for arch, labels in sorted(all_data.items())
         ]),
         run = run,
+        base_image = _HUB_BASE_IMAGE.format(repo = rctx.attr.base_image) if rctx.attr.base_image else "",
     ))
 
 _hub = repository_rule(
@@ -505,6 +604,8 @@ _hub = repository_rule(
         "packages": attr.string_dict(),
         # arch -> repository holding that architecture's root filesystem.
         "rootfs": attr.string_dict(),
+        # The repository holding the pulled base image, if the lock names one.
+        "base_image": attr.string(),
     },
 )
 
@@ -561,8 +662,12 @@ def _system_packages_impl(mctx):
                 _rootfs(
                     name = repo,
                     arch = arch,
-                    urls = [info["url"]],
-                    sha256 = info["sha256"],
+                    urls = [info["url"]] if "url" in info else [],
+                    sha256 = info.get("sha256", ""),
+                    layers = json.encode(info["layers"]) if "layers" in info else "",
+                    auth = json.encode(lock["base_image"]["auth"]) if lock.get("base_image", {}).get("auth") else "",
+                    format = lock["format"],
+                    bsdtar = "@rosdep_bsdtar//:tar" if lock["format"] == "rpm" else None,
                     lock = str(tag.lock),
                     qemu = json.encode(qemu) if qemu else "",
                     packages = json.encode([
@@ -571,11 +676,24 @@ def _system_packages_impl(mctx):
                     ]),
                 )
                 rootfs[arch] = repo
+            base_image = ""
+            if lock.get("base_image"):
+                image = lock["base_image"]
+                base_image = tag.name + "_base_image"
+                pull(
+                    name = base_image,
+                    registry = "index.docker.io" if image["registry"] == "docker.io" else image["registry"],
+                    repository = image["repository"],
+                    tag = image["tag"],
+                    digest = image["digest"],
+                    platforms = ["linux/amd64", "linux/arm64"],
+                )
             _hub(
                 name = tag.name,
                 lock = str(tag.lock),
                 packages = {p: json.encode(a) for p, a in packages.items()},
                 rootfs = rootfs,
+                base_image = base_image,
             )
     return mctx.extension_metadata(reproducible = True)
 

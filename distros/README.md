@@ -15,13 +15,33 @@ registry module versions in a pull request (see [Releases](#releases-rendering-r
 In short, the dev workspace is for developers, and it is what produces the registry modules for
 stable releases, which are designed to be immutable releases for production.
 
+Where this is heading:
+
+- **No `rosdistro` module.** Third-party C/C++ and Python dependencies come from `rosdep-<key>`
+  proxy modules, one per rosdep key. Build settings that live in `rosdistro` today move to the
+  package that owns them: `@rosdistro//:rmw` becomes `@rmw_implementation//:rmw`, for example.
+- **One proxy, several dependency sources.** A proxy builds its library from the BCR (the `bcr`
+  source), or uses a distribution's own packages (`ubuntu-resolute`, `debian-trixie`, `fedora-44`,
+  `fedora-45`, `rhel-10`). The hermetic-llvm toolchain compiles everything, configured by the target
+  platform: musl and libc++ for `bcr`, the distribution's glibc and libstdc++ otherwise.
+- **Build, test and package for each source.** Tests for a distribution run inside that
+  distribution's own root filesystem (under qemu for a foreign architecture). Packages become debs,
+  rpms or tar layers, split into runtime and development halves, and container images are built from
+  them. That serves two uses: images to deploy to robots, and underlays developers install and
+  build on.
+- **Small dependency chains.** Packages depend on the least they need from each other, usually an
+  `ament_index` or a library target. Only `ament_package` rules (and packaging rules) may depend on
+  an `ament_package`, and that is enforced.
+- **Globs in build files** instead of long hand-maintained `srcs` and `hdrs` lists.
+
 Contents:
 
 - [How development works](#how-development-works) and [Releasing with bloom](#releasing-with-bloom):
   background on how upstream ROS is developed and released.
 - [Directory layout](#directory-layout): what lives where under `distros/`.
 - [Distributions](#distributions): the layered `.repos` files that pin upstream sources.
-- [Design](#design): goals, rosdep proxy modules, recipes, packaging and compact dependency chains.
+- [Design](#design): goals, rosdep proxy modules, recipes, dependency sources, testing, packaging
+  and compact dependency chains.
 - [Developer workflow](#developer-workflow): set up, fix in place, roll up, commit.
 - [Releases](#releases-rendering-registry-modules): turning a rosdistro release into registry modules.
 - [Agents in CI](#agents-in-ci): running the same loop unattended.
@@ -95,13 +115,17 @@ distros/
     ├── keys.yaml                    rosdep key -> the targets its proxy owns
     ├── rosdep/                      the `rosdep` module: where third-party dependencies come from
     │   ├── BUILD.bazel              the dep_source constraint (bcr, ubuntu-resolute, ...)
-    │   ├── defs.bzl                 rosdep_system_library, for libraries from system packages
-    │   ├── system_packages/         extension: repositories for the packages a lock file names
-    │   └── platforms/               a platform, apt manifest and lock file per system source
-    └── rosdep-<key>/                proxy Bazel module for one rosdep key
-        ├── BUILD.bazel              the targets packages use, selecting on the dep source
-        ├── bcr/BUILD.bazel          the library built from its BCR module
-        └── <source>/BUILD.bazel     the library from <source>'s system packages (if supported)
+    │   ├── defs.bzl                 rosdep_system_library and rosdep_system_py_library
+    │   ├── system_packages/         extension: package, root filesystem and base image repositories
+    │   ├── platforms/               per system source: a platform, a manifest (<source>.yaml),
+    │   │                            its lock (<source>.lock.json) and pip lock (<source>.pip.txt)
+    │   ├── container/               runs tests inside a source's root filesystem (--run_under)
+    │   └── packaging/               :pkg (deb, rpm or tar) and :image rules, and their tool
+    ├── rosdep-<key>/                proxy Bazel module for one rosdep key (C/C++ or tools)
+    │   ├── BUILD.bazel              the targets packages use, selecting on the dep source
+    │   ├── bcr/BUILD.bazel          the library built from its BCR module
+    │   └── <source>/BUILD.bazel     the library from <source>'s system packages (if supported)
+    └── rosdep-python3-<key>/        proxy for a Python rosdep key: pip (bcr) or python3-* packages
 ```
 
 # Distributions
@@ -201,23 +225,29 @@ in that distribution
 
 ## Goals
 
-1. **Third-party dependencies go through `rosdep-<key>` proxy modules**, not through the
-   `rosdistro` module. Each proxy does a `bazel_dep` on the BCR module that provides the rosdep key
-   and adds what ROS packages need on top: `ament_package` targets for packaging and
-   `cc_shared_library` targets where one dynamic copy is required.
+1. **Third-party dependencies go through `rosdep-<key>` proxy modules,** and the `rosdistro` module
+   goes away. Each proxy wraps the BCR module that provides the rosdep key, or a distribution's
+   packages, behind the labels ROS packages use. Build settings that live in `rosdistro` today
+   (`@rosdistro//:rmw`, ...) move to the package that owns them (`@rmw_implementation//:rmw`).
 2. **A workspace is a set of local modules.** A repository can hold several packages, so the
    workspace root `MODULE.bazel` has one `local_path_override` per package, several of them pointing
    into the same repository. The Bazel files come from the latest version of each package in
    `../modules`; most of the work is copying and repackaging them.
-3. **A workspace can be serialised to debs, rpms or `:tar` layers** above a distribution's base
-   image (with [rules_img](https://github.com/bazel-contrib/rules_img)), using the techniques in
-   [ros-build-infra-party](https://github.com/asymingt/ros-build-infra-party). This needs one global
-   switch for every third-party dependency between a hermetic `bazel_dep` on the BCR and the
-   distribution's own library: the [dependency source](#dependency-sources-and-packaging).
-4. **Dependency chains are as compact as possible.** An `ament_package` target may only appear in the
-   `deps` of another `ament_package` target, so intermediate targets never pull in the large bundles
-   of files that packaging needs.
-5. **Registry modules are generated, not hand-maintained.** The dev workspace tracks upstream
+3. **One switch for every third-party dependency: the
+   [dependency source](#dependency-sources).** `bcr` builds everything from source with musl and
+   libc++; a distribution source uses that distribution's packages, glibc and libstdc++. hermetic-llvm
+   compiles in every case, configured by the target platform.
+4. **Build, test and package for each source.** Tests for a distribution run inside its own root
+   filesystem ([Testing](#testing-inside-the-distribution)). Packages become debs, rpms or tar layers
+   with runtime and development halves, and container images are assembled from them
+   ([Packaging](#packaging)).
+5. **Dependency chains are as compact as possible.** Targets depend on the least they need in another
+   package, usually its `ament_index` or a library. Only `ament_package` rules and the packaging rules
+   may depend on an `ament_package`, and the rule enforces it
+   ([Compact dependency chains](#compact-dependency-chains)).
+6. **Build files use globs** for sources, headers and data, rather than long hand-maintained lists
+   ([Build files](#build-files)).
+7. **Registry modules are generated, not hand-maintained.** The dev workspace tracks upstream
    development; a rosdistro release is built from the same recipes at the released commits and
    rendered into `../modules/<package>/<version>/` for the registry.
 
@@ -232,8 +262,10 @@ Measured on the latest version of each of the 1,811 modules in `../modules`:
   `ament_underlay` and the colcon install templates), the third-party C/C++ hub (`overlay/cc`, 323
   BCR `bazel_dep`s), the Python hub (`pip_ros`) and the Rust rules.
 - `ament_package` already produces a per-package `:tar` and an `AmentPackageInfo` provider that
-  `ament_underlay` combines into one tarball per variant.
-- Goal 4 is mostly followed but not enforced: outside `ament_package` itself, 744 `ament_index`
+  `ament_underlay` combines into one tarball per variant. Its default outputs also carry every
+  dependency's files, so anything that depends on it builds those too: building `@rcutils//:tar` for a
+  new platform compiles OpenCV, Fast DDS and the Foxglove SDK, none of which rcutils uses.
+- Goal 5 is mostly followed but not enforced: outside `ament_package` itself, 744 `ament_index`
   targets and 10 `launch_ros_binary` targets depend on another package's `:ament_package`.
 
 ## rosdep proxy modules
@@ -260,15 +292,36 @@ Each rosdep key a distribution uses gets a module in `rosdep/rosdep-<key>/`:
   mechanical relabelling (`@rosdistro//cc:eigen` becomes `@rosdep-eigen//:eigen`):
   - `cc_library` facades for the key and any finer-grained targets (e.g. `boost.asio`);
   - `cc_shared_library` targets (`*_shared`) where packages need one dynamic copy;
-  - `:ament_package`, which carries the library files and licence for packaging with the `bcr`
-    source, and the system package names to depend on with a system source;
-  - a subpackage per [dependency source](#dependency-sources-and-packaging) (`bcr/`,
-    `ubuntu-resolute/`, ...) that the targets above `select()` between.
+  - a subpackage per [dependency source](#dependency-sources) (`bcr/`, `ubuntu-resolute/`, ...)
+    that the targets above `select()` between.
+- **Under `bcr`, a proxy is an installable package.** No operating system provides the library, so
+  the proxy's `bcr` branch installs its own shared library, headers, licence and source pointer into
+  `/opt/ros/<distro>/{lib,include,share}`, as a ROS `*_vendor` package does, and is packaged like a
+  ROS package ([Packaging](#packaging)). It exposes only a shared library, never a static one: a static
+  copy inside a ROS library would mean ODR violations and break the LGPL.
+- **Names never include the distribution:** the module is `rosdep-tinyxml2`. The distribution only
+  appears in installable package names (`ros-lyrical-rosdep-tinyxml2`), the same way `rclcpp` becomes
+  `ros-lyrical-rclcpp`.
 
 The contents are copied out of the `rosdistro` module's `overlay/cc/BUILD.bazel` and `MODULE.bazel`,
 not rewritten. Which targets belong to which key is worked out by matching the rosdep keys each
 package names in its `package.xml` against the `@rosdistro//cc:*` labels in its overlay, across every
 module; the few that can't be matched are listed for a person to assign.
+
+### Python proxies
+
+A Python rosdep key (`python3-yaml`) gets a `rosdep-python3-<key>` proxy whose targets are named
+after the pip requirement recipes already use (`requirement("pyyaml")` becomes
+`@rosdep-python3-yaml//:pyyaml`):
+
+- **`bcr`:** the package from pip, through the workspace's `rosdep_pip` hub. The hub is locked with uv
+  from `<distro>/pyproject.toml` into `<distro>/requirements.txt`, for every Python version the
+  workspace supports (3.11 to 3.15).
+- **A distribution source:** the distribution's `python3-*` package (`rosdep_system_py_library`), or
+  pip when rosdep says the distribution doesn't package it. In that case the source's `pip_packages`
+  are locked for its own Python version into `<source>.pip.txt`.
+- Each source's platform sets rules_python's Python version to the distribution's (3.14 on resolute,
+  3.12 on rhel-10, ...), so C extensions are built for the interpreter that will load them.
 
 ## Recipes
 
@@ -296,26 +349,32 @@ Patches written against release tarballs don't always apply to development branc
 tries each one against the pinned checkout and reports those that fail, for a developer to fix with
 the [workflow](#developer-workflow) below.
 
-## Dependency sources and packaging
+## Dependency sources
 
-The aim is to turn a dev workspace into debs, rpms and container images for ROS packages, using the
-approach in [ros-build-infra-party](https://github.com/asymingt/ros-build-infra-party), and to test
-them against the distribution they are for:
+The aim is to build, test and package a dev workspace for the system it will run on: debs, rpms and
+container images for ROS packages, using the approach in
+[ros-build-infra-party](https://github.com/asymingt/ros-build-infra-party), tested against the
+distribution they are for:
 
 ```
-bazel build --config=desktop_full --config=ubuntu-resolute //:deb
+bazel test --config=ubuntu-resolute @rcutils//...         # tests inside Ubuntu 26.04
+bazel build --config=rhel-10 @rcutils//:pkg               # ros-lyrical-rcutils-<version>-1.el10.x86_64.rpm
+bazel run --config=fedora-45 @rcutils//:image_load        # docker run ros-rcutils:fedora-45
 ```
 
 The hard part is dependencies. A deb for Ubuntu must link against Ubuntu's own libraries and declare
-them in `Depends:`, while a self-contained `:tar` layer or a registry module builds everything from
-source. The `rosdep` module (`rosdep/rosdep/`) holds the switch between the two.
+them in `Depends:`, while a `bcr` build compiles everything from source and has to ship it. The
+`rosdep` module (`rosdep/rosdep/`) holds the switch between the two.
 
 ### The dependency source is part of the target platform
 
 - **Sources.** `@rosdep//:dep_source` is a `constraint_setting` with one value per source:
-  - **`bcr`** (the default): every proxy builds its library from the BCR module, as today.
+  - **`bcr`** (the default): every proxy builds its library from the BCR module. The target is musl
+    and libc++ throughout, with the C++ runtime shared rather than linked into every library
+    ([Packaging for `bcr`](#packaging-for-bcr)).
   - **`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`**: proxies use the
-    headers and shared libraries from that distribution's packages.
+    headers and shared libraries from that distribution's packages, built against its glibc and
+    libstdc++.
 - **Why a platform and not a flag.** Ubuntu's libraries are built with GCC against libstdc++ and the
   distribution's glibc, while the hermetic toolchain defaults to libc++ and glibc 2.34. Linking the
   two breaks as soon as a `std::string` crosses between them. The `@llvm` toolchain can target the
@@ -345,10 +404,11 @@ source. The `rosdep` module (`rosdep/rosdep/`) holds the switch between the two.
 - **Using it.** `setup_workspace` writes configs into the workspace's `.bazelrc`:
   `--config=<source>-x86_64` and `--config=<source>-aarch64` select a platform, and
   `--config=<source>` is the host's architecture. Each puts its platform in the output directory
-  name, so sources and architectures keep their own outputs and switching doesn't rebuild. The host
-  architecture's platform is also added as an execution platform after the host's, so tests (which
-  need an execution platform with every target constraint) have somewhere to run while build actions
-  stay on the host; a cross-compiled build can't run its tests here.
+  name, so sources and architectures keep their own outputs and switching doesn't rebuild. The
+  source's platforms are also execution platforms after the host's, so tests (which need an execution
+  platform with every target constraint) have somewhere to run while build actions stay on the host.
+  `bazel test` under a source's config runs each test inside that distribution's root filesystem,
+  under qemu for the other architecture ([Testing](#testing-inside-the-distribution)).
 - **No sysroot from packages.** Earlier drafts built against a sysroot unpacked from the base image.
   The toolchain's glibc stubs and libstdc++ at the right versions give the same ABI without one; only
   the third-party libraries themselves come from packages.
@@ -379,19 +439,25 @@ with an `archive_override`, without the RCR's llvm patches. Three things follow,
 
 There are five system sources so far, each a manifest and a lock file in `rosdep/rosdep/platforms/`:
 
-| Source | Archive | glibc | libstdc++ (runtime → toolchain) |
-|---|---|---|---|
-| `ubuntu-resolute` | `snapshot.ubuntu.com`, main + universe | 2.43 | 16 pre-release → 15.2.0 |
-| `debian-trixie` | `snapshot.debian.org`, main | 2.41 | 14.2.0 → 14.2.0 |
-| `fedora-44` | release repository, Koji URLs | 2.43 | 16.0.1 pre-release → 15.2.0 |
-| `fedora-45` | release repository, Koji URLs | 2.44 | 16.2.1 → 16.1.0 |
-| `rhel-10` | UBI 10 + EPEL 10, Koji URLs for EPEL | 2.39 | 14.4.1 → 14.3.0 |
+| Source | Archive | glibc | libstdc++ (runtime → toolchain) | Python | Base for tests and images |
+|---|---|---|---|---|---|
+| `ubuntu-resolute` | `snapshot.ubuntu.com`, main + universe | 2.43 | 16 pre-release → 15.2.0 | 3.14 | `ubuntu-base` 26.04 tarball |
+| `debian-trixie` | `snapshot.debian.org`, main | 2.41 | 14.2.0 → 14.2.0 | 3.13 | `docker.io/library/debian:trixie-slim` |
+| `fedora-44` | release repository, Koji URLs | 2.43 | 16.0.1 pre-release → 15.2.0 | 3.14 | `registry.fedoraproject.org/fedora-minimal:44` |
+| `fedora-45` | release repository, Koji URLs | 2.44 | 16.2.1 → 16.1.0 | 3.15 | `registry.fedoraproject.org/fedora-minimal:45` |
+| `rhel-10` | UBI 10 + EPEL 10, Koji URLs for EPEL | 2.39 | 14.4.1 → 14.3.0 | 3.12 | `registry.access.redhat.com/ubi10/ubi-minimal` |
 
 The toolchain's libstdc++ is the newest `@llvm` offers that isn't newer than the distribution's
 runtime: an older libstdc++ is always compatible with a newer runtime, never the other way round.
 
 - **Manifests** (`<source>.yaml`) name the archive, the architectures and the development packages
-  the proxies use. Two formats:
+  the proxies use, and optionally:
+  - the base root filesystem: `rootfs`, a published tarball per architecture (Ubuntu's
+    `ubuntu-base`), or `base_image`, a registry image by tag;
+  - `test_packages`, installed on top of it for tests (`python3`, for launch tests);
+  - `qemu`, the package with a static qemu-user, for running the other architecture's tests.
+
+  Two formats:
   - `apt`: a snapshot timestamp, suites and components. Snapshots never change.
   - `rpm`: repository URLs. Fedora has no snapshot service and its updates repositories drop old
     builds, so manifests use the frozen release repositories and the lock records each package's
@@ -401,8 +467,10 @@ runtime: an older libstdc++ is always compatible with a newer runtime, never the
 - **`bazel run //tools/dev:lock_system -- <source>`** resolves the dependency closure (Debian
   `Depends`/`Provides`, or rpm capabilities such as `libc.so.6()(64bit)` and file paths; rpm's rich
   boolean dependencies are left out) and writes `<source>.lock.json`: every package per architecture
-  with its version, URLs and sha256. Moving to a newer archive is a reviewable change to these two
-  files, like a `.repos` pin bump.
+  with its version, URLs and sha256. A `base_image` is locked to its index digest and each
+  architecture's layer blobs, plus the token endpoint if the registry needs one (Docker Hub does).
+  Moving to a newer archive or base image is a reviewable change to these two files, like a `.repos`
+  pin bump.
 - **The module's `system_packages` extension** (`@rosdep//system_packages:extensions.bzl`) reads each lock file and creates a
   repository per package. Debs are unpacked with Bazel's own `.deb` and `.tar.*` support; rpms with
   the same pinned `bsdtar` binary `tar.bzl` uses, since Bazel can't read rpm payloads. A hub
@@ -416,8 +484,9 @@ runtime: an older libstdc++ is always compatible with a newer runtime, never the
 We use our own small extension rather than [rules_distroless](https://github.com/bazel-contrib/rules_distroless)'
 `apt` for building against packages: its C/C++ import reads `data.tar.xz` with the host's `tar`,
 while Ubuntu has shipped `data.tar.zst` since 21.10, it has no rpm support, and it links whole
-dependency closures (including `libc6`) where we only want the library itself. rules_distroless
-remains the right tool for assembling Debian and Ubuntu base images (below).
+dependency closures (including `libc6`) where we only want the library itself. Base images don't need
+it either: a source's own published root filesystem or registry image is the base, with packages
+added as layers.
 
 ### Scaling to hundreds of keys
 
@@ -476,72 +545,193 @@ expects. A per-key opt-in in `keys.yaml` can be added later if one is ever neede
 Version skew is expected: resolute has tinyxml2 11.0.0, the BCR 10.0.0. Recipes that hit API
 differences fix them upstream or `select()` on the source, and CI builds both.
 
-### From ament_package targets to debs, rpms and images
+## Testing inside the distribution
 
-- **The package graph is the deb graph.** Because an `ament_package` may only depend on other
-  `ament_package` targets ([compact chains](#compact-dependency-chains)), walking them from a
-  variant's root packages visits exactly the `package.xml` dependency graph. Each `ament_package`
-  will return a provider with its name and version, an install-tree `pkg_files` under
-  `/opt/ros/<distro>` (`lib/`, `include/`, `share/<pkg>/`, `lib/python3.X/site-packages`), its direct
-  ROS dependencies and, in a system source, the runtime packages its proxies need.
-- **One deb per ROS package,** named as bloom names them (`ros-lyrical-rcutils`), with
-  `Depends: ros-lyrical-<dep> (= <version>)` for ROS dependencies (exact, because the ABI is only
-  guaranteed for one build) plus the system runtime packages. `//:deb` collects them for the
-  selected variant; one deb for everything would throw the dependency information away. Versions
-  follow the package.xml version plus `-1<codename>.<snapshot timestamp>`. rpms are the same with
-  `Requires:` and dnf names.
-- **One tar per package feeds everything.** The deb's `data.tar`, the rpm payload and the image
-  layers contain the same bytes, so what is tested in the image is what ships.
-- **Images merge layers.** Docker and overlayfs allow about 127 layers and `desktop_full` has around
-  400 packages, so images stack a few merged layers (per variant layer: `ros_core`, `ros_base`, ...)
-  rather than one per package. The base is the distribution's own image pulled by digest with
-  [rules_img](https://github.com/bazel-contrib/rules_img), plus a rules_distroless layer with the
-  runtime packages from the lock file and their dpkg status entries, so apt still knows what is
-  installed. A distroless base without apt or dpkg couldn't check that the debs install.
-- **Relocatable install trees.** Installed binaries can't rely on Bazel runfiles: `ament_package`
-  needs `$ORIGIN`-relative rpaths into `/opt/ros/<distro>/lib`, the ament index under
-  `share/ament_index`, and the environment (`AMENT_PREFIX_PATH`, `PYTHONPATH`, `LD_LIBRARY_PATH`) set
-  in the image or by a `setup.sh`. This is the largest piece of work in the ament rules.
-- **Python** is its own dependency problem: in a system source, C extensions (rclpy, typesupport) must
-  build against the distribution's `python3` ABI (3.14 on resolute) rather than the hermetic
-  interpreter, and pip requirements map to `python3-*` packages through rosdep's Python keys. That
-  needs a system Python toolchain in the platform, and Python proxies.
+`bazel test --config=<source>` runs every test inside that distribution's own userland, without a
+container daemon:
 
-### Testing against the distribution
+- **Root filesystem.** Each source with a `rootfs` or `base_image` gets a repository per architecture
+  holding the unpacked root filesystem: Ubuntu's `ubuntu-base` tarball, or the base image's layers
+  (by digest, with OCI whiteouts applied). `test_packages` from the lock (`python3`) are unpacked on
+  top, debs with Bazel's own `.deb` support and rpms with the pinned `bsdtar`.
+- **Runner.** `setup_workspace` adds `test:<source>-<cpu> --run_under=@rosdep//container:<source>`.
+  The runner (`run_in_rootfs.sh`, generated per root filesystem) uses bubblewrap. The distribution's
+  `/usr`, `/etc` and dynamic loader replace the host's; Bazel's output user root, the workspace
+  sources and the test's directories are bound in at the same paths. Each test also gets a private
+  network namespace, so concurrent tests can't discover each other's ROS nodes.
+- **Foreign architectures.** For the other architecture, the runner mounts a binfmt_misc instance of
+  its own inside an unprivileged user namespace (Linux 6.7 and newer). That registers the
+  distribution's static `qemu-user` (`qemu` in the manifest), so every guest binary runs under qemu,
+  including the ones a test starts. Nothing changes on the host. On older kernels, only the test
+  binary itself runs under qemu.
+- **What has been run.** rcutils' 43 tests pass under `ubuntu-resolute`, `rhel-10` and `fedora-45`,
+  and 42 of them pass on `ubuntu-resolute-aarch64` under qemu. The launch test is excluded on aarch64:
+  foonathan_memory runs a program it builds during the build, which a cross-compile can't do (fixed by
+  giving its proxy a system branch).
+- **Still to come:** `bcr` tests in the minimal root filesystem its images use
+  ([Packaging for `bcr`](#packaging-for-bcr)), so a passing test proves the dependency closure is
+  complete; qemu for the rpm sources (from Fedora's `qemu-user-static-*` packages).
 
-| Level | What it checks | How |
+## Packaging
+
+Each package declares, next to its `ament_package`:
+
+```python
+load("@rosdep//packaging:defs.bzl", "ros_package_archive", "ros_package_image")
+
+ros_package_archive(name = "pkg")
+
+ros_package_image(name = "image", packages = [":pkg"])
+```
+
+### One install model, three formats
+
+A package's installed files are described once (the per-package file map today; a `RosInstallInfo`
+provider in the design), relative to `/opt/ros/<distro>`, merged as the ROS build farm installs
+them, along with its dependencies:
+
+| Field | Meaning |
+|---|---|
+| runtime files | versioned shared libraries, executables, Python packages, `share/<pkg>/` apart from CMake files (launch files, params, `package.xml`, interface definitions that `ros2 interface show` reads), environment hooks, the ament index, licences |
+| development files | `include/`, `share/<pkg>/cmake/`, `lib/pkgconfig/`, unversioned `.so` symlinks |
+| ROS dependencies | other ROS packages, found by walking the `ament_package`'s `deps` |
+| vendored dependencies | `rosdep-*` proxies installed alongside (`bcr` only) |
+| system dependencies | the distribution's runtime packages, from the proxies' `RosdepSystemInfo` |
+
+`:pkg` writes it in the source's format, named as packages.ros.org names them:
+
+| Source | `bazel build @rcutils//:pkg` writes |
+|---|---|
+| ubuntu-resolute, debian-trixie | `pkg/ros-lyrical-rcutils_7.1.5-1resolute_amd64.deb` |
+| fedora-*, rhel-10 | `pkg/ros-lyrical-rcutils-7.1.5-1.el10.x86_64.rpm` (built by an rpmbuild compiled from source) |
+| bcr | `pkg/ros-lyrical-rcutils_7.1.5_amd64.tar`, plus a JSON manifest of its dependencies *(planned)* |
+
+The version comes from `package.xml` when the package is built, so the file goes into a `pkg/`
+directory named in advance. The build farm's `.<date>.<time>` suffix is left out to keep builds
+reproducible.
+
+- **Runtime and development halves, for every format.** Each package becomes `ros-lyrical-<pkg>` and
+  `ros-lyrical-<pkg>-dev`, the second depending on the first at the same version, in debs, rpms and
+  `bcr` tars alike. There are two uses: robot images take only the runtime halves, and underlays for
+  developers add the development halves. This differs from packages.ros.org, whose debs include
+  headers; builds outside this repository that expect that need the `-dev` package too.
+  *(Decided, not built: `:pkg` is one package today.)*
+- **Names.** Module and directory names never include the distribution (`rclcpp`,
+  `rosdep-tinyxml2`); installable names always do (`ros-lyrical-rclcpp`,
+  `ros-lyrical-rosdep-tinyxml2`).
+- **Only the package's own files are inputs,** read from its file map rather than from
+  `ament_package`'s default outputs or `:tar`, which also carry every dependency's files.
+
+### Images
+
+`:image` is an OCI image built with [rules_img](https://github.com/bazel-contrib/rules_img), and
+`bazel run :image_load` loads it into Docker, Podman or containerd as `ros-<module>:<source>` (for
+example `ros-rcutils:fedora-45`):
+
+| Source | Base | Then |
 |---|---|---|
-| Full test suite | Code built against the distribution's libraries and ABI | `bazel test --config=desktop_full --config=ubuntu-resolute //...`, on an execution platform whose `container-image` is the base image (docker sandbox locally, remote execution in CI). On a host whose glibc and libstdc++ are at least as new, tests also run directly. |
-| Package smoke tests | That the debs and images work once installed | A few tests in the assembled image: `ros2 pkg list`, `python3 -c "import rclpy"`, talker and listener; optionally `apt install ./*.deb` on the plain base to check every `Depends:` resolves. |
+| ubuntu-resolute | the `ubuntu-base` tarball, as the first layer | packages, then `setup.sh` |
+| debian-trixie, fedora-*, rhel-10 | the distribution's image, pulled by digest (`base_image`) | packages, then `setup.sh` |
+| bcr *(planned)* | an empty or distroless base | the C++ runtime, one layer per vendored package, packages, then `setup.sh` |
 
-rules_img builds and pushes images but doesn't run tests; it provides the image both levels run in.
+`setup.sh` sets `ROS_DISTRO`, `AMENT_PREFIX_PATH`, `LD_LIBRARY_PATH`, `PATH` and `PYTHONPATH` for the
+prefix. All five distribution images of rcutils load and run, with `librcutils.so` resolving against
+each distribution's own libc. Still to add: a layer with the distribution's runtime packages for
+packages that need them, from the lock and the proxies' `RosdepSystemInfo`.
+
+### Packaging for `bcr`
+
+Under `bcr` the operating system provides nothing, so an image or underlay must carry every vendored
+dependency. Each `rosdep-*` proxy therefore installs itself into `/opt/ros/<distro>` as its own package
+(`ros-lyrical-rosdep-tinyxml2`, `-dev`), with:
+
+- **its shared library, never a static copy.** The proxy's `bcr` branch is a `cc_shared_library` with
+  a facade that provides `CcSharedLibraryInfo`, the same shape `rosdep_system_library` has, so
+  consumers link it dynamically, and Bazel's own check fails any library that would also link it
+  statically. A static copy inside a ROS library would mean ODR violations and break the LGPL.
+- **a stable soname,** set when it's linked, because consumers record it in `DT_NEEDED`: upstream's
+  soname when it has one (`libtinyxml2.so.11`), otherwise `lib<name>.so.<major>` from the BCR
+  version;
+- **its licence and source** (`share/licenses/<name>/`, and the BCR archive URL and sha256 in
+  `share/<name>/source.json`).
+
+`:pkg` writes a tar layer and a manifest naming its ROS and vendored dependencies, with exact BCR
+versions. Images resolve the full dependency set from the manifests, the way apt resolves `Depends:`.
+The C++ runtime (`libc++`, `libc++abi`, `libunwind` and musl's dynamic loader, from hermetic-llvm) is
+one more such package, `ros-lyrical-rosdep-cxx-runtime`, never linked into every library.
+
+Two pieces make installed trees run and keep them honest, for every source:
+
+- **Rpaths.** The install step rewrites `RUNPATH` with `patchelf` from the BCR (NixOS/patchelf,
+  pinned in the `rosdep` module): `$ORIGIN` for
+  `lib/*.so`, `$ORIGIN/../lib` for `bin/*`, `$ORIGIN/../../lib` for `lib/<pkg>/*`. Bazel's `_solib_*`
+  rpaths are left alone for tests; `setup.sh`'s `LD_LIBRARY_PATH` is only a fallback.
+- **`:install_test`.** For every installed ELF it checks:
+  - every `DT_NEEDED` entry resolves within the install set and the base;
+  - each vendored dependency's soname is in `DT_NEEDED`;
+  - none of a vendored dependency's exported symbols are defined locally.
+
+  That gives an auditable answer to "is X dynamically linked everywhere?".
 
 ## Compact dependency chains
 
-- **The rule:** an `:ament_package` target may only appear in the `deps` of another `ament_package`.
-- **Enforcement:** a check over a generated workspace fails if any other rule depends on an
-  `:ament_package`.
-- **Existing violations** are listed in `<distro>/compactness_baseline.txt`, which `check_deps`
-  tolerates while failing on any new one. They are `ament_index` targets that need other packages'
-  index entries at runtime (for example `rmw_implementation` finding the RMW implementations), and
-  most packages only offer `:ament_package` to depend on. The fix belongs in the ament rules:
-  `ament_package` should also produce a light per-package `:ament_index` with just the runtime index
-  entries and libraries, so these can be relabelled and the baseline deleted.
+- **The rule:** only `ament_package` rules, and the packaging rules that read their providers, may
+  depend on an `:ament_package`. Everything else depends on the least it needs in another package:
+  its `ament_index`, or a library target.
+- **Why it matters:** depending on `:ament_package` *works*, because `ament_package` returns every
+  dependency's files as default outputs, so agents and people reach for it. The hidden cost is
+  building everything those files come from: that is how `@rcutils//:tar` came to compile OpenCV,
+  Fast DDS and the Foxglove SDK.
+- **Enforcement, in two layers:**
+  - Structural *(planned, once the ament rules move here)*: `ament_package` returns only
+    `AmentPackageInfo` and its install description, with empty default outputs, no runfiles, and no
+    `CcInfo` or `PyInfo`. Putting it in `deps` of a `cc_*` or `py_*` rule then fails analysis with a
+    missing-provider error. In `data` it contributes nothing, so a test fails visibly instead of
+    quietly building everything.
+  - A lint, today: `check_deps` scans recipes and proxies without building, and fails on any new
+    violation.
+- **Existing violations** are listed in `<distro>/compactness_baseline.txt` (7 in lyrical), which
+  `check_deps` tolerates while failing on any new one. They are `ament_index` targets that need other
+  packages' index entries at runtime (for example `rmw_implementation` finding the RMW
+  implementations), and most packages only offer `:ament_package` to depend on. The fix is a light
+  per-package `:ament_index` with just the runtime index entries and libraries, so these can be
+  relabelled and the baseline deleted.
+
+## Build files
+
+Recipes use globs for sources, headers and data (`glob(["src/**/*.cpp"])`,
+`glob(["include/**/*.hpp"])`) rather than long hand-maintained lists. Upstream adds, removes and
+renames files continuously on development branches, and a glob follows those changes where an
+explicit list silently goes stale. Keep globs narrow (one directory and extension pattern per
+purpose, with `exclude` for tests or platform-specific files) so a target doesn't pick up files it
+shouldn't.
+
+This differs from the registry: `modules/` overlays use explicit lists, per the `edit-module` skill,
+because each version there is frozen. The other build-file rules (no `@@` labels, minimal
+dependencies, launch targets depending on the nodes they launch, licences declared) apply to recipes
+too.
 
 ## Decisions taken for the first version
 
 These can be revisited; each is the smallest step that keeps the goals reachable.
 
-1. **The ament, Python and Rust rules stay in the RCR `rosdistro` module** for now, used from the
-   registry, while third-party C/C++ dependencies move to rosdep proxies. Splitting the rules into
-   their own module under `distros/` is a later step.
-2. **Python dependencies keep using the `pip_ros` hub** that `rosdistro` provides. Python rosdep
-   proxies (`rosdep-python3-numpy`) will wrap one shared hub per distribution, generated from
-   `pyproject.toml` and a checked-in `uv.lock`.
+1. **The ament and Rust rules stay in the RCR `rosdistro` module for now**, used from the registry,
+   while third-party dependencies move to rosdep proxies. They move into the dev workflow next, which
+   is also when `ament_package` gets its structural enforcement and the `rosdistro` module drops out
+   of workspaces.
+2. **Python dependencies go through `rosdep-python3-*` proxies.** For `bcr` these wrap the workspace's
+   `rosdep_pip` hub, locked from `<distro>/pyproject.toml`; for a distribution they wrap its
+   `python3-*` packages. Recipes still loading `requirement()` from `rosdistro`'s `pip_ros` hub move
+   over as part of dropping `rosdistro`.
 3. **A system source is a target platform** that pins the toolchain's glibc and libstdc++ to the
    distribution's, with the third-party libraries from a locked archive snapshot; nothing comes from
    the host, so system builds are reproducible and match what the debs and rpms run on.
-4. **The first milestone is lyrical `ros_core`**: proxies, recipes and a workspace that builds, before
+4. **Tests run in the distribution's root filesystem with bubblewrap,** not in a container daemon or a
+   remote execution platform, so they work on any Linux host with user namespaces, in CI and locally.
+5. **Images build on the distribution's own base** (its published root filesystem, or its registry
+   image pulled by digest), with packages added as layers, rather than an image assembled from
+   packages.
+6. **The first milestone is lyrical `ros_core`**: proxies, recipes and a workspace that builds, before
    widening to larger variants.
 
 # Developer workflow
@@ -678,7 +868,7 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
 |---|---|
 | `update_distros` | Pins every repository and writes the layered `<distro>/repos/*.repos` files; `--repo` re-pins selected repositories |
 | `generate_rosdep` | Writes `rosdep/rosdep-<key>/` proxies by copying target definitions and `bazel_dep`s out of the `rosdistro` module (without depending on it), pins their libraries in each `overrides.MODULE.bazel`, and lists targets it couldn't assign to a key |
-| `lock_system` | Resolves each system dependency source's packages (apt or rpm) into `rosdep/rosdep/platforms/<source>.lock.json` |
+| `lock_system` | Resolves each system dependency source's packages (apt or rpm), and its base image's digest and layers, into `rosdep/rosdep/platforms/<source>.lock.json`; locks the source's pip packages and each distribution's `pyproject.toml` with uv |
 | `import_recipes` | Converts the latest `../modules` versions into `<distro>/recipes/<repo>/`, relabels third-party targets to the proxies, fixes compactness violations, and reports patches that don't apply at the pin |
 | `setup_workspace` | Checks out a variant with vcs2l, turns each recipe into a branch, rebases onto new pins with `--rebase`, and writes the workspace files |
 | `save_recipes` | Rolls each clone's branch back into its recipe's `overlay/` and `patches/` |
@@ -687,6 +877,10 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
 | `update_distros --release` *(planned)* | Pins every repository to the commit a rosdistro release names, in `<distro>/releases/<tag>.repos` |
 | `setup_workspace --release` *(planned)* | Sets up a workspace at a release's commits, with the recipes rebased onto them |
 | `render_modules` *(planned)* | Renders a release workspace into new module versions under `../modules`, for a registry pull request |
+
+The packaging and container rules live in the `rosdep` module rather than `tools/dev`:
+`@rosdep//packaging:defs.bzl` (`ros_package_archive`, `ros_package_image`, and the `ros_pkg` tool
+that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>` (the test runner).
 
 # Status and roadmap
 
@@ -721,10 +915,21 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
 
 - **Dependency sources:** the `rosdep` module, `lock_system` (apt and rpm), and five system sources
   (`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`), proven on `tinyxml2`:
-  `pluginlib` builds against each distribution's own `libtinyxml2` (and cross-compiles for aarch64)
-  and its tests pass on `ubuntu-resolute` and `rhel-10` (on this host, whose glibc 2.43 is new enough; `fedora-45` needs
-  glibc 2.44, so its tests need the container execution platform). This uses upstream hermetic-llvm
-  main, with the known gap described under [Toolchain](#toolchain-upstream-hermetic-llvm).
+  `pluginlib` builds against each distribution's own `libtinyxml2` and cross-compiles for aarch64.
+  This uses upstream hermetic-llvm main, with the known gap described under
+  [Toolchain](#toolchain-upstream-hermetic-llvm).
+- **Python proxies:** `rosdep-python3-yaml` and `rosdep-python3-orjson`, over the `rosdep_pip` hub
+  (`bcr`) or each distribution's `python3-*` packages, with each source's platform selecting its
+  Python version. Python 3.15 (fedora-45) is supported in the dev workspace and in `rosdistro`
+  `lyrical.2026-10-05.rcr.9` *(not yet merged)*.
+- **Testing inside the distribution:** bubblewrap runner, root filesystems from tarballs or base
+  images, test packages, and qemu through a namespaced binfmt_misc. rcutils' tests pass on
+  `ubuntu-resolute`, `rhel-10`, `fedora-45` and `ubuntu-resolute-aarch64`
+  ([Testing](#testing-inside-the-distribution)).
+- **Packaging:** `:pkg` writes debs (they install with the distribution's own `dpkg`) and rpms (built
+  by an rpmbuild compiled from source) named as packages.ros.org names them, from the package's own
+  files only. `:image` and `:image_load` build and load an image for each of the five sources, and
+  they run in Docker ([Packaging](#packaging)).
 
 ## Next
 
@@ -732,16 +937,19 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
    `ros_core` test suite in the dev workspace.
 2. Widen to `ros_base`, `desktop` and `desktop_full`: extend `rosdep/keys.yaml` (`generate_rosdep
    propose` drafts it), import the remaining recipes, and fix what the importer can't infer.
-3. Give every package a light `:ament_index` in the ament rules, fix the compactness violations it
-   unblocks and delete the baselines, then add the packaging targets (see
-   [Dependency sources and packaging](#dependency-sources-and-packaging) for the order).
-4. Dependency sources: one C++ runtime per process with libstdc++ (port `shared_cxx_runtime.patch`,
-   ideally upstream) and rebase the remaining RCR llvm patches onto upstream main; container execution
-   platforms built with rules_img from each lock file; teach `generate_rosdep` to write the source
-   subpackages from rosdep's own key resolution.
-5. Bring in rolling, starting from lyrical's recipes.
-6. Move the ament, Python and Rust rules out of `rosdistro`, and add
-   Python proxies over a shared hub.
+3. Move the ament and Rust rules out of `rosdistro` and drop it from workspaces: settings such as
+   `@rosdistro//:rmw` move to their packages, `ament_package` gets its structural enforcement and a
+   light per-package `:ament_index`, the compactness baselines are deleted, and recipes move to globs.
+4. Packaging: the `RosInstallInfo` description with runtime and development halves; rpath rewriting
+   and `:install_test`; then `bcr` packaging, proven on `tinyxml2` and a package that uses it
+   (`urdf`): the proxy as an installable shared library, the C++ runtime package, a distroless `bcr`
+   image, and `bcr` tests in that root filesystem. Also a runtime-package layer for distribution
+   images.
+5. Toolchain: musl and libc++ for `bcr`; one C++ runtime per process with libstdc++ (port
+   `shared_cxx_runtime.patch`, ideally upstream) and rebase the remaining RCR llvm patches onto
+   upstream main; qemu for the rpm sources; teach `generate_rosdep` to write the source subpackages
+   from rosdep's own key resolution.
+6. Bring in rolling, starting from lyrical's recipes.
 7. Run `check_recipes` and `check_deps` in CI, then the agent job that re-pins, rebases, fixes,
    tests and opens pull requests.
 8. Add the release workflow (`update_distros --release`, `setup_workspace --release`,

@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import json
 import unittest
+from unittest import mock
 
 from tools.dev import lock_system
 
@@ -129,6 +131,75 @@ class ParseAndResolveTest(unittest.TestCase):
     def test_render_lock_rejects_unlocked_test_packages(self):
         with self.assertRaisesRegex(ValueError, "python3"):
             lock_system.render_lock({"packages": ["libtinyxml2-dev"], "test_packages": ["python3"]}, {})
+
+    def test_render_lock_base_image(self):
+        image = {"registry": "r.example", "repository": "ubi", "tag": "10", "digest": "sha256:aa"}
+        rootfs = {"x86_64": {"layers": [{"urls": ["u"], "sha256": "bb", "media_type": "m"}]}}
+        lock = json.loads(lock_system.render_lock({"packages": []}, {}, image, rootfs))
+        self.assertEqual(lock["base_image"], image)
+        self.assertEqual(lock["rootfs"], rootfs)
+
+
+class FakeResponse:
+    def __init__(self, body: dict, content_type: str):
+        self.content = json.dumps(body).encode()
+        self.headers = {"Content-Type": content_type}
+
+    def json(self):
+        return json.loads(self.content)
+
+
+class BaseImageTest(unittest.TestCase):
+    def test_registry_host(self):
+        self.assertEqual(lock_system.registry_host("docker.io"), "registry-1.docker.io")
+        self.assertEqual(lock_system.registry_host("registry.access.redhat.com"), "registry.access.redhat.com")
+
+    def test_parse_bearer_challenge(self):
+        challenge = 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/debian:pull"'
+        self.assertEqual(lock_system.parse_bearer_challenge(challenge), {
+            "realm": "https://auth.docker.io/token",
+            "service": "registry.docker.io",
+            "scope": "repository:library/debian:pull",
+        })
+        self.assertIsNone(lock_system.parse_bearer_challenge('Basic realm="x"'))
+
+    def test_lock_base_image(self):
+        index = FakeResponse({
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [
+                {"digest": "sha256:m1", "platform": {"os": "linux", "architecture": "amd64"}},
+                {"digest": "sha256:m2", "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+            ],
+        }, "application/vnd.oci.image.index.v1+json")
+        manifests = {
+            "sha256:m1": {"layers": [{"digest": "sha256:l1", "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"}]},
+            "sha256:m2": {"layers": [{"digest": "sha256:l2", "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"}]},
+        }
+
+        def get(reg, kind, ref, accept=()):
+            if ref == "10":
+                return index
+            return FakeResponse(manifests[ref], "application/vnd.oci.image.manifest.v1+json")
+
+        with mock.patch.object(lock_system.Registry, "get", get):
+            image, rootfs = lock_system.lock_base_image(
+                {"registry": "r.example", "repository": "ubi10/ubi-minimal", "tag": 10}, ["aarch64", "x86_64"])
+        self.assertEqual(image["digest"], "sha256:" + hashlib.sha256(index.content).hexdigest())
+        self.assertEqual(image["tag"], "10")
+        self.assertNotIn("auth", image)
+        self.assertEqual(rootfs["x86_64"]["layers"], [{
+            "urls": ["https://r.example/v2/ubi10/ubi-minimal/blobs/sha256:l1"],
+            "sha256": "l1",
+            "media_type": "application/vnd.oci.image.layer.v1.tar+gzip",
+        }])
+        self.assertEqual(rootfs["aarch64"]["layers"][0]["sha256"], "l2")
+
+    def test_lock_base_image_needs_an_index(self):
+        single = FakeResponse({"mediaType": "application/vnd.oci.image.manifest.v1+json", "layers": []},
+                              "application/vnd.oci.image.manifest.v1+json")
+        with mock.patch.object(lock_system.Registry, "get", lambda *a, **k: single):
+            with self.assertRaisesRegex(ValueError, "not a multi-architecture"):
+                lock_system.lock_base_image({"registry": "r", "repository": "x", "tag": "1"}, ["x86_64"])
 
 
 PRIMARY = b"""<?xml version="1.0" encoding="UTF-8"?>
