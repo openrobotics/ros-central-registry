@@ -1,15 +1,18 @@
 --- a/toolchain/args/windows/mingw/BUILD.bazel
 +++ b/toolchain/args/windows/mingw/BUILD.bazel
-@@ -83,7 +83,7 @@
+@@ -83,7 +83,10 @@
      ] + select({
          "//constraints/windows/crt:msvcrt": ["msvcrt_default_libs"],
          "//constraints/windows/crt:ucrt": ["ucrt_default_libs"],
 -    }),
-+    }) + ["system_default_libs"],
++    }) + [
++        "static_dllimport_define",
++        "system_default_libs",
++    ],
  )
  
  cc_args(
-@@ -106,3 +106,24 @@
+@@ -106,3 +109,42 @@
      ],
      args = ["-lucrt"],
  )
@@ -33,4 +36,22 @@
 +        "-luser32",
 +        "-lkernel32",
 +    ],
++)
++
++config_setting(
++    name = "dynamic_mode_off",
++    values = {"dynamic_mode": "off"},
++)
++
++# lld refuses to satisfy __imp_ (dllimport) references from static archives,
++# so a fully static build (--dynamic_mode=off) compiles __declspec(dllimport)
++# away. This is MinGW-only: elsewhere, defining dllimport would break
++# __has_declspec_attribute(dllimport) checks such as curl's.
++cc_args(
++    name = "static_dllimport_define",
++    actions = ["@rules_cc//cc/toolchains/actions:compile_actions"],
++    args = select({
++        ":dynamic_mode_off": ["-Ddllimport="],
++        "//conditions:default": [],
++    }),
 +)

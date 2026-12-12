@@ -557,14 +557,10 @@ test:ci --flaky_test_attempts=3
 
 ## STATIC compilation
 
-# Link every binary and test statically. Packages' visibility_control headers
-# still declare everything a consumer uses as __declspec(dllimport) on Windows,
-# and lld won't satisfy a dllimport reference (__imp_<symbol>) from a static
-# archive. Expanding `dllimport` to nothing turns those into plain references.
-# This has no effect on other platforms, where `dllimport` is never used.
+# Link every binary and test statically. On Windows, the MinGW toolchain also
+# compiles __declspec(dllimport) away when --dynamic_mode=off, since lld won't
+# satisfy a dllimport reference (__imp_<symbol>) from a static archive.
 build:static --dynamic_mode=off
-build:static --copt=-Ddllimport=
-build:static --host_copt=-Ddllimport=
 
 build:portable --@rosdistro//:rmw=rmw_cyclonedds_cpp
 build:portable -c opt
