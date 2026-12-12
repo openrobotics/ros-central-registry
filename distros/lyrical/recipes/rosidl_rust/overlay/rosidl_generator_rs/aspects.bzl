@@ -13,11 +13,11 @@
 # limitations under the License.
 
 load("@bazel_skylib//lib:paths.bzl", "paths")
-load("@rosdistro//rust:defs.bzl", "CrateInfo")
 load("@rosidl_generator_c//:defs.bzl", "RosCBindingsInfo")
 load("@rosidl_parser//:defs.bzl", "RosIdlInfo", "RosInterfaceInfo", "generate_compilation_information", "generate_sources")
 load("@rosidl_typesupport_c//:defs.bzl", "RosCTypesupportInfo")
 load("@rules_cc//cc:defs.bzl", "CcInfo")
+load("@rules_rust//rust:rust_common.bzl", "CrateInfo")
 load(":types.bzl", "RosRsBindingsInfo")
 
 def _rosidl_generator_rs_aspect_impl(target, ctx):

@@ -64,12 +64,10 @@ filegroup(
     name = "libs",
     srcs = glob(
         [
-            "usr/lib/*/lib*.a",
-            "usr/lib/*/lib*.so*",
-            "usr/lib/lib*.a",
-            "usr/lib/lib*.so*",
-            "usr/lib64/lib*.a",
-            "usr/lib64/lib*.so*",
+            "usr/lib/**/lib*.a",
+            "usr/lib/**/lib*.so*",
+            "usr/lib64/**/lib*.a",
+            "usr/lib64/**/lib*.so*",
         ],
         allow_empty = True,
     ),
@@ -107,6 +105,9 @@ filegroup(
 def _remove_dangling_symlinks(rctx, root):
     # A -dev package's libfoo.so points at libfoo.so.N in the runtime package,
     # which is a different repository; glob() fails on dangling links.
+    # Also, Debian/Ubuntu names abi3 Python extensions `<mod>.abi3-<triplet>.so`,
+    # which upstream CPython (rules_python) doesn't search — add a sibling
+    # `<mod>.abi3.so` symlink so both system and hermetic CPython find them.
     # (Starlark has no recursion or while loops: walk with a bounded stack.)
     stack = [root]
     for _ in range(1000000):
@@ -118,6 +119,11 @@ def _remove_dangling_symlinks(rctx, root):
                 stack.append(child)
             elif not child.exists:
                 rctx.delete(child)
+            elif ".abi3-" in child.basename and child.basename.endswith("-linux-gnu.so"):
+                stem = child.basename.split(".abi3-", 1)[0]
+                alias = path.get_child(stem + ".abi3.so")
+                if not alias.exists:
+                    rctx.symlink(child, alias)
 
 def _unpack_deb(rctx):
     rctx.download_and_extract(url = rctx.attr.urls, sha256 = rctx.attr.sha256, type = "deb")
@@ -202,10 +208,25 @@ fi
 
 target="${1:-}"
 
-# For a foreign architecture (see below), first become root in a new user and
-# mount namespace, then come back here.
-if [[ -n "@QEMU@" && -z "${RUN_IN_CONTAINER_UID:-}" ]] && unshare -Urm true 2>/dev/null; then
-    RUN_IN_CONTAINER_UID=$(id -u) RUN_IN_CONTAINER_GID=$(id -g) exec unshare -Urm -- "$0" "$@"
+# Become root in a new user and mount namespace (plus a private network
+# namespace when Bazel did not grant host networking via requires-network) so
+# we can bring up loopback with multicast (needed by DDS discovery and
+# ros2multicast) and, for a foreign architecture, mount a private binfmt_misc
+# before dropping back to the caller's uid/gid inside bwrap.
+if [[ -z "${RUN_IN_CONTAINER_UID:-}" ]]; then
+    if [[ -n "$(ip route show default 2>/dev/null || true)" ]]; then
+        unshare_flags="-Urm"
+        export RUN_IN_CONTAINER_NET=host
+    else
+        unshare_flags="-Urnm"
+    fi
+    if unshare "$unshare_flags" true 2>/dev/null; then
+        RUN_IN_CONTAINER_UID=$(id -u) RUN_IN_CONTAINER_GID=$(id -g) exec unshare "$unshare_flags" -- "$0" "$@"
+    fi
+fi
+if [[ -n "${RUN_IN_CONTAINER_UID:-}" && "${RUN_IN_CONTAINER_NET:-}" != "host" ]]; then
+    ip link set lo up multicast on 2>/dev/null || true
+    ip route add 224.0.0.0/4 dev lo 2>/dev/null || true
 fi
 
 # Host paths the test needs, bound at the same location: Bazel's output user
@@ -251,7 +272,11 @@ if [[ -n "$output_base" ]]; then
 fi
 all_paths=("${host_paths[@]}" "${source_paths[@]}")
 
-args=(--unshare-net --tmpfs / --dev /dev --proc /proc --tmpfs /run --tmpfs /var/tmp)
+if [[ -n "${RUN_IN_CONTAINER_UID:-}" ]]; then
+    args=(--unshare-user --uid "$RUN_IN_CONTAINER_UID" --gid "$RUN_IN_CONTAINER_GID" --tmpfs / --dev /dev --proc /proc --tmpfs /run --tmpfs /var/tmp)
+else
+    args=(--unshare-net --tmpfs / --dev /dev --proc /proc --tmpfs /run --tmpfs /var/tmp)
+fi
 
 # Mounts the root filesystem's $1 at $2. A directory that a host path lies
 # under (e.g. /usr when the output base is in /usr/local/...) can't be bound
@@ -286,6 +311,9 @@ done
 for p in "${host_paths[@]}"; do
     args+=(--bind "$p" "$p")
 done
+if [[ "${RUN_IN_CONTAINER_NET:-}" == "host" && -e /etc/resolv.conf ]]; then
+    args+=(--ro-bind /etc/resolv.conf /etc/resolv.conf)
+fi
 
 # A foreign architecture's binaries run under the host's qemu-user (static).
 # Preferably through binfmt_misc, so every guest binary runs under qemu, also
@@ -299,8 +327,7 @@ if [[ -n "$qemu" ]]; then
     if [[ -n "${RUN_IN_CONTAINER_UID:-}" ]] &&
         mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null &&
         printf '%s' ':rosdep-qemu:M::@BINFMT_MAGIC@:@BINFMT_MASK@:'"$here/$qemu"':F' >/proc/sys/fs/binfmt_misc/register; then
-        # Back to the caller's user and group inside the container.
-        args=(--unshare-user --uid "$RUN_IN_CONTAINER_UID" --gid "$RUN_IN_CONTAINER_GID" "${args[@]}")
+        :
     else
         args+=(--ro-bind "$here/$qemu" /.qemu)
         if [[ "$(head -c 4 "$target" 2>/dev/null | od -An -c | tr -d ' ')" == 177ELF ]]; then
@@ -309,10 +336,19 @@ if [[ -n "$qemu" ]]; then
     fi
 fi
 
-if [[ -n "${RUN_IN_CONTAINER_DEBUG:-}" ]]; then
-    echo "run_in_container: PWD=$PWD target=$target host_paths=${host_paths[*]}" >&2
-    echo "run_in_container: bwrap ${args[*]}" >&2
+# Absolutize relative LD_LIBRARY_PATH entries (e.g. `lib` from .bazelrc) so
+# test subprocesses that chdir into a temp directory still find runfiles libs.
+if [[ -n "${LD_LIBRARY_PATH:-}" ]]; then
+    _abs_ld=""
+    IFS=':' read -ra _ld_parts <<< "$LD_LIBRARY_PATH"
+    for _d in "${_ld_parts[@]}"; do
+        [[ -z "$_d" ]] && continue
+        [[ "$_d" != /* ]] && _d="$PWD/$_d"
+        _abs_ld="${_abs_ld:+${_abs_ld}:}$_d"
+    done
+    export LD_LIBRARY_PATH="$_abs_ld"
 fi
+
 exec bwrap "${args[@]}" --chdir "$PWD" -- "$@"
 """
 
@@ -411,6 +447,7 @@ def _install_test_package(rctx, pkg, i):
     tmp = "_pkg{}".format(i)
     if rctx.attr.format == "rpm":
         rctx.download(url = pkg["urls"], sha256 = pkg["sha256"], output = tmp + ".rpm")
+
         # -P: the base image's lib64 etc. are symlinks into usr/ (the usr merge),
         # and rpm paths like ./lib64/... must be extracted through them.
         result = rctx.execute([rctx.path(rctx.attr.bsdtar), "-xPf", tmp + ".rpm", "-C", "rootfs"])

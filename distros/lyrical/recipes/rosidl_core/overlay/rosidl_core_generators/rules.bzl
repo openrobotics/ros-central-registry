@@ -46,7 +46,6 @@ link against its dependencies' libraries, exactly like hand-written
 """
 
 load("@protobuf//bazel/common:proto_info.bzl", "ProtoInfo")
-load("@rosdistro//rust:defs.bzl", "CrateInfo")
 load("@rosidl_adapter//:defs.bzl", "ROSIDL_COMMON_ATTRS", "RosInterfaceInfo", "rosidl_adapter_aspect", "rosidl_export_dynamic_link_flags", "rosidl_link_shared_library", "rosidl_runtime_dynamic_libraries", "rosidl_shared_library_name", "rosidl_static_typesupport")
 load("@rosidl_adapter_proto//:defs.bzl", "RosProtoInfo", "merge_proto_infos", "rosidl_adapter_proto_aspect")
 load("@rosidl_generator_c//:defs.bzl", "RosCBindingsInfo", "rosidl_generator_c_aspect", "rosidl_generator_type_description_aspect")
@@ -65,6 +64,7 @@ load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolcha
 load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
 load("@rules_python//python:defs.bzl", "PyInfo")
 load("@rules_python//python/api:api.bzl", "py_common")
+load("@rules_rust//rust:rust_common.bzl", "CrateInfo")
 
 # The C/C++ typesupport kinds `:cc`/`:c` carry, in dependency order. They
 # are the same for both languages on purpose: the kind aspects are shared
@@ -79,7 +79,7 @@ load("@rules_python//python/api:api.bzl", "py_common")
 # _shared_library_linker_inputs) and `library` the matching cc_library, like
 # the DEPENDENCIES dicts in hand-written packages. The runtime is deliberately
 # the cc_shared_library itself and not its collect_transitive_dynamic_deps
-# aggregate: the aggregate is empty under --dynamic_mode=off (so *binaries*
+# aggregate: the aggregate is empty under --config=portable (so *binaries*
 # link statically), whereas the shared libraries built here must keep linking
 # against the runtime's shared libraries in every mode -- otherwise they would
 # absorb the runtime archives and collide with every cc_shared_library that
@@ -715,7 +715,7 @@ def _cc_proto_ros_library(ctx):
     # this target's own linker input (cc_shared_library/cc_binary link it
     # dynamically); the interfaces' static archives stay owned by the
     # interface targets, which the package's `:cc_shared` exports. When
-    # typesupport is linked statically (--dynamic_mode=off or static RMW),
+    # typesupport is linked statically (--config=portable or static RMW),
     # link the protobuf typesupport archives directly with --export-dynamic.
     static_typesupport = rosidl_static_typesupport(ctx)
     if static_typesupport:

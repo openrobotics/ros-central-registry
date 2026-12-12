@@ -44,6 +44,7 @@ class TestRender(unittest.TestCase):
 
     def test_bazelrc_uses_absolute_registries_and_layer_configs(self):
         text = sw.render_bazelrc("lyrical", ["ros_core", "ros_base"], "/tmp", Path("/repo"))
+        self.assertIn("common:portable --@rosdep//:linkage=static", text)
         self.assertIn("--registry=file:///repo", text)
         self.assertNotIn("%workspace%/..", text)
         self.assertNotIn("--vendor_dir", text)
@@ -201,6 +202,15 @@ class TestSyncRepo(unittest.TestCase):
         # --force resets to the recipe.
         self.assertEqual(self.sync(new_pin, force=True).action, "applied")
         self.assertEqual((self.clone / "a.txt").read_text(), "one\n")
+
+
+class FlatReposTest(unittest.TestCase):
+    def test_render_flat_repos(self):
+        text = sw.render_flat_repos({"b": {"url": "https://x/b.git", "version": "2"},
+                                     "a": {"type": "git", "url": "https://x/a.git", "version": "1"}})
+        self.assertEqual(text, "repositories:\n  a:\n    type: git\n    url: https://x/a.git\n    version: 1\n"
+                               "  b:\n    type: git\n    url: https://x/b.git\n    version: 2\n")
+        self.assertNotIn("extends", text)
 
 
 if __name__ == "__main__":

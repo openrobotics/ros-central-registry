@@ -162,7 +162,7 @@ py_ros_library = rule(
         ),
         "_runtime_shared_deps": attr.label_list(
             # The cc_shared_library itself, not its collect_transitive_dynamic_deps
-            # aggregate: that is empty under --dynamic_mode=off, whereas these
+            # aggregate: that is empty under --config=portable, whereas these
             # shared libraries must keep linking against the runtime in every mode.
             default = [Label("@rosidl_typesupport_c//:rosidl_typesupport_c")],
             providers = [CcSharedLibraryInfo],

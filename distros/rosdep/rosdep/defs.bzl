@@ -53,12 +53,22 @@ def _rosdep_system_library_impl(ctx):
 
     hdrs = ctx.files.hdrs
     roots = {}
+    multiarch_inc = {}
     for f in hdrs:
-        roots[_repo_root(f)] = True
-    system_includes = [root + "/" + inc for root in roots for inc in ctx.attr.includes]
+        root = _repo_root(f)
+        roots[root] = True
+        # Debian/Ubuntu multiarch headers live under usr/include/<triplet>/.
+        idx = f.path.find("/usr/include/")
+        if idx >= 0:
+            rest = f.path[idx + len("/usr/include/"):]
+            first = rest.split("/", 1)[0]
+            if first.endswith("-linux-gnu"):
+                multiarch_inc[root + "/usr/include/" + first] = True
+    system_includes = [root + "/" + inc for root in roots for inc in ctx.attr.includes] + sorted(multiarch_inc.keys())
     compilation_context = cc_common.create_compilation_context(
         headers = depset(hdrs),
         system_includes = depset(system_includes),
+        defines = depset(ctx.attr.defines),
     )
 
     libs = ctx.files.shared_libraries
@@ -125,6 +135,7 @@ Provides CcInfo (headers and the shared libraries to link) and
 CcSharedLibraryInfo, so a proxy can select it in place of both its
 cc_library facade and its cc_shared_library.""",
     attrs = {
+        "defines": attr.string_list(doc = "Preprocessor defines exported to dependents."),
         "deps": attr.label_list(providers = [CcInfo], doc = "Other system libraries this one's headers include."),
         "hdrs": attr.label_list(allow_files = True, doc = "Header files, usually a -dev package's :hdrs."),
         "includes": attr.string_list(
@@ -164,7 +175,11 @@ def _rosdep_system_py_library_impl(ctx):
     if not imports:
         fail("{}: no site-packages or dist-packages directory among srcs".format(ctx.label))
     deps = [d[PyInfo] for d in ctx.attr.deps if PyInfo in d]
-    runfiles = ctx.runfiles(files = files + ctx.files.data)
+    lib_symlinks = {}
+    for f in ctx.files.data:
+        if f.extension == "so" or ".so." in f.basename:
+            lib_symlinks["lib/" + f.basename] = f
+    runfiles = ctx.runfiles(files = files + ctx.files.data, symlinks = lib_symlinks)
     for d in ctx.attr.deps + ctx.attr.data:
         runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
     return [

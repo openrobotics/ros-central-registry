@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps")
+load("@rosdep//cc:defs.bzl", "collect_transitive_dynamic_deps")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 
 def class_loader_plugin(name, dynamic_deps = [], **kwargs):

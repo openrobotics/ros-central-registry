@@ -156,20 +156,21 @@ class TestBuildProxy(unittest.TestCase):
         self.assertIn('"@rosdep-tinyxml2//:tinyxml2"', p.build)
         self.assertIn('":fastdds_library"', p.build)
         self.assertIn('bazel_dep(name = "fastdds")', p.module)
-        self.assertEqual(p.pins, {"fastdds": "3.4.2"})
+        self.assertEqual(p.pins, {"fastdds": "3.4.2", "rules_cc": "0.2.26"})
         self.assertIn('bazel_dep(name = "rosdep-sqlite3", version = "0.0.0")', p.module)
-        self.assertIn('bazel_dep(name = "rules_cc", version = "0.2.26")', p.module)
+        self.assertIn('bazel_dep(name = "rules_cc")', p.module)
         self.assertIn('name = "rosdep-fastdds"', p.module)
         self.assertEqual(p.bridged, [])
 
     def test_files_and_rosdistro_labels(self):
         p = self.proxy("gtest")
         self.assertEqual(p.files, ["gtest_main.cpp"])
-        # The rosdistro config_setting is copied in rather than depended on.
-        self.assertIn('":dynamic_mode_off"', p.build)
-        self.assertIn('values = {"dynamic_mode": "off"}', p.build)
+        # rosdistro's dynamic_mode_off becomes the rosdep module's linkage setting.
+        self.assertIn('"@rosdep//:static_linkage"', p.build)
+        self.assertNotIn("dynamic_mode", p.build)
+        self.assertIn('bazel_dep(name = "rosdep", version = "0.0.0")', p.module)
         self.assertNotIn("rosdistro", p.module)
-        self.assertIn('bazel_dep(name = "platforms", version = "1.1.0")', p.module)
+        self.assertIn('bazel_dep(name = "platforms")', p.module)
 
     def test_self_contained_targets_are_copied(self):
         parsed = g.parse_build(BUILD + '\ncc_library(\n    name = "empty",\n)\n')
@@ -192,6 +193,16 @@ class TestBuildProxy(unittest.TestCase):
         self.assertIn('load(":helper.bzl", "helper_rule")', p.build)
         self.assertIn("helper.bzl", p.files)
         self.assertNotIn("helper.bzl", p.module)
+
+    def test_rosdep_owned_symbols_load_from_rosdep(self):
+        build = BUILD.replace('load(\"//python:defs.bzl\", \"wheel_binary\")',
+                              'load(\"//python:defs.bzl\", \"wheel_binary\")\nload(\"//cc:defs.bzl\", \"cc_public_headers\")')
+        parsed = g.parse_build(build + '\ncc_public_headers(\n    name = \"hdrs\",\n    deps = [\"@tinyxml2\"],\n)\n')
+        p = g.build_proxy("tinyxml2", parsed, {**self.owner, "hdrs": "tinyxml2"}, BAZEL_DEPS,
+                          {"gtest_main.cpp", "defs.bzl"}, "lyrical.1")
+        self.assertIn('load("@rosdep//cc:defs.bzl", "cc_public_headers")', p.build)
+        self.assertNotIn("defs.bzl", p.files)
+        self.assertIn('bazel_dep(name = "rosdep", version = "0.0.0")', p.module)
 
     def test_unknown_extension_repositories_are_bridged(self):
         parsed = g.parse_build(BUILD + '\nwheel_binary(\n    name = "mystery",\n    pkg = "@pip_ros//mystery",\n)\n')
@@ -216,7 +227,7 @@ class TestBuildProxy(unittest.TestCase):
         self.assertNotIn('name = "googletest", version', p.module)
         self.assertIn("googletest", p.pins)
         self.assertTrue(g.is_pinned_dep("tinyxml2"))
-        self.assertFalse(g.is_pinned_dep("rules_cc"))
+        self.assertTrue(g.is_pinned_dep("rules_cc"))
         self.assertFalse(g.is_pinned_dep("rosdep-zlib"))
 
     def test_update_pins_keeps_existing_versions(self):
@@ -238,6 +249,24 @@ class TestBuildProxy(unittest.TestCase):
             (proxy / "bcr").mkdir()
             (proxy / "bcr" / "BUILD.bazel").write_text("")
             self.assertTrue(g.has_system_sources(proxy))
+
+
+class NameMatchedKeyTest(unittest.TestCase):
+    KNOWN = {"boost", "libboost-filesystem-dev", "libboost-thread", "pugixml-dev", "range-v3",
+             "libserial-dev", "sdl2", "pybind11-json-dev", "eigen"}
+
+    def test_boost_follows_rosdep_split(self):
+        self.assertEqual(g.name_matched_key("boost.filesystem", self.KNOWN), "libboost-filesystem-dev")
+        self.assertEqual(g.name_matched_key("boost.thread", self.KNOWN), "libboost-thread")
+        self.assertEqual(g.name_matched_key("boost.bind", self.KNOWN), "boost")
+
+    def test_name_variants(self):
+        self.assertEqual(g.name_matched_key("pugixml", self.KNOWN), "pugixml-dev")
+        self.assertEqual(g.name_matched_key("range-v3", self.KNOWN), "range-v3")
+        self.assertEqual(g.name_matched_key("libserial", self.KNOWN), "libserial-dev")
+        self.assertEqual(g.name_matched_key("sdl2", self.KNOWN), "sdl2")
+        self.assertEqual(g.name_matched_key("pybind11_json", self.KNOWN), "pybind11-json-dev")
+        self.assertIsNone(g.name_matched_key("torch", self.KNOWN))
 
 
 if __name__ == "__main__":

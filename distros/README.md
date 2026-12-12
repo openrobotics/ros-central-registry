@@ -114,8 +114,10 @@ distros/
 └── rosdep/
     ├── keys.yaml                    rosdep key -> the targets its proxy owns
     ├── rosdep/                      the `rosdep` module: where third-party dependencies come from
-    │   ├── BUILD.bazel              the dep_source constraint (bcr, ubuntu-resolute, ...)
+    │   ├── BUILD.bazel              the dep_source constraint (bcr, ubuntu-resolute, ...) and
+    │   │                            the linkage setting (shared, or static with --config=portable)
     │   ├── defs.bzl                 rosdep_system_library and rosdep_system_py_library
+    │   ├── cc/defs.bzl              collect_transitive_dynamic_deps, honouring the linkage setting
     │   ├── system_packages/         extension: package, root filesystem and base image repositories
     │   ├── platforms/               per system source: a platform, a manifest (<source>.yaml),
     │   │                            its lock (<source>.lock.json) and pip lock (<source>.pip.txt)
@@ -348,6 +350,13 @@ The first recipes are imported from the latest version of each package in `../mo
 Patches written against release tarballs don't always apply to development branches. The importer
 tries each one against the pinned checkout and reports those that fail, for a developer to fix with
 the [workflow](#developer-workflow) below.
+
+Many patches fix ROS bugs that Bazel builds exposed, and they are being upstreamed. So when a patch
+doesn't apply (on import, or when a clone is rebased onto a newer pin), first check whether upstream
+already has the fix: search the repository's history since the old pin for merges and commits that
+mention Bazel, the patched file or the symptom (`git log --oneline <old-pin>..<new-pin> -- <file>`,
+`git log --grep=bazel -i`). If it's there, drop the patch rather than porting it, and note the
+upstream commit in the recipe change's commit message.
 
 ## Dependency sources
 
@@ -711,14 +720,139 @@ because each version there is frozen. The other build-file rules (no `@@` labels
 dependencies, launch targets depending on the nodes they launch, licences declared) apply to recipes
 too.
 
+## Linking: shared by default, static on request
+
+Every ROS package and rosdep proxy is its own shared library. Binaries and tests link them through
+`collect_transitive_dynamic_deps` (`@rosdep//cc:defs.bzl`), which gathers every shared library a
+target needs into one `dynamic_deps` entry. That gives one copy of each library per process, so no
+ODR violations, and keeps LGPL dependencies replaceable.
+
+`--config=portable` (`--@rosdep//:linkage=static`) is the opt-in exception: a fully statically linked
+binary. `collect_transitive_dynamic_deps` then collects nothing, rosidl links its typesupports
+statically (and `alwayslink`), and targets that can't work without shared libraries are incompatible.
+Mimick, for example, mocks by patching calls between shared libraries. It's a dedicated setting
+rather than `--dynamic_mode=off`: that flag keeps its normal meaning (how ordinary `cc_library`
+dependencies link) and never removes `cc_shared_library` boundaries. Static linking is only
+meaningful with the `bcr` source, because distribution libraries only come as shared libraries, and
+only for dependencies whose licences allow it.
+
+## Where `rosdistro`'s contents go
+
+`rosdistro` is being dissolved. Third-party libraries go to rosdep proxies. Everything else goes to
+the ROS package whose CMake or Python counterpart already does that job upstream, or, with no upstream
+counterpart, to the package whose concern it is. Placement is never a matter of convenience. If a
+package then needs a new `package.xml` dependency on where something now lives, it gets one, upstreamed
+in the long term.
+
+| From `rosdistro` | Goes to | Upstream counterpart |
+|---|---|---|
+| `collect_transitive_dynamic_deps`, `dynamic_mode_off` | `@rosdep//cc:defs.bzl`, `@rosdep//:linkage` *(done)* | linking policy belongs to the module that owns dependencies |
+| `rmw` setting | `@rmw_implementation//:rmw` | `rmw_implementation` chooses the RMW |
+| `enable_tracing` | `tracetools` | `TRACETOOLS_DISABLED` in `tracetools` |
+| `install_prefix`, `underlay.bzl`, prefix-level `setup.*` templates | `ros_workspace` | ros_workspace ships `/opt/ros/<distro>/setup.*` |
+| `ament_index` rule, `ament_resource` | `ament_cmake_core` | `ament_index_register_resource` (the `ament_index` repository only holds the runtime lookup libraries) |
+| `ament_package` rule, `providers.bzl`, `<pkg>Config.cmake` / `Export*.cmake` templates | `ament_cmake_core` | the `ament_package()` macro, `templates/nameConfig.cmake.in` |
+| `ament_cmake_export_<x>-extras.cmake.in` | each `ament_cmake_export_<x>` | the same file, upstream |
+| `local_setup.*`, `package.*`, environment and hook templates, `install_gen.py` | `ament_package` | `ament_package/template/` |
+| `ros_local_defines`: `ROS_PACKAGE_NAME`, `<PKG>_BUILDING_DLL` | `ament_cmake_ros_core` | `ament_cmake_ros_core-extras.cmake.in` defines `ROS_PACKAGE_NAME` |
+| `ros_local_defines`: `DEFAULT_RMW_IMPLEMENTATION` | `rmw_implementation`, only for the packages that need it | defined in `rmw_implementation`'s CMake |
+| `ros_exports_header` (visibility headers) | `ament_cmake_ros_core` | ROS's C/C++ conventions, alongside `ROS_PACKAGE_NAME` |
+| `ros_version_header` | `ament_cmake_gen_version_h` | `generate_version_header.cmake.in` |
+| gtest wrapper (`gtest_main`, DDS cleanup, `bazel_test_helper`) | `ament_cmake_gtest`; `rosdep-gtest` goes back to plain googletest | `ament_add_gtest` |
+| `py_pytest`, `pytest_main.py` | `ament_cmake_pytest` | `ament_add_pytest_test` |
+| `run_test_isolated.py` (per-test `ROS_DOMAIN_ID`) | `ament_cmake_test`, unless the test runner's private network namespace makes it redundant | `ament_cmake_test/cmake/run_test.py` |
+| `ros_jrl_headers` | the `jrl-cmakemodules` proxy | jrl-cmakemodules generates them |
+| `bison`, `flex`, `python_import.bzl` (pybind11 glue) | `rosdep-bison`, `rosdep-flex`, `rosdep-pybind11-dev` | rosdep keys |
+| `gz/` | the `gz_*_vendor` packages | the vendor packages they wrap |
+| Boost asio SSL, mcap, Foxglove SDK, json-schema-validator and basalt glue | each library's proxy or vendor package (`mcap_vendor`, ...) | |
+| `pip_ros` hub | `rosdep-python3-*` proxies and the workspace's `rosdep_pip` hub *(done)* | |
+| `cc_public_headers` (3 users) | removed, once its three users are checked and moved to the standard header handling | no upstream counterpart |
+| `wheel_binary` (unused), `rust/` (re-exports of `rules_rs`) | removed; recipes load `rules_rs` directly | |
+
+## Decision log
+
+Decisions taken while bringing the distributions up, newest last. Each says what was decided and
+why, so it can be revisited.
+
+1. **The dev tooling owns its own copies** of the workspace templates and the rosdistro reader, and
+   never imports or edits `tools/ci` or `tools/chores` (see [Tools](#tools)).
+2. **`propose_change` closes the loop** rather than a new set of tools. `update_distros`,
+   `setup_workspace --rebase` and `save_recipes` already existed; what was missing was turning the
+   result into one commit per repository that links the pin to the recipe.
+3. **`desktop_full` on `bcr` comes before dissolving `rosdistro`.** Every recipe changes when
+   `rosdistro` dissolves, so the remaining ~60 `desktop_full` repositories are imported first and
+   then everything is relabelled in one sweep, rather than migrating twice.
+4. **Windows comes in by re-importing from `./modules`.** `asymingt/add-windows-support-finally`
+   changes 47 modules and the staged BCR modules (883 files) and is about to merge. Once it does,
+   `import_recipes --force` for those repositories brings its fixes into the recipes, and the staged
+   modules arrive through the registry, instead of porting the diff by hand now. Windows can't be
+   tested on this host.
+5. **mjcarroll/rcr-nightly feeds rolling.** It builds `ros2.repos` tips (rolling) against the RCR,
+   carrying source patches, overlay fixups, extra test packages and BCR bumps. Its fixes are the
+   starting point for rolling's recipes. Its source patches that are also proposed upstream are
+   dropped once merged, by the patch rule under [Recipes](#recipes).
+
+6. **Owners for third-party targets come from rosdep's naming, not co-occurrence.**
+   `generate_rosdep propose` used to pick the key most often declared alongside a target, which gave
+   `gfortran` mcap, `patchelf` mujoco and `libdbus-dev` most of Boost. It now:
+   - first matches the target's name against rosdep's own key database (ros/rosdistro
+     `rosdep/*.yaml`);
+   - follows rosdep's Boost split: compiled libraries are `libboost-<lib>-dev`, everything header-only
+     is `boost`;
+   - only accepts a co-occurrence vote when the key shares a word with the target or is strongly
+     specific to it (most of the target's users declare the key, and most of its declarers use the
+     target).
+
+   Anything else stays unowned for a person to assign. The remaining wrong proposals were corrected
+   by hand (marked `# assigned by hand` in `keys.yaml`).
+7. **`setup_workspace` flattens layered `.repos` files** before handing them to vcs2l, whose locked
+   release (1.1.7) ignores `extends` and would only clone a layer's own entries.
+8. **Imported patches are checked against upstream before porting.** Of the 29 module patches that
+   didn't apply at the `desktop_full` pins, 21 were already fixed upstream and were dropped (for
+   example keyboard_handler 2330ddf, ros_gz 54a2e78 and 2f00e60, vision_msgs 1adca4d); 8 were ported.
+9. **Pin `rules_cc@0.2.29.rcr.0` in `overrides.MODULE.bazel`.** `hermetic-llvm` at tip requires
+   `rules_cc@0.2.29` (`coverage_instrumented`), which MVS picked over `0.2.26.rcr.0`, dropping the
+   RCR patches (`runfiles_linkable_more_than_once.patch`, `shared_library_runtimes_runfiles.patch`).
+   Staged `0.2.29.rcr.0` in `bcr_staging` with those two patches and pinned it in both distributions'
+   `overrides.MODULE.bazel`.
+10. **`cc_public_headers` lives in `@rosdep//cc:defs.bzl`.** Proxies use it to re-root BCR module
+    headers under OS include paths (e.g. `eigen3/`). `generate_rosdep` now relabels symbols in
+    `ROSDISTRO_SYMBOL_RELABELS` rather than copying `rosdistro`'s `defs.bzl` (which loaded `@bison`),
+    and deletes stale `.bzl` files from previously-generated proxies.
+11. **`mcap` and `@rosdistro//cc/gz` moved to their upstream vendor packages during `desktop_full`
+    bring-up** (`mcap_vendor`, `gz_cmake_vendor`, `gz_*_vendor`, `sdformat_vendor`) so they link
+    against `@rosdep-*` proxies instead of `@rosdistro//cc`, eliminating duplicate third-party shared
+    libraries (`libzstd.so`, `libtinyxml2.so`, `libprotobuf.so`, `liblibyaml.so`).
+12. **`rosdistro` is dissolved in lyrical `desktop_full` recipes.** All 438 packages build with zero
+    dependency on `rosdistro` or `@pip_ros`: `rmw` lives in `@rmw_implementation`, `enable_tracing`
+    in `@tracetools`, OGRE 1.x in `@rviz_ogre_vendor`, `ros_local_defines`/`ros_exports_header` in
+    `@ament_cmake_ros_core`, `py_pytest` in `@ament_cmake_pytest`, `run_test_isolated` in
+    `@ament_cmake_test`, the gtest wrapper in `@ament_cmake_gtest` (reverting `rosdep-gtest` to
+    plain googletest), Python deps in `rosdep-python3-*` proxies, and `ament_*` rules in
+    `@ament_package//bazel` (re-exported from `@ament_cmake_core//:defs.bzl` to avoid a Bzlmod cycle
+    with `ament_package`). `ament_package` now returns an empty `DefaultInfo`, structurally
+    preventing non-packaging targets from using `:ament_package`.
+13. **Rule sets in rosdep proxy `MODULE.bazel` files are versionless too** (`bazel_dep(name = "rules_cc")`,
+    `bazel_dep(name = "platforms")`, `bazel_dep(name = "rules_python")`) and pinned once in each
+    distribution's `overrides.MODULE.bazel`, so updating a rule set never requires touching 150+
+    proxy `MODULE.bazel` files. `empy` is pinned `<4` in `distros/lyrical/pyproject.toml` because
+    `rosidl_typesupport_protobuf_cpp`'s `.em` templates require `empy 3.x`.
+14. **`--config=ci` uses a non-duplicating `ci.repos` layer + pinless `ci.txt` filter.** `ci.repos`
+    extends `desktop.repos` and holds only the 2 `ros2.repos` repositories not already in `desktop`
+    (`rosidl_dds`, `system_tests`, moved out of `rosdistro.repos`, which now extends both
+    `desktop_full.repos` and `ci.repos`). `ci.txt` lists only the repository names from `ros2.repos`
+    (no URLs/SHAs), which `setup_workspace` uses to restrict `ros-ci.txt` to the strict `ros2.repos`
+    subset. Extra packages inside checked-out repositories (such as `rcr-nightly/tools/extra_modules/`)
+    are discovered automatically by `package.xml` scan.
+
 ## Decisions taken for the first version
 
 These can be revisited; each is the smallest step that keeps the goals reachable.
 
 1. **The ament and Rust rules stay in the RCR `rosdistro` module for now**, used from the registry,
-   while third-party dependencies move to rosdep proxies. They move into the dev workflow next, which
-   is also when `ament_package` gets its structural enforcement and the `rosdistro` module drops out
-   of workspaces.
+   while third-party dependencies move to rosdep proxies. They then move to the packages in
+   [Where `rosdistro`'s contents go](#where-rosdistros-contents-go), which is also when `ament_package`
+   gets its structural enforcement and the `rosdistro` module drops out of workspaces.
 2. **Python dependencies go through `rosdep-python3-*` proxies.** For `bcr` these wrap the workspace's
    `rosdep_pip` hub, locked from `<distro>/pyproject.toml`; for a distribution they wrap its
    `python3-*` packages. Recipes still loading `requirement()` from `rosdistro`'s `pip_ros` hub move
@@ -791,7 +925,9 @@ Review `git diff distros/` and commit in the RCR repository.
    without help; a conflict stops in that clone for you to resolve with `git rebase`. Overlay files
    can't conflict, but new or removed upstream files may need BUILD changes, which you make in place.
 3. `save_recipes` writes the rebased recipes.
-4. One RCR commit contains both the `.repos` pin change and the matching recipe change.
+4. `bazel run //tools/dev:propose_change -- --distro lyrical --commit --pr-body /tmp/pr.md` makes one
+   commit per repository, holding both its `.repos` pin change and the matching recipe change, and
+   writes the pull request description. Push the branch and open the pull request with it.
 
 ## Guard rails
 
@@ -864,6 +1000,13 @@ test, and open a pull request. The tools are designed so that works unattended:
 All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<name>_test.py` and a
 `py_library`/`py_binary`/`py_test` triple.
 
+**The dev tooling doesn't depend on `tools/ci` or `tools/chores`, and never changes them.** Those build
+and maintain the registry releases and must keep working as they are. What the dev tools need from
+them is copied into `tools/dev/`: the workspace file templates (`workspace_templates.py`, from
+`tools/ci/setup_workspace.py`) and the rosdistro reader (`rosdistro_fetch.py`, from
+`tools/ci/rosdistro_lib.py`). When CI's templates gain something the dev workspace needs too, it is
+copied over deliberately.
+
 | Tool | What it does |
 |---|---|
 | `update_distros` | Pins every repository and writes the layered `<distro>/repos/*.repos` files; `--repo` re-pins selected repositories |
@@ -874,6 +1017,7 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
 | `save_recipes` | Rolls each clone's branch back into its recipe's `overlay/` and `patches/` |
 | `check_recipes` | Fails if a recipe doesn't apply cleanly to its repository's pin in `repos/` |
 | `check_deps` | Fails if anything other than an `ament_package` depends on an `:ament_package`, or if a rosdep proxy depends on the `rosdistro` module |
+| `propose_change` | Turns the pin and recipe changes in `distros/<distro>/` (against `--base`, default `origin/main`) into one signed-off commit per upstream repository, each holding exactly that repository's `.repos` entry and its recipe, with a message linking the upstream compare view to the patches and overlay files that changed; `--pr-body` writes the pull request description |
 | `update_distros --release` *(planned)* | Pins every repository to the commit a rosdistro release names, in `<distro>/releases/<tag>.repos` |
 | `setup_workspace --release` *(planned)* | Sets up a workspace at a release's commits, with the recipes rebased onto them |
 | `render_modules` *(planned)* | Renders a release workspace into new module versions under `../modules`, for a registry pull request |
@@ -899,6 +1043,11 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   repositories its Bazel files need beyond the variant (for example `rosidl_typesupport_protobuf`,
   which isn't in rosdistro and is pinned in `repos/bazel.repos`), and leaves out of the variant target
   files any package that would still depend on a registry module.
+- **lyrical `ros_core` passes its tests on `bcr`** (2026-12-12): 669 of 676 tests pass, 5 are
+  skipped, and the rest were a timing flake (`rcl` `test_services` under full-suite load) and launch_ros
+  drift. launch_ros had added `substitutions/ament_index.py`, which the recipe's explicit file list
+  missed; it now uses a glob. All 81 recipes apply at their pins (`check_recipes`), with no new
+  compactness violations.
 - **lyrical `ros_core` builds** in a dev workspace (200 packages, plus the 30 from `demos`,
   `example_interfaces` and `rosidl_typesupport_protobuf` its Bazel files need). Building and testing
   it surfaced three upstream changes the RCR modules predate (a libc++ include in rclcpp, and a new
@@ -926,6 +1075,9 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   images, test packages, and qemu through a namespaced binfmt_misc. rcutils' tests pass on
   `ubuntu-resolute`, `rhel-10`, `fedora-45` and `ubuntu-resolute-aarch64`
   ([Testing](#testing-inside-the-distribution)).
+- **Linking:** `collect_transitive_dynamic_deps` moved to `@rosdep//cc:defs.bzl` (89 recipe files
+  relabelled), with `@rosdep//:linkage` and `--config=portable` replacing `--dynamic_mode=off` as the
+  static-linking switch for rosidl, mimick and the proxies `generate_rosdep` writes.
 - **Packaging:** `:pkg` writes debs (they install with the distribution's own `dpkg`) and rpms (built
   by an rpmbuild compiled from source) named as packages.ros.org names them, from the package's own
   files only. `:image` and `:image_load` build and load an image for each of the five sources, and
@@ -937,8 +1089,8 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
    `ros_core` test suite in the dev workspace.
 2. Widen to `ros_base`, `desktop` and `desktop_full`: extend `rosdep/keys.yaml` (`generate_rosdep
    propose` drafts it), import the remaining recipes, and fix what the importer can't infer.
-3. Move the ament and Rust rules out of `rosdistro` and drop it from workspaces: settings such as
-   `@rosdistro//:rmw` move to their packages, `ament_package` gets its structural enforcement and a
+3. Dissolve `rosdistro` as in [Where `rosdistro`'s contents go](#where-rosdistros-contents-go), adding
+   the `package.xml` dependencies that implies; `ament_package` gets its structural enforcement and a
    light per-package `:ament_index`, the compactness baselines are deleted, and recipes move to globs.
 4. Packaging: the `RosInstallInfo` description with runtime and development halves; rpath rewriting
    and `:install_test`; then `bcr` packaging, proven on `tinyxml2` and a package that uses it

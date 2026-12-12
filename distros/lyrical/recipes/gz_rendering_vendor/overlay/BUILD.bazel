@@ -1,0 +1,197 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# gz_rendering_vendor: vendors gz-rendering (version 10) from the Bazel
+# Central Registry module `gz-rendering` and installs it like colcon's
+# ament_vendor() does (opt/gz_rendering_vendor/...). Only the ogre2
+# (ogre-next) render engine is part of the BCR module; the ogre (1.x) engine
+# plugin is not available.
+
+load("@ament_cmake_core//:defs.bzl", "ament_package")
+load("@gz_cmake_vendor//:defs.bzl", "gz_install_files", "gz_install_headers", "gz_runfiles", "gz_vendor_hooks")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+    ],
+    license_text = "LICENSE",
+)
+
+### LIBRARIES (gz-rendering::core)
+
+alias(
+    name = "gz-rendering_library",
+    actual = "@gz-rendering//:gz-rendering",
+)
+
+alias(
+    name = "gz_rendering_library",
+    actual = ":gz-rendering_library",
+)
+
+alias(
+    name = "gz-rendering-ogre2_library",
+    actual = "@gz-rendering//ogre2:gz-rendering-ogre2-engine-static",
+)
+
+# The ogre2 engine calls GL/EGL directly, but upstream's ogre2 BUILD only adds
+# GL linkopts on macOS. Link the libglvnd stubs on Linux so libgz-rendering.so
+# records DT_NEEDED entries for libGL/libEGL; otherwise every executable that
+# depends on it fails to link under --no-allow-shlib-undefined.
+cc_library(
+    name = "gz-rendering-ogre2_with_gl",
+    deps = [":gz-rendering-ogre2_library"] + select({
+        "@platforms//os:linux": ["@qtbase//:glvnd_stubs"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_shared_library(
+    name = "gz-rendering",
+    dynamic_deps = [
+        "@gz_common_vendor//:gz_common",
+        "@gz_common_vendor//:gz_common_events",
+        "@gz_common_vendor//:gz_common_geospatial",
+        "@gz_common_vendor//:gz_common_graphics",
+        "@gz_math_vendor//:gz_math",
+        "@gz_plugin_vendor//:gz_plugin",
+        "@gz_plugin_vendor//:gz_plugin_loader",
+        "@gz_utils_vendor//:gz_utils",
+        "@gz_utils_vendor//:gz_utils_log",
+        "@rosdep-libjpeg//:libjpeg",
+        "@rosdep-libopenexr-dev//:openexr",
+        "@rosdep-libpng-dev//:libpng",
+        "@rosdep-libwebp-dev//:libwebp",
+        "@rosdep-tinyxml2//bcr:tinyxml2",
+        "@rosdep-zlib//:zlib",
+    ],
+    exports_filter = [
+        "@freeimage//:__subpackages__",
+        "@freetype//:__subpackages__",
+        "@gz-rendering//:__subpackages__",
+        "@ogre-next//:__subpackages__",
+    ],
+    deps = [
+        ":gz-rendering-ogre2_with_gl",
+        ":gz-rendering_library",
+    ],
+)
+
+alias(
+    name = "gz_rendering",
+    actual = ":gz-rendering",
+)
+
+# Render engine plugin (ogre-next), self-contained.
+alias(
+    name = "libgz-rendering-ogre2.so",
+    actual = "@gz-rendering//ogre2:libgz-rendering-ogre2.so",
+)
+
+alias(
+    name = "engine_plugins",
+    actual = ":libgz-rendering-ogre2.so",
+)
+
+# Every OGRE-Next render system plugin for the target OS (GL3Plus everywhere;
+# GL3Plus + Metal on macOS), already under the file name OGRE looks up there.
+alias(
+    name = "ogre_render_systems",
+    actual = "@ogre-next//:render_systems",
+)
+
+# The ogre2 media files (materials, shaders, ...) the plugin ships as data.
+gz_runfiles(
+    name = "gz-rendering-ogre2_media",
+    srcs = [":libgz-rendering-ogre2.so"],
+    exclude_suffixes = [".so"],
+    owner_repo = "gz-rendering",
+)
+
+### INSTALL LAYOUT (opt/gz_rendering_vendor/...)
+
+VENDOR = "gz_rendering_vendor"
+
+PREFIX = "opt/" + VENDOR
+
+gz_install_headers(
+    name = "install_headers",
+    prefix = PREFIX + "/include/gz/rendering10",
+    deps = [":gz_rendering_library"],
+)
+
+gz_install_files(
+    name = "install_libraries",
+    srcs = [":gz_rendering"],
+    flatten = True,
+    prefix = PREFIX + "/lib",
+)
+
+gz_install_files(
+    name = "install_engine_plugins",
+    srcs = [":engine_plugins"],
+    flatten = True,
+    prefix = PREFIX + "/lib/gz-rendering-10/engine-plugins",
+)
+
+# Materials, shaders and other media of the ogre2 engine.
+gz_install_files(
+    name = "install_media",
+    srcs = [":gz-rendering-ogre2_media"],
+    prefix = PREFIX + "/share/gz/gz-rendering/ogre2",
+    strip_prefixes = ["ogre2/src"],
+)
+
+ENV_HOOKS = gz_vendor_hooks(
+    name = "install_hooks",
+    pythonpath = False,
+    vendor = VENDOR,
+)
+
+### PACKAGING
+
+ament_package(
+    name = "ament_package",
+    env_hooks = ENV_HOOKS,
+    install = [
+        ":install_engine_plugins",
+        ":install_headers",
+        ":install_hooks",
+        ":install_libraries",
+        ":install_media",
+    ],
+    package_xml = "package.xml",
+    deps = [
+        "@ament_cmake_copyright//:ament_package",
+        "@ament_cmake_core//:ament_package",
+        "@ament_cmake_lint_cmake//:ament_package",
+        "@ament_cmake_test//:ament_package",
+        "@ament_cmake_vendor_package//:ament_package",
+        "@ament_cmake_xmllint//:ament_package",
+        "@gz_cmake_vendor//:ament_package",
+        "@gz_common_vendor//:ament_package",
+        "@gz_math_vendor//:ament_package",
+        "@gz_ogre_next_vendor//:ament_package",
+        "@gz_plugin_vendor//:ament_package",
+        "@gz_utils_vendor//:ament_package",
+    ],
+)

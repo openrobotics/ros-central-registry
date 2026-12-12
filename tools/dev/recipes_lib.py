@@ -394,7 +394,7 @@ def recipe_from_clone(repo: Path, pin: str) -> SavedRecipe:
         git(repo, "format-patch", "--quiet", "--zero-commit", "--no-signature", "--full-index",
             "--keep-subject", "-o", out, f"{base}..HEAD", "--", ".", *excludes)
         for path in sorted(Path(out).glob("*.patch")):
-            patches.append((path.name, path.read_text()))
+            patches.append((path.name, path.read_bytes().decode("utf-8", errors="surrogateescape")))
     return SavedRecipe(overlay, patches)
 
 
@@ -421,7 +421,7 @@ def write_recipe(recipe_dir: Path, saved: SavedRecipe) -> bool:
     for name, text in saved.patches:
         dst = recipe_dir / PATCHES_DIR / name
         dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(text)
+        dst.write_bytes(text.encode("utf-8", errors="surrogateescape"))
     recipe_dir.mkdir(parents=True, exist_ok=True)
     (recipe_dir / LEGACY_PIN_FILE).unlink(missing_ok=True)
     return recipe_hash(recipe_dir) != before

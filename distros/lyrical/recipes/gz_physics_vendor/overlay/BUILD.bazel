@@ -1,0 +1,186 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# gz_physics_vendor: vendors gz-physics (version 9) from the Bazel Central
+# Registry module `gz-physics` and installs it like colcon's ament_vendor()
+# does (opt/gz_physics_vendor/...). The engine plugins (dartsim, bullet,
+# bullet-featherstone, tpe) are self-contained shared objects built by the
+# BCR module; the sdf/mesh/heightmap components are header-only and part of
+# libgz-physics.so.
+
+load("@ament_cmake_core//:defs.bzl", "ament_package")
+load("@gz_cmake_vendor//:defs.bzl", "gz_install_files", "gz_install_headers", "gz_vendor_hooks")
+load("@rules_cc//cc:defs.bzl", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+    ],
+    license_text = "LICENSE",
+)
+
+### LIBRARIES (gz-physics::core, ::sdf, ::mesh, ::heightmap)
+
+alias(
+    name = "gz-physics_library",
+    actual = "@gz-physics//:gz-physics",
+)
+
+alias(
+    name = "gz_physics_library",
+    actual = ":gz-physics_library",
+)
+
+[
+    alias(
+        name = "gz_physics_%s_library" % component,
+        actual = "@gz-physics//:" + component,
+    )
+    for component in [
+        "heightmap",
+        "mesh",
+        "sdf",
+    ]
+]
+
+cc_shared_library(
+    name = "gz-physics",
+    dynamic_deps = [
+        "@gz_common_vendor//:gz_common",
+        "@gz_common_vendor//:gz_common_geospatial",
+        "@gz_common_vendor//:gz_common_graphics",
+        "@gz_math_vendor//:gz_math",
+        "@gz_plugin_vendor//:gz_plugin",
+        "@gz_plugin_vendor//:gz_plugin_loader",
+        "@gz_utils_vendor//:gz_utils",
+        "@gz_utils_vendor//:gz_utils_log",
+        "@rosdep-tinyxml2//bcr:tinyxml2",
+        "@sdformat_vendor//:sdformat",
+    ],
+    exports_filter = ["@gz-physics//:__pkg__"],
+    deps = [
+        ":gz-physics_library",
+        ":gz_physics_heightmap_library",
+        ":gz_physics_mesh_library",
+        ":gz_physics_sdf_library",
+    ],
+)
+
+alias(
+    name = "gz_physics",
+    actual = ":gz-physics",
+)
+
+# Engine plugins: self-contained shared objects (cc_binary(linkshared)).
+[
+    alias(
+        name = "libgz-physics-%s-plugin.so" % engine,
+        actual = "@gz-physics//%s:libgz-physics-%s-plugin.so" % (engine, engine),
+    )
+    for engine in [
+        "bullet",
+        "bullet-featherstone",
+        "dartsim",
+        "tpe",
+    ]
+]
+
+filegroup(
+    name = "engine_plugins",
+    srcs = [
+        ":libgz-physics-bullet-featherstone-plugin.so",
+        ":libgz-physics-bullet-plugin.so",
+        ":libgz-physics-dartsim-plugin.so",
+        ":libgz-physics-tpe-plugin.so",
+    ],
+)
+
+### INSTALL LAYOUT (opt/gz_physics_vendor/...)
+
+VENDOR = "gz_physics_vendor"
+
+PREFIX = "opt/" + VENDOR
+
+gz_install_headers(
+    name = "install_headers",
+    prefix = PREFIX + "/include/gz/physics9",
+    strip_prefixes = [
+        "include",
+        "heightmap/include",
+        "mesh/include",
+        "sdf/include",
+    ],
+    deps = [
+        ":gz_physics_heightmap_library",
+        ":gz_physics_library",
+        ":gz_physics_mesh_library",
+        ":gz_physics_sdf_library",
+    ],
+)
+
+gz_install_files(
+    name = "install_libraries",
+    srcs = [":gz_physics"],
+    flatten = True,
+    prefix = PREFIX + "/lib",
+)
+
+gz_install_files(
+    name = "install_engine_plugins",
+    srcs = [":engine_plugins"],
+    flatten = True,
+    prefix = PREFIX + "/lib/gz-physics-9/engine-plugins",
+)
+
+ENV_HOOKS = gz_vendor_hooks(
+    name = "install_hooks",
+    pythonpath = False,
+    vendor = VENDOR,
+)
+
+### PACKAGING
+
+ament_package(
+    name = "ament_package",
+    env_hooks = ENV_HOOKS,
+    install = [
+        ":install_engine_plugins",
+        ":install_headers",
+        ":install_hooks",
+        ":install_libraries",
+    ],
+    package_xml = "package.xml",
+    deps = [
+        "@ament_cmake_copyright//:ament_package",
+        "@ament_cmake_core//:ament_package",
+        "@ament_cmake_lint_cmake//:ament_package",
+        "@ament_cmake_test//:ament_package",
+        "@ament_cmake_vendor_package//:ament_package",
+        "@ament_cmake_xmllint//:ament_package",
+        "@gz_cmake_vendor//:ament_package",
+        "@gz_common_vendor//:ament_package",
+        "@gz_dartsim_vendor//:ament_package",
+        "@gz_math_vendor//:ament_package",
+        "@gz_plugin_vendor//:ament_package",
+        "@gz_utils_vendor//:ament_package",
+        "@sdformat_vendor//:ament_package",
+    ],
+)

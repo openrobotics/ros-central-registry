@@ -43,7 +43,7 @@ changing what in-tree consumers use:
   `ament_package` renders matching `*Export.cmake` files.
 """
 
-load("@rosdistro//ament:defs.bzl", "AmentCMakeExportsInfo")
+load("@ament_cmake_core//:defs.bzl", "AmentCMakeExportsInfo")
 load("@rosidl_adapter//:defs.bzl", "ROSIDL_COMMON_ATTRS", "RosIdlInfo", "RosInterfaceInfo", "rosidl_adapter_aspect", "rosidl_link_shared_library")
 load("@rosidl_generator_c//:defs.bzl", "RosCBindingsInfo", "RosTypeDescriptionInfo", "rosidl_generator_c_aspect", "rosidl_generator_type_description_aspect")
 load("@rosidl_generator_cpp//:defs.bzl", "RosCcBindingsInfo", "rosidl_generator_cpp_aspect")

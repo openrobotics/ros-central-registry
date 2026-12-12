@@ -51,7 +51,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from tools.ci import setup_workspace as ci
+from tools.dev import workspace_templates as ci
 from tools.dev import recipes_lib as rl
 
 DEFAULT_WORKSPACE = "workspace_dev"
@@ -60,7 +60,7 @@ ROSDEP_DIR = Path("distros") / "rosdep"
 WORKSPACE_MODULE_NAME = "rcr-dev-workspace"
 OVERRIDES_FILE = "overrides.MODULE.bazel"
 # The RCR module that still provides the ament, Python and Rust rules.
-INFRA_MODULES = ("rosdistro",)
+INFRA_MODULES = ()
 
 
 @dataclass
@@ -87,7 +87,7 @@ def package_repositories(distro: str, layer_file: Path) -> Dict[str, str]:
     package -> repository, from the distribution.yaml commit the layer file
     was generated from (recorded in its header).
     """
-    from tools.ci import rosdistro_lib
+    from tools.dev import rosdistro_fetch as rosdistro_lib
     from tools.dev import update_distros
     m = _ROSDISTRO_SHA.search(layer_file.read_text())
     distribution = rosdistro_lib.fetch_distribution_yaml_at_ref(distro, m.group(1) if m else "master")
@@ -128,14 +128,35 @@ def render_extra_repos(names: List[str], all_repos: Dict[str, dict], header: Opt
 
 
 def run_vcs_import(layer_file: Path, src: Path) -> None:
-    """Clone every repository the layer names that isn't in `src` yet."""
+    """
+    Clone every repository the layer names (including what it `extends`) that
+    isn't in `src` yet. The layered file is flattened first: the vcs2l release
+    in the lock (1.1.7) doesn't follow `extends` and would only clone the
+    layer's own entries.
+    """
     src.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-c", "import sys; from vcs2l.commands.vcs import main; sys.exit(main())",
-           "import", "--input", str(layer_file), "--skip-existing", "--retry", "3", str(src)]
-    result = subprocess.run(cmd, capture_output=True, text=True,
-                            env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".repos", delete=False) as flat:
+        flat.write(render_flat_repos(rl.read_layer(layer_file)))
+    try:
+        cmd = [sys.executable, "-c", "import sys; from vcs2l.commands.vcs import main; sys.exit(main())",
+               "import", "--input", flat.name, "--skip-existing", "--retry", "3", str(src)]
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    finally:
+        os.unlink(flat.name)
     if result.returncode != 0:
         raise rl.RecipeError(f"vcs import failed:\n{result.stdout}\n{result.stderr}")
+
+
+def render_flat_repos(repos: Dict[str, dict]) -> str:
+    """A plain vcs2l file (no `extends`) for `repos`."""
+    lines = ["repositories:"]
+    for name in sorted(repos):
+        entry = repos[name]
+        lines += [f"  {name}:", f"    type: {entry.get('type', 'git')}", f"    url: {entry['url']}",
+                  f"    version: {entry['version']}"]
+    return "\n".join(lines) + "\n"
 
 
 def sync_repo(repo_dir: Path, name: str, pin: str, recipe_dir: Path, branch: str,
@@ -332,10 +353,22 @@ def render_dep_source_configs(sources: List[str], host: str = "x86_64", containe
     return "\n".join(lines)
 
 
+# Portable builds: binaries link every ROS package and rosdep proxy statically
+# instead of through shared libraries (see @rosdep//:linkage). Opt-in, and only
+# meaningful with the bcr dependency source.
+PORTABLE_CONFIG = """\
+# Portable (fully statically linked) binaries: --config=portable. Unlike
+# --dynamic_mode=off, this removes the shared-library boundaries themselves
+# (collect_transitive_dynamic_deps collects nothing), so only use it with the
+# bcr source and dependencies whose licences allow static linking.
+common:portable --@rosdep//:linkage=static"""
+
+
 def render_bazelrc(distro: str, layers: List[str], tmpdir: str, repo_root: Path,
                    sources: Optional[List[str]] = None, containers: Iterable[str] = ()) -> str:
     variants = "\n".join(f"common:{layer} --target_pattern_file=ros-{layer}.txt" for layer in layers)
     variants += "\n\n" + UPSTREAM_LLVM_FLAGS
+    variants += "\n\n" + PORTABLE_CONFIG
     if sources:
         variants += ("\n\n# Dependency sources: build against system packages instead of BCR sources\n"
                      "# (distros/README.md, \"Dependency sources\").\n" + render_dep_source_configs(sources, host_cpu(), containers))
@@ -603,7 +636,16 @@ def main() -> None:
     # Workspace files.
     packages: Dict[str, str] = {}
     by_layer: Dict[str, List[str]] = {}
-    layer_repos = {layer: set(rl.read_layer(distro_dir / "repos" / f"{layer}.repos")) for layer in layers}
+    layer_repos: Dict[str, Set[str]] = {}
+    for layer in layers:
+        filter_file = distro_dir / "repos" / f"{layer}.txt"
+        if filter_file.exists():
+            layer_repos[layer] = {
+                line.strip() for line in filter_file.read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            }
+        else:
+            layer_repos[layer] = set(rl.read_layer(distro_dir / "repos" / f"{layer}.repos"))
     for r in reports:
         for pkg, path in r.packages.items():
             if pkg in r.without_bazel:

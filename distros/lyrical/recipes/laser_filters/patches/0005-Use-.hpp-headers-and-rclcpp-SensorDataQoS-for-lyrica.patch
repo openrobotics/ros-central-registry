@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sat, 12 Dec 2026 04:46:18 +0000
+Subject: Use .hpp headers and rclcpp::SensorDataQoS for lyrical
+
+Signed-off-by: Andrew Symington <simmers@google.com>
+---
+ include/laser_filters/box_filter.h       | 2 +-
+ include/laser_filters/footprint_filter.h | 2 +-
+ src/generic_laser_filter_node.cpp        | 4 ++--
+ src/scan_to_cloud_filter_chain.cpp       | 6 +++---
+ src/scan_to_cloud_filter_chain.hpp       | 2 +-
+ src/scan_to_scan_filter_chain.cpp        | 6 +++---
+ src/scan_to_scan_filter_chain.hpp        | 2 +-
+ 7 files changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/include/laser_filters/box_filter.h b/include/laser_filters/box_filter.h
+index 7fbab2040d0919b1636d93ef8bdd3740d55d62a3..1a272ef799924e485d8759a3a34605be075e5188 100644
+--- a/include/laser_filters/box_filter.h
++++ b/include/laser_filters/box_filter.h
+@@ -49,7 +49,7 @@
+ 
+ #include <filters/filter_base.hpp>
+ 
+-#include <tf2/transform_datatypes.h>
++#include <tf2/transform_datatypes.hpp>
+ #include <tf2_ros/transform_listener.h>
+ #include <sensor_msgs/msg/laser_scan.hpp>
+ 
+diff --git a/include/laser_filters/footprint_filter.h b/include/laser_filters/footprint_filter.h
+index 5121a60b48e5e75efaff6f470437d3e0e9c8002b..81e704c08a3f42483361591baf2adf8c7fa0a8eb 100644
+--- a/include/laser_filters/footprint_filter.h
++++ b/include/laser_filters/footprint_filter.h
+@@ -43,7 +43,7 @@ This is useful for ground plane extraction
+ 
+ #include "filters/filter_base.hpp"
+ 
+-#include <tf2/transform_datatypes.h>
++#include <tf2/transform_datatypes.hpp>
+ #include <tf2_ros/buffer.h>
+ #include <tf2_ros/transform_listener.h>
+ #include <sensor_msgs/msg/laser_scan.hpp>
+diff --git a/src/generic_laser_filter_node.cpp b/src/generic_laser_filter_node.cpp
+index 9af08a98f07e6304615b4e2a55c445e8695e1b6f..f8f799a44cc4efa1de36586d1888cfec3366568d 100644
+--- a/src/generic_laser_filter_node.cpp
++++ b/src/generic_laser_filter_node.cpp
+@@ -39,7 +39,7 @@ typedef tf2_ros::TransformListener TransformListener;
+ 
+ #define NO_TIMER
+ 
+-#include "message_filters/subscriber.h"
++#include "message_filters/subscriber.hpp"
+ #include "filters/filter_chain.hpp"
+ 
+ using namespace std::chrono_literals;
+@@ -77,7 +77,7 @@ public:
+       : nh_(nh),
+         tf_(buffer_),
+         buffer_(nh_->get_clock()),
+-        scan_sub_(nh_, "scan", rmw_qos_profile_sensor_data),
++        scan_sub_(nh_, "scan", rclcpp::SensorDataQoS()),
+         tf_filter_(scan_sub_, buffer_, "base_link", 50, nh_),
+         filter_chain_("sensor_msgs::msg::LaserScan")
+   {
+diff --git a/src/scan_to_cloud_filter_chain.cpp b/src/scan_to_cloud_filter_chain.cpp
+index a7146e5dfa1dc4f8d59c5f3d94280a4ccc5f90ed..b7674e65df4ccfba350593a81dce558b21441e95 100644
+--- a/src/scan_to_cloud_filter_chain.cpp
++++ b/src/scan_to_cloud_filter_chain.cpp
+@@ -98,18 +98,18 @@ ScanToCloudFilterChain::ScanToCloudFilterChain(
+         if (s.current_count == 0) {
+           scan_sub_.unsubscribe();
+         } else if (!scan_sub_.getSubscriber()) {
+-          scan_sub_.subscribe(this, "scan", rmw_qos_profile_sensor_data);
++          scan_sub_.subscribe(this, "scan", rclcpp::SensorDataQoS());
+         }
+       };
+     cloud_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(
+       "cloud_filtered", 10, pub_options);
+   } else {
+     cloud_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_filtered", 10);
+-    scan_sub_.subscribe(this, "scan", rmw_qos_profile_sensor_data);
++    scan_sub_.subscribe(this, "scan", rclcpp::SensorDataQoS());
+   }
+   #else
+   cloud_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_filtered", 10);
+-  scan_sub_.subscribe(this, "scan", rmw_qos_profile_sensor_data);
++  scan_sub_.subscribe(this, "scan", rclcpp::SensorDataQoS());
+   #endif
+ 
+   cloud_filter_chain_.configure(
+diff --git a/src/scan_to_cloud_filter_chain.hpp b/src/scan_to_cloud_filter_chain.hpp
+index 4318a463426c8a5eb97ab3e55b3da4c2c6e0ef2a..ba8fa261bb3c425f0048a833b69c3da5a126eb1a 100644
+--- a/src/scan_to_cloud_filter_chain.hpp
++++ b/src/scan_to_cloud_filter_chain.hpp
+@@ -45,7 +45,7 @@
+ #include "tf2_ros/message_filter.h"
+ #include "tf2_ros/create_timer_ros.h"
+ 
+-#include "message_filters/subscriber.h"
++#include "message_filters/subscriber.hpp"
+ 
+ // Laser projection
+ #include <laser_geometry/laser_geometry.hpp>
+diff --git a/src/scan_to_scan_filter_chain.cpp b/src/scan_to_scan_filter_chain.cpp
+index da5536b083fbc0e090c60b9b66cb0afe1ae3e68b..879bd95afdf5b2d165a6cb1d231cf40d5496c9fb 100644
+--- a/src/scan_to_scan_filter_chain.cpp
++++ b/src/scan_to_scan_filter_chain.cpp
+@@ -99,18 +99,18 @@ ScanToScanFilterChain::ScanToScanFilterChain(
+         if (s.current_count == 0) {
+           scan_sub_.unsubscribe();
+         } else if (!scan_sub_.getSubscriber()) {
+-          scan_sub_.subscribe(this, "scan", rmw_qos_profile_sensor_data);
++          scan_sub_.subscribe(this, "scan", rclcpp::SensorDataQoS());
+         }
+       };
+     output_pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>(
+       "scan_filtered", 1000, pub_options);
+   } else {
+     output_pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>("scan_filtered", 1000);
+-    scan_sub_.subscribe(this, "scan", rmw_qos_profile_sensor_data);
++    scan_sub_.subscribe(this, "scan", rclcpp::SensorDataQoS());
+   }
+   #else
+   output_pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>("scan_filtered", 1000);
+-  scan_sub_.subscribe(this, "scan", rmw_qos_profile_sensor_data);
++  scan_sub_.subscribe(this, "scan", rclcpp::SensorDataQoS());
+   #endif
+ }
+ 
+diff --git a/src/scan_to_scan_filter_chain.hpp b/src/scan_to_scan_filter_chain.hpp
+index 244d0fea4f1976176aecacdc11156c97c6e8be6a..78fded3f038e4b1916619e82de3f65fda6c7c8fb 100644
+--- a/src/scan_to_scan_filter_chain.hpp
++++ b/src/scan_to_scan_filter_chain.hpp
+@@ -37,7 +37,7 @@
+ #include <tf2_ros/transform_listener.h>
+ #include "tf2_ros/message_filter.h"
+ 
+-#include "message_filters/subscriber.h"
++#include "message_filters/subscriber.hpp"
+ 
+ #include "filters/filter_chain.hpp"
+ 

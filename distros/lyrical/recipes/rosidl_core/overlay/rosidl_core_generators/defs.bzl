@@ -13,7 +13,7 @@
 # limitations under the License.
 """Starlark rules for generating ROS interface code and bindings."""
 
-load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
 load(
     "@rosidl_cmake//:defs.bzl",
     _RosInterfaceInfo = "RosInterfaceInfo",
@@ -86,7 +86,7 @@ def cc_ros_library(name, deps = [], shared = None, **kwargs):
         name = name,
         deps = deps,
         shared = select({
-            Label("@rosdistro//:dynamic_mode_off"): None,
+            Label("@rosdep//:static_linkage"): None,
             "//conditions:default": shared,
         }),
         **kwargs
@@ -137,7 +137,7 @@ rosidl_skip_install = _rosidl_skip_install
 # the other kinds of the same package it depends on. These are the runtime
 # cc_shared_library targets themselves rather than their
 # collect_transitive_dynamic_deps aggregates, which are empty under
-# --dynamic_mode=off (see _CC_KINDS in rules.bzl).
+# --config=portable (see _CC_KINDS in rules.bzl).
 _BUNDLE_DYNAMIC_DEPS = {
     "rosidl_generator_c": [Label("@rosidl_generator_c//:runtime_shared_library")],
     "rosidl_generator_py": [Label("@rosidl_generator_c//:runtime_shared_library")],
@@ -323,7 +323,7 @@ def core_generators(package_xml = None, name = None, export_name = None, deps = 
         # of this package and of every interface package it depends on, as a colcon
         # install space has them (e.g. rosbag2 records message definitions from them).
         # No libraries: :cc already brings the typesupport libraries rclcpp loads by
-        # name, and under --dynamic_mode=off it links them statically
+        # name, and under --config=portable it links them statically
         # (ros-central-registry#273).
         ament_index(
             name = "ament_index_cc",

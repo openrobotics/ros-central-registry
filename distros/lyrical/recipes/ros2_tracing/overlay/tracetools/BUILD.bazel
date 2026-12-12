@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
 load("@ament_cmake_gen_version_h//:defs.bzl", "generate_ros_version_defines")
+load("@ament_cmake_ros_core//:defs.bzl", "ros_local_defines")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@cmake_configure_file//:cmake_configure_file.bzl", "cmake_configure_file")
-load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
-load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rosdep//cc:defs.bzl", "collect_transitive_dynamic_deps")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library")
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -24,6 +26,17 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 package(
     default_applicable_licenses = [":license"],
     default_visibility = ["//visibility:public"],
+)
+
+bool_flag(
+    name = "enable_tracing",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "tracing_enabled_linux",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {":enable_tracing": "True"},
 )
 
 license(
@@ -44,14 +57,14 @@ cmake_configure_file(
     src = "include/tracetools/config.h.in",
     out = "include/tracetools/config.h",
     defines = select({
-        "@rosdistro//:tracing_enabled_linux": [],
+        ":tracing_enabled_linux": [],
         "//conditions:default": [
             "TRACETOOLS_DISABLED=1",
             "TRACETOOLS_TRACEPOINTS_EXCLUDED=1",
         ],
     }),
     undefines = select({
-        "@rosdistro//:tracing_enabled_linux": [
+        ":tracing_enabled_linux": [
             "TRACETOOLS_DISABLED",
             "TRACETOOLS_TRACEPOINTS_EXCLUDED",
         ],
@@ -72,14 +85,14 @@ HEADERS = [
 cc_library(
     name = "tracetools_provider_library",
     srcs = select({
-        "@rosdistro//:tracing_enabled_linux": ["src/tp.c"],
+        ":tracing_enabled_linux": ["src/tp.c"],
         "//conditions:default": ["src/tracetools.c"],
     }),
     hdrs = HEADERS + ["include/tracetools/tp_call.h"],
     includes = ["include"],
     local_defines = ros_local_defines(),
     deps = select({
-        "@rosdistro//:tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust"],
+        ":tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust"],
         "//conditions:default": [],
     }),
 )
@@ -87,7 +100,7 @@ cc_library(
 cc_shared_library(
     name = "tracetools_provider",
     dynamic_deps = select({
-        "@rosdistro//:tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust_shared"],
+        ":tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust_shared"],
         "//conditions:default": [],
     }),
     exports_filter = ["//:__subpackages__"],
@@ -97,7 +110,7 @@ cc_shared_library(
 collect_transitive_dynamic_deps(
     name = "provider_runtime_bundle",
     dynamic_deps = select({
-        "@rosdistro//:tracing_enabled_linux": [":tracetools_provider"],
+        ":tracing_enabled_linux": [":tracetools_provider"],
         "//conditions:default": [],
     }),
 )
@@ -114,33 +127,33 @@ cc_library(
         "src/tracetools.c",
         "src/utils.cpp",
     ] + select({
-        "@rosdistro//:tracing_enabled_linux": ["src/tp_define.c"],
+        ":tracing_enabled_linux": ["src/tp_define.c"],
         "//conditions:default": [],
     }),
     hdrs = HEADERS + select({
-        "@rosdistro//:tracing_enabled_linux": ["include/tracetools/tp_call.h"],
+        ":tracing_enabled_linux": ["include/tracetools/tp_call.h"],
         "//conditions:default": [],
     }),
     data = select({
-        "@rosdistro//:tracing_enabled_linux": [":ament_index"],
+        ":tracing_enabled_linux": [":ament_index"],
         "//conditions:default": [],
     }),
     includes = ["include"],
     linkopts = select({
-        "@rosdistro//:tracing_enabled_linux": [
+        ":tracing_enabled_linux": [
             "-rdynamic",
             "-ldl",
         ],
         "//conditions:default": [],
     }),
     local_defines = ros_local_defines() + select({
-        "@rosdistro//:tracing_enabled_linux": [
+        ":tracing_enabled_linux": [
             'TRACETOOLS_PROVIDER_SONAME=\\"libtracetools_provider.so\\"',
         ],
         "//conditions:default": [],
     }),
     deps = select({
-        "@rosdistro//:tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust"],
+        ":tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust"],
         "//conditions:default": [],
     }),
 )
@@ -148,7 +161,7 @@ cc_library(
 cc_shared_library(
     name = "tracetools",
     dynamic_deps = select({
-        "@rosdistro//:tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust_shared"],
+        ":tracing_enabled_linux": ["@rosdep-liblttng-ust-dev//:lttng_ust_shared"],
         "//conditions:default": [],
     }),
     exports_filter = ["//:__subpackages__"],
@@ -188,7 +201,7 @@ write_file(
     name = "test_status_tool_sh",
     out = "test_status_tool.sh",
     content = select({
-        "@rosdistro//:tracing_enabled_linux": [
+        ":tracing_enabled_linux": [
             "#!/usr/bin/env bash",
             "# Tracing is enabled; status should exit 0.",
             '"$1"',
@@ -237,6 +250,5 @@ ament_package(
         "@ament_cmake_ros_core//:ament_package",
         "@ament_lint_auto//:ament_package",
         "@ament_lint_common//:ament_package",
-        "@rosdistro//:ament_package",
     ],
 )

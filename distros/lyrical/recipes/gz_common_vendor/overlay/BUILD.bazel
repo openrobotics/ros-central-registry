@@ -1,0 +1,179 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# gz_common_vendor: vendors gz-common (version 7) from the Bazel Central
+# Registry module `gz-common` and installs it like colcon's ament_vendor()
+# does (opt/gz_common_vendor/...). The `av` component (ffmpeg) is not part of
+# the BCR module and is therefore not available.
+
+load("@ament_cmake_core//:defs.bzl", "ament_package")
+load("@gz_cmake_vendor//:defs.bzl", "gz_install_files", "gz_install_headers", "gz_vendor_hooks")
+load("@rules_cc//cc:defs.bzl", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+    ],
+    license_text = "LICENSE",
+)
+
+### LIBRARIES (gz-common::core and components)
+
+COMPONENTS = [
+    "events",
+    "geospatial",
+    "graphics",
+    "io",
+    "profiler",
+    "testing",
+]
+
+GZ_COMMON_DYNAMIC_DEPS = [
+    "@gz_math_vendor//:gz_math",
+    "@gz_utils_vendor//:gz_utils",
+    "@gz_utils_vendor//:gz_utils_log",
+]
+
+alias(
+    name = "gz-common_library",
+    actual = "@gz-common//:gz-common",
+)
+
+cc_shared_library(
+    name = "gz-common",
+    dynamic_deps = GZ_COMMON_DYNAMIC_DEPS,
+    exports_filter = [
+        "@gz-common//:__pkg__",
+        "@libuuid//:__subpackages__",
+    ],
+    deps = [":gz-common_library"],
+)
+
+alias(
+    name = "gz_common",
+    actual = ":gz-common",
+)
+
+alias(
+    name = "gz_common_library",
+    actual = ":gz-common_library",
+)
+
+[
+    (
+        alias(
+            name = "gz-common-%s_library" % component,
+            actual = "@gz-common//%s:%s" % (component, component),
+        ),
+        cc_shared_library(
+            name = "gz-common-" + component,
+            dynamic_deps = [":gz-common"] + GZ_COMMON_DYNAMIC_DEPS + extra_dynamic_deps,
+            exports_filter = ["@gz-common//%s:__pkg__" % component] + extra_exports,
+            deps = [":gz-common-%s_library" % component],
+        ),
+        alias(
+            name = "gz_common_" + component,
+            actual = ":gz-common-" + component,
+        ),
+        alias(
+            name = "gz_common_%s_library" % component,
+            actual = ":gz-common-%s_library" % component,
+        ),
+    )
+    for component, extra_dynamic_deps, extra_exports in [
+        ("events", [], []),
+        (
+            "graphics",
+            [
+                "@rosdep-tinyxml2//bcr:tinyxml2",
+                "@rosdep-zlib//:zlib",
+            ],
+            [
+                "@assimp//:__subpackages__",
+                "@cdt//:__subpackages__",
+                "@pugixml//:__subpackages__",
+                "@rapidjson//:__subpackages__",
+            ],
+        ),
+        (
+            "geospatial",
+            [
+                ":gz-common-graphics",
+                "@rosdep-tinyxml2//bcr:tinyxml2",
+            ],
+            [],
+        ),
+        ("io", [], []),
+        ("profiler", [], []),
+        ("testing", [], []),
+    ]
+]
+
+### INSTALL LAYOUT (opt/gz_common_vendor/...)
+
+VENDOR = "gz_common_vendor"
+
+PREFIX = "opt/" + VENDOR
+
+gz_install_headers(
+    name = "install_headers",
+    include_only = "gz/",
+    prefix = PREFIX + "/include/gz/common7",
+    strip_prefixes = ["include"] + [c + "/include" for c in COMPONENTS],
+    deps = [":gz_common_library"] + [":gz_common_%s_library" % c for c in COMPONENTS],
+)
+
+gz_install_files(
+    name = "install_libraries",
+    srcs = [":gz_common"] + [":gz_common_" + c for c in COMPONENTS],
+    flatten = True,
+    prefix = PREFIX + "/lib",
+)
+
+ENV_HOOKS = gz_vendor_hooks(
+    name = "install_hooks",
+    vendor = VENDOR,
+)
+
+### PACKAGING
+
+ament_package(
+    name = "ament_package",
+    env_hooks = ENV_HOOKS,
+    install = [
+        ":install_headers",
+        ":install_hooks",
+        ":install_libraries",
+    ],
+    package_xml = "package.xml",
+    deps = [
+        "@ament_cmake_copyright//:ament_package",
+        "@ament_cmake_core//:ament_package",
+        "@ament_cmake_lint_cmake//:ament_package",
+        "@ament_cmake_test//:ament_package",
+        "@ament_cmake_vendor_package//:ament_package",
+        "@ament_cmake_xmllint//:ament_package",
+        "@gz_cmake_vendor//:ament_package",
+        "@gz_math_vendor//:ament_package",
+        "@gz_utils_vendor//:ament_package",
+        "@spdlog_vendor//:ament_package",
+    ],
+)

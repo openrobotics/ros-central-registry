@@ -13,11 +13,12 @@
 # limitations under the License.
 
 # gz_math_vendor: vendors gz-math (version 9) from the Bazel Central Registry
-# module `gz-math` (shared library wrappers live in @rosdistro//cc/gz) and
-# installs it like colcon's ament_vendor() does (opt/gz_math_vendor/...).
+# module `gz-math` and installs it like colcon's ament_vendor() does
+# (opt/gz_math_vendor/...).
 
-load("@rosdistro//ament:defs.bzl", "ament_package")
-load("@rosdistro//cc/gz:defs.bzl", "gz_install_files", "gz_install_headers", "gz_vendor_hooks")
+load("@ament_cmake_core//:defs.bzl", "ament_package")
+load("@gz_cmake_vendor//:defs.bzl", "gz_install_files", "gz_install_headers", "gz_runfiles", "gz_vendor_hooks")
+load("@rules_cc//cc:defs.bzl", "cc_shared_library")
 load("@rules_license//rules:license.bzl", "license")
 
 package(
@@ -36,24 +37,43 @@ license(
 ### LIBRARIES (gz-math::core, gz-math::eigen3)
 
 alias(
+    name = "gz-math_library",
+    actual = "@gz-math//:gz-math",
+)
+
+cc_shared_library(
+    name = "gz-math",
+    dynamic_deps = ["@gz_utils_vendor//:gz_utils"],
+    exports_filter = ["@gz-math//:__subpackages__"],
+    deps = [":gz-math_library"],
+)
+
+alias(
     name = "gz_math",
-    actual = "@rosdistro//cc/gz:gz-math",
+    actual = ":gz-math",
 )
 
 alias(
     name = "gz_math_library",
-    actual = "@rosdistro//cc/gz:gz-math_library",
+    actual = ":gz-math_library",
 )
 
 alias(
     name = "gz_math_eigen3_library",
-    actual = "@rosdistro//cc/gz:gz-math-eigen3_library",
+    actual = "@gz-math//eigen3:eigen3",
 )
 
 # Python bindings (import gz.math).
 alias(
     name = "gz_math_python",
-    actual = "@rosdistro//cc/gz:gz-math_python",
+    actual = "@gz-math//:python",
+)
+
+gz_runfiles(
+    name = "gz_math_python_extension",
+    srcs = ["@gz-math//:python"],
+    owner_repo = "gz-math",
+    suffixes = [".so"],
 )
 
 ### INSTALL LAYOUT (opt/gz_math_vendor/...)
@@ -81,7 +101,7 @@ gz_install_files(
 
 gz_install_files(
     name = "install_python",
-    srcs = ["@rosdistro//cc/gz:gz-math_python_extension"],
+    srcs = [":gz_math_python_extension"],
     flatten = True,
     prefix = PREFIX + "/lib/python/gz",
 )
@@ -112,6 +132,5 @@ ament_package(
         "@ament_cmake_xmllint//:ament_package",
         "@gz_cmake_vendor//:ament_package",
         "@gz_utils_vendor//:ament_package",
-        "@rosdistro//:ament_package",
     ],
 )

@@ -233,11 +233,50 @@ def claim_closure(owner: Dict[str, str], targets: Dict[str, Target]) -> Tuple[Di
     return owner, {r: k for r, k in conflicts.items() if r not in owner}
 
 
+def name_matched_key(group: str, known: Set[str]) -> Optional[str]:
+    """
+    The rosdep key a target family is named after, among `known` keys (the ones
+    package.xml files declare), or None. Boost follows rosdep's split: a
+    compiled library (`boost.filesystem`) is `libboost-<lib>-dev` (or
+    `libboost-<lib>`), anything header-only is `boost`.
+    """
+    g = group.lower()
+    if g.startswith("boost."):
+        lib = g[len("boost."):].replace("_", "-")
+        for k in (f"libboost-{lib}-dev", f"libboost-{lib}"):
+            if k in known:
+                return k
+        return "boost" if "boost" in known else None
+    for base in dict.fromkeys([g, g.replace("_", "-")]):
+        for k in (base, f"lib{base}-dev", f"{base}-dev", f"lib{base}", f"python3-{base}"):
+            if k in known:
+                return k
+    return None
+
+
+ROSDEP_DB_URLS = (
+    "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/base.yaml",
+    "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/python.yaml",
+)
+
+
+def fetch_rosdep_keys() -> Set[str]:
+    """Every key in rosdep's database (ros/rosdistro's rosdep/*.yaml)."""
+    import requests
+    keys: Set[str] = set()
+    for url in ROSDEP_DB_URLS:
+        r = requests.get(url, timeout=60)
+        r.raise_for_status()
+        keys |= set((yaml.safe_load(r.text) or {}).keys())
+    return keys
+
+
 def propose_owners(
     usage: Dict[str, Set[str]],
     declared: Dict[str, Set[str]],
     targets: Dict[str, Target],
     owner: Dict[str, str],
+    rosdep_keys: Iterable[str] = (),
 ) -> Dict[str, Tuple[str, str]]:
     """
     Propose an owning key for every target packages use that has none.
@@ -261,6 +300,14 @@ def propose_owners(
         users = [p for p, used in usage.items() if used & members]
         if not users:
             continue
+        # A key named after the target family wins over co-occurrence votes,
+        # which pick whatever unrelated key the same packages happen to declare.
+        named = name_matched_key(group, set(key_users)) or name_matched_key(group, set(rosdep_keys))
+        if named:
+            for name in members:
+                if name not in owner:
+                    proposals[name] = (named, f"named after {group}*")
+            continue
         votes: Dict[str, int] = {}
         for p in users:
             for key in declared.get(p, ()):
@@ -279,6 +326,16 @@ def propose_owners(
                     bool(set(re.findall(r"[a-z0-9]+", k)) & words), votes[k])
 
         best = max(sorted(votes), key=score)
+        # A vote only counts when the key is about this target (shares a word
+        # with it), or is strongly specific to it (`gtest` for googletest: most
+        # of its users declare it, and most of its declarers use it).
+        # Otherwise it's whatever unrelated key the same packages happen to
+        # declare (`gfortran` for mcap, `patchelf` for mujoco): leave the
+        # target unowned for a person to assign.
+        share, specificity = votes[best] / len(users), votes[best] / key_users[best]
+        strong = len(users) >= 2 and share >= 0.5 and specificity >= 0.5
+        if not score(best)[1] and not strong:
+            continue
         reason = (f"declared by {votes[best]} of the {len(users)} packages using {group}*"
                   f" ({key_users[best]} declare it overall)")
         for name in members:
@@ -338,18 +395,34 @@ EXTENSION_REPOS = {
 }
 
 # Targets elsewhere in rosdistro that a proxy copies rather than depending on.
-ROSDISTRO_COPIES = {
-    "//:dynamic_mode_off": 'config_setting(\n    name = "dynamic_mode_off",\n    values = {"dynamic_mode": "off"},\n)\n',
+ROSDISTRO_COPIES: Dict[str, str] = {}
+# Targets elsewhere in rosdistro whose replacement lives in the rosdep module:
+# label -> replacement. rosdistro's `dynamic_mode_off` marked targets that can't
+# work when everything is linked statically; that is now @rosdep//:linkage.
+ROSDISTRO_RELABELS = {
+    "//:dynamic_mode_off": "@rosdep//:static_linkage",
+}
+# Symbols loaded from rosdistro whose definition now lives in the rosdep module:
+# symbol -> the .bzl a proxy loads it from instead.
+ROSDISTRO_SYMBOL_RELABELS = {
+    "cc_public_headers": "@rosdep//cc:defs.bzl",
+    "collect_transitive_dynamic_deps": "@rosdep//cc:defs.bzl",
+}
+# Symbols loaded from rosdistro whose replacement lives in the rosdep module:
+# symbol -> the .bzl that now provides it.
+ROSDISTRO_SYMBOL_RELABELS = {
+    "cc_public_headers": "@rosdep//cc:defs.bzl",
+    "collect_transitive_dynamic_deps": "@rosdep//cc:defs.bzl",
 }
 PINS_BEGIN = "# BEGIN rosdep proxy pins"
 PINS_END = "# END rosdep proxy pins"
-_OVERRIDE_RE = re.compile(r"single_version_override\((.*?)\)", re.S)
+_OVERRIDE_RE = re.compile(r"(?:single_version|archive|git|local_path)_override\((.*?)\)", re.S)
 _VERSIONLESS_DEP_RE = re.compile(r'bazel_dep\(\s*name = "([^"]+)",?\s*\)')
 
 
 def is_pinned_dep(name: str) -> bool:
     """Whether a proxy's bazel_dep on `name` is versionless and pinned by the distribution."""
-    return name not in RULE_MODULES and name != "rosdistro" and not name.startswith(("rosdep-", "rosdep"))
+    return name != "rosdistro" and not name.startswith(("rosdep-", "rosdep"))
 
 
 def parse_pins(text: str) -> Dict[str, str]:
@@ -359,8 +432,8 @@ def parse_pins(text: str) -> Dict[str, str]:
     for body in _OVERRIDE_RE.findall(code):
         name = re.search(r'module_name = "([^"]+)"', body)
         version = re.search(r'\bversion = "([^"]+)"', body)
-        if name and version:
-            pins[name.group(1)] = version.group(1)
+        if name:
+            pins[name.group(1)] = version.group(1) if version else "*"
     return pins
 
 
@@ -455,12 +528,17 @@ def build_proxy(
             body.append(f'alias(\n    name = "{name}",\n    actual = "@rosdistro//cc:{name}",\n)\n')
             repos.add("rosdistro")
             continue
-        text = _rewrite_labels(t.text, owner, key)
+        source = t.text
+        for ref in sorted(t.rosdistro_refs & set(ROSDISTRO_RELABELS)):
+            source = source.replace(f'"{ref}"', f'"{ROSDISTRO_RELABELS[ref]}"')
+            other_proxies.add("rosdep")
+        text = _rewrite_labels(source, owner, key)
         body.append(text)
         used_symbols.add(t.rule)
         repos |= t.repos
         copied |= t.rosdistro_refs & set(ROSDISTRO_COPIES)
-        if (t.rosdistro_refs - set(ROSDISTRO_COPIES)) or "@rosdistro//" in text:
+        uncommented = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+        if (t.rosdistro_refs - set(ROSDISTRO_COPIES) - set(ROSDISTRO_RELABELS)) or "@rosdistro//" in uncommented:
             repos.add("rosdistro")
         for ref in t.local_refs:
             if owner.get(ref) not in (None, key):
@@ -473,7 +551,10 @@ def build_proxy(
         label = parsed.loads.get(sym)
         if label is None:
             continue
-        if label.startswith("//cc:") and label[len("//cc:"):] in cc_files:
+        if sym in ROSDISTRO_SYMBOL_RELABELS:
+            label = ROSDISTRO_SYMBOL_RELABELS[sym]
+            other_proxies.add("rosdep")
+        elif label.startswith("//cc:") and label[len("//cc:"):] in cc_files:
             files.add(label[len("//cc:"):])  # a .bzl next to the targets: copy it along
             label = ":" + label[len("//cc:"):]
         elif label.startswith("//"):
@@ -487,7 +568,9 @@ def build_proxy(
     for label in sorted(loads):
         syms = ", ".join(f'"{s}"' for s in sorted(loads[label]))
         build.append(f'load("{label}", {syms})')
-    build += ["", 'package(default_visibility = ["//visibility:public"])', ""]
+    if loads:
+        build.append("")
+    build += ['package(default_visibility = ["//visibility:public"])', ""]
     if files:
         build += ["exports_files([" + ", ".join(f'"{f}"' for f in sorted(files)) + "])", ""]
     build.append("\n".join(body).rstrip("\n"))
@@ -500,7 +583,7 @@ def build_proxy(
     deps = {r: bazel_deps.get(r, "") for r in repos if r != "rosdistro"}
     for label in loads:
         repo = label.split("//")[0].lstrip("@") if label.startswith("@") else ""
-        if repo and repo != "rosdistro":
+        if repo and repo != "rosdistro" and repo not in other_proxies:
             deps.setdefault(repo, bazel_deps.get(repo, ""))
     module = [COPYRIGHT, "module(", f'    name = "{proxy_name(key)}",', '    version = "0.0.0",', ")", ""]
     module.append("# Libraries have no version here: each distribution's overrides.MODULE.bazel pins")
@@ -554,6 +637,11 @@ def write_proxy(proxy: Proxy, out_dir: Path, cc_dir: Path) -> bool:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
             changed = True
+    # A .bzl copied along by an earlier run whose symbols now come from elsewhere.
+    for stale in sorted(d.glob("*.bzl")):
+        if stale.name not in proxy.files:
+            stale.unlink()
+            changed = True
     return changed
 
 
@@ -599,7 +687,7 @@ def fetch_declared_dependencies(
     module in ./modules provides: rosdep keys, plus the few ROS packages the
     RCR takes from the BCR instead (fastdds, fastcdr, cyclonedds).
     """
-    from tools.ci import rosdistro_lib
+    from tools.dev import rosdistro_fetch as rosdistro_lib
     from tools.dev import update_distros
 
     distribution = rosdistro_lib.fetch_distribution_yaml_at_ref(distro, "master")
@@ -651,7 +739,7 @@ def main() -> None:
         usage = {m: u for m, u in usage.items() if u}
         declared = fetch_declared_dependencies(args.distro, usage, args.jobs, set(latest))
         owner = owners(keys)
-        proposals = propose_owners(usage, declared, parsed.targets, owner)
+        proposals = propose_owners(usage, declared, parsed.targets, owner, fetch_rosdep_keys())
         used = set().union(*usage.values()) if usage else set()
         for t, (key, _reason) in proposals.items():
             keys.setdefault(key, []).append(t)

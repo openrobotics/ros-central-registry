@@ -14,7 +14,7 @@
 
 """Generates rcutils' test/test_*.{cpp,c} cc_test targets."""
 
-load("@rosdistro//cc:defs.bzl", "ros_local_defines")
+load("@ament_cmake_ros_core//:defs.bzl", "ros_local_defines")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
@@ -74,7 +74,7 @@ def rcutils_cc_tests(tests, memory_tools_tests):
             target_compatible_with = target_compatible_with,
             deps = [
                 ":rcutils_library",
-                "@rosdep-gtest//:googletest",
+                "@ament_cmake_gtest//:googletest",
                 "@osrf_testing_tools_cpp//:memory_tools",
                 "@rosdep-mimick//:mimick",
                 "@rules_cc//cc/runfiles",

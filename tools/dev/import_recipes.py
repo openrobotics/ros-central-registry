@@ -204,6 +204,9 @@ def import_repo(repo_dir: Path, recipe_dir: Path, pin: str, branch: str, modules
         if replaced:
             write_files(repo_dir, replaced)
             rl.git(repo_dir, "add", "--", *replaced)
+        # Upstream may already ship the RCR version (e.g. after upstreaming):
+        # then there is nothing to commit.
+        if replaced and rl.git(repo_dir, "diff", "--cached", "--quiet", check=False).returncode != 0:
             rl.git(repo_dir, "commit", "--quiet", "--no-verify", "-m",
                    f"{pkg}: replace {', '.join(sorted(replaced))} with the RCR version\n\n"
                    f"Imported from modules/{pkg}/{module_dir.name}/overlay.", env=rl.TOOL_IDENTITY)

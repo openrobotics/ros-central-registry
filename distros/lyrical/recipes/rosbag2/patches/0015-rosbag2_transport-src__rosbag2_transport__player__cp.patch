@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rosbag2_transport: src__rosbag2_transport__player__cpp.patch
+
+Imported from modules/rosbag2_transport/0.33.4-1.rcr.0/patches/src__rosbag2_transport__player__cpp.patch.
+---
+ .../src/rosbag2_transport/player.cpp          | 33 +++++++++++++++----
+ 1 file changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/rosbag2_transport/src/rosbag2_transport/player.cpp b/rosbag2_transport/src/rosbag2_transport/player.cpp
+index 38b3acf54811526036d46ce2c44a702cdf360151..3b0aa59d2d735cd79188118f69e88d4b39e67f21 100644
+--- a/rosbag2_transport/src/rosbag2_transport/player.cpp
++++ b/rosbag2_transport/src/rosbag2_transport/player.cpp
+@@ -417,6 +417,8 @@ private:
+   rclcpp::Service<rosbag2_interfaces::srv::Burst>::SharedPtr srv_burst_;
+   rclcpp::Service<rosbag2_interfaces::srv::Seek>::SharedPtr srv_seek_;
+   rclcpp::Service<rosbag2_interfaces::srv::Stop>::SharedPtr srv_stop_;
++  // One-shot timer that performs the stop requested via srv_stop_ (see there).
++  std::shared_ptr<rclcpp::TimerBase> deferred_stop_timer_;
+ 
+   rclcpp::Publisher<rosbag2_interfaces::msg::ReadSplitEvent>::SharedPtr split_event_pub_;
+ 
+@@ -1254,6 +1256,10 @@ void PlayerImpl::play_messages_from_queue()
+           break;
+         }
+       }
++      if (is_paused() && !play_next_.load()) {
++        main_play_loop_lk.lock();
++        continue;
++      }
+     }
+ 
+     main_play_loop_lk.lock();
+@@ -2219,13 +2225,26 @@ void PlayerImpl::create_control_services()
+            "Received Stop request while not in playback. Ignoring request.");
+         set_service_error(response, "Player is already stopped.");
+       } else {
+-        try {
+-          owner_->stop();
+-          set_service_success(response);
+-        } catch (const std::exception & e) {
+-          RCLCPP_ERROR(owner_->get_logger(), "Error during Stop request: %s", e.what());
+-          set_service_error(response, e.what());
+-        }
++        // Don't stop synchronously from inside the service callback: stop()
++        // blocks until the playback thread has exited, at which point
++        // Player::play() returns in the calling thread and `ros2 bag play`
++        // starts tearing the node down -- racing the executor, which only
++        // sends this response after the callback returns. Under some RMWs
++        // (observed with rmw_fastrtps_cpp on macOS) the response was lost
++        // and the client blocked forever. Acknowledge now and perform the
++        // stop from a one-shot timer on the next executor iteration, i.e.
++        // after the response has been sent.
++        set_service_success(response);
++        deferred_stop_timer_ = owner_->create_wall_timer(
++          std::chrono::milliseconds(1),
++          [this]() {
++            deferred_stop_timer_->cancel();
++            try {
++              owner_->stop();
++            } catch (const std::exception & e) {
++              RCLCPP_ERROR(owner_->get_logger(), "Error during Stop request: %s", e.what());
++            }
++          });
+       }
+     });
+ }

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rosbag2_storage_sqlite3:
+ src__rosbag2_storage_sqlite3__sqlite_wrapper__cpp.patch
+
+Imported from modules/rosbag2_storage_sqlite3/0.33.4-1.rcr.0/patches/src__rosbag2_storage_sqlite3__sqlite_wrapper__cpp.patch.
+---
+ .../sqlite_wrapper.cpp                        | 28 +++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/rosbag2_storage_sqlite3/src/rosbag2_storage_sqlite3/sqlite_wrapper.cpp b/rosbag2_storage_sqlite3/src/rosbag2_storage_sqlite3/sqlite_wrapper.cpp
+index 15dba061bb0d520803add07674e48eef65d41bfc..1744678b9756612f2da654dd340a4e5f000ac07a 100644
+--- a/rosbag2_storage_sqlite3/src/rosbag2_storage_sqlite3/sqlite_wrapper.cpp
++++ b/rosbag2_storage_sqlite3/src/rosbag2_storage_sqlite3/sqlite_wrapper.cpp
+@@ -89,6 +89,34 @@ SqliteWrapper::SqliteWrapper(
+     apply_pragma_settings(pragmas, io_flag);
+     sqlite3_extended_result_codes(db_ptr, 1);
+     initialize_application_functions();
++  } catch (const SqliteException &) {
++    const int errcode = sqlite3_errcode(db_ptr);
++    if (io_flag == rosbag2_storage::storage_interfaces::IOFlag::READ_ONLY &&
++      (errcode == SQLITE_CANTOPEN || errcode == SQLITE_READONLY))
++    {
++      sqlite3_close(db_ptr);
++      db_ptr = nullptr;
++      const std::string immutable_uri = "file:" + uri + "?immutable=1";
++      int rc = sqlite3_open_v2(
++        immutable_uri.c_str(), &db_ptr,
++        SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nullptr);
++      if (rc == SQLITE_OK) {
++        try {
++          apply_pragma_settings(pragmas, io_flag);
++          sqlite3_extended_result_codes(db_ptr, 1);
++          initialize_application_functions();
++          return;
++        } catch (...) {
++        }
++      }
++    }
++    const int rc = sqlite3_close(db_ptr);
++    if (rc != SQLITE_OK) {
++      ROSBAG2_STORAGE_DEFAULT_PLUGINS_LOG_ERROR_STREAM(
++        "Could not close open database. Error code: " << rc <<
++          " Error message: " << sqlite3_errstr(rc));
++    }
++    throw;
+   } catch (...) {
+     const int rc = sqlite3_close(db_ptr);
+     if (rc != SQLITE_OK) {
