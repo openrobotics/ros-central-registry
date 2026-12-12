@@ -67,10 +67,10 @@ The supported middleware implementations are:
 - `rmw_zenoh_cpp`
 
 > [!IMPORTANT]
-> When compiling with a specific static middleware implementation (e.g., `--@rosdistro//:rmw=rmw_fastrtps_cpp`), you can configure Bazel to link client libraries, middleware, and typesupports statically by passing `--dynamic_mode=off`. For example:
+> When compiling with a specific static middleware implementation (e.g., `--@rosdistro//:rmw=rmw_fastrtps_cpp`), you can configure Bazel to link client libraries, middleware, and typesupports statically by passing `--config static` (`--dynamic_mode=off`, plus a define Windows needs; see [`.bazelrc`](.bazelrc)). For example:
 >
 > ```bash
-> bazel run //:example_ros_publisher_cc --@rosdistro//:rmw=rmw_cyclonedds_cpp --dynamic_mode=off
+> bazel run //:example_ros_publisher_cc --@rosdistro//:rmw=rmw_cyclonedds_cpp --config static
 > ```
 >
 > Doing so ensures that all client libraries, middleware implementations, and typesupport dependencies are linked statically.
@@ -78,7 +78,7 @@ The supported middleware implementations are:
 To run it with Zenoh:
 
 ```bash
-bazel run //:example_ros_publisher_cc --@rosdistro//:rmw=rmw_zenoh_cpp --dynamic_mode=off
+bazel run //:example_ros_publisher_cc --@rosdistro//:rmw=rmw_zenoh_cpp --config static
 ```
 
 ### Note on Zenoh

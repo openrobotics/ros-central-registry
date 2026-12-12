@@ -182,6 +182,18 @@ config_setting(
     },
 )
 
+# On Windows zenoh-c is always linked as the :zenohc DLL, even under
+# --dynamic_mode=off: linking the crates statically into a DLL (e.g.
+# @rosdistro//cc:zenoh-cpp) would export every Rust symbol, far beyond PE/COFF's
+# 65535-export limit, whereas rustc exports only the C API from the cdylib.
+config_setting(
+    name = "windows_dynamic_mode_off",
+    constraint_values = ["@platforms//os:windows"],
+    values = {
+        "dynamic_mode": "off",
+    },
+)
+
 config_setting(
     name = "windows_dynamic_mode_default",
     constraint_values = ["@platforms//os:windows"],
@@ -218,6 +230,7 @@ cc_library(
         "//conditions:default": [],
     }),
     local_defines = select({
+        ":windows_dynamic_mode_off": ["ZENOHC_DYN_LIB"],
         ":dynamic_mode_off": [],
         "//conditions:default": ["ZENOHC_DYN_LIB"],
     }),
@@ -227,6 +240,7 @@ cc_library(
     strip_include_prefix = "include",
     visibility = ["//visibility:public"],
     deps = select({
+        ":windows_dynamic_mode_off": [":zenohc"],
         ":dynamic_mode_off": [
             ":ring_core",
             ":zenohc_static",

@@ -131,7 +131,10 @@ class TestRenderBazelrc(unittest.TestCase):
     def test_portable_and_sanitizer_configs(self):
         content = setup_workspace.render_bazelrc("lyrical", "", "/tmp")
         self.assertIn("build:portable --@rosdistro//:rmw=rmw_cyclonedds_cpp", content)
-        self.assertIn("build:portable --dynamic_mode=off", content)
+        self.assertIn("build:portable --config=static", content)
+        self.assertIn("build:static --dynamic_mode=off", content)
+        self.assertIn("build:static --copt=-Ddllimport=", content)
+        self.assertIn("build:static --host_copt=-Ddllimport=", content)
         self.assertIn("build:portable --per_file_copt=\\.pb\\.cc$@-O3", content)
         for san in ("asan", "msan", "tsan", "ubsan", "rtsan"):
             self.assertIn(f"common:{san} --@llvm//config:{san}", content)

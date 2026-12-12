@@ -352,9 +352,18 @@ test:macos --run_under=@rosdistro//python:run_test_isolated
 
 ## STATIC compilation
 
+# Link every binary and test statically. Packages' visibility_control headers
+# still declare everything a consumer uses as __declspec(dllimport) on Windows,
+# and lld won't satisfy a dllimport reference (__imp_<symbol>) from a static
+# archive. Expanding `dllimport` to nothing turns those into plain references.
+# This has no effect on other platforms, where `dllimport` is never used.
+build:static --dynamic_mode=off
+build:static --copt=-Ddllimport=
+build:static --host_copt=-Ddllimport=
+
 build:portable --@rosdistro//:rmw=rmw_cyclonedds_cpp
 build:portable -c opt
-build:portable --dynamic_mode=off
+build:portable --config=static
 build:portable --strip=always
 build:portable --copt=-Oz
 build:portable --copt=-ffunction-sections
@@ -430,10 +439,13 @@ common:ci --http_timeout_scaling=3.0
 # Retry a repository download up to 10 times on transient network errors.
 common:ci --experimental_repository_downloader_retries=10
 
-# Store the unpacked repository contents cache outside --repository_cache
-# so CI caches only archive compressed tarballs while still reusing unpacked
-# repos across Bazel invocations within the same job.
-common:ci --repo_contents_cache=/tmp/repo_contents_cache
+# The unpacked repository contents cache is kept outside --repository_cache
+# (so CI caches only archive compressed tarballs while still reusing unpacked
+# repos across Bazel invocations within the same job) by the CI workflow
+# itself: _check_distribution_examples.yml passes
+# `common --repo_contents_cache=<runner temp>/repo_contents_cache` through
+# setup-bazel. It isn't set here, because a `common:ci` value would override
+# that one, and a fixed /tmp path is not an absolute path on Windows.
 
 # Don't build runfiles symlink trees for every binary; Bazel still creates
 # them when a target is run or tested. Applied everywhere (not just CI):
