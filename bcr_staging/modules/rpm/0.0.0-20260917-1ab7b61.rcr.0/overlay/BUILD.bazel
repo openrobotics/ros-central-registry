@@ -1,0 +1,385 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+# RPM is under the GPL, and its libraries alternatively the LGPL (COPYING).
+license(
+    name = "license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:GPL-2.0-or-later",
+        "@rules_license//licenses/spdx:LGPL-2.0-or-later",
+    ],
+    license_text = "COPYING",
+)
+
+write_file(
+    name = "config_h_gen",
+    out = "misc/config.h",
+    content = [
+        "#ifndef CONFIG_H",
+        "#define CONFIG_H",
+        "#define ENABLE_NDB 1",
+        "#define ENABLE_SQLITE 1",
+        "#define HAVE_BASENAME 1",
+        "#define HAVE_BZLIB_H 1",
+        "#define HAVE_DIRNAME 1",
+        "#define HAVE_FCHMODAT 1",
+        "#define HAVE_FCHOWNAT 1",
+        "#define HAVE_FDATASYNC 1",
+        "#define HAVE_FSTATAT 1",
+        "#define HAVE_GETADDRINFO 1",
+        "#define HAVE_GETAUXVAL 1",
+        "#define HAVE_GETCWD 1",
+        "#define HAVE_GETLINE 1",
+        "#define HAVE_GETOPT_H 1",
+        "#define HAVE_GLOB_ONLYDIR 1",
+        "#define HAVE_ICONV 1",
+        "#define HAVE_LIMITS_H 1",
+        "#define HAVE_LINKAT 1",
+        "#define HAVE_LOCALTIME_R 1",
+        "#define HAVE_LUTIMES 1",
+        "#define HAVE_LZMA_H 1",
+        "#define HAVE_MEMPCPY 1",
+        "#define HAVE_MKDIRAT 1",
+        "#define HAVE_MKFIFOAT 1",
+        "#define HAVE_MKNODAT 1",
+        "#define HAVE_MKSTEMP 1",
+        "#define HAVE_MREMAP 1",
+        "#define HAVE_OPENAT 1",
+        "#define HAVE_PUTENV 1",
+        "#define HAVE_REALPATH 1",
+        "#define HAVE_REGCOMP 1",
+        "#define HAVE_RENAMEAT 1",
+        "#define HAVE_SCHED_GETAFFINITY 1",
+        "#define HAVE_SECURE_GETENV 1",
+        "#define HAVE_SETENV 1",
+        "#define HAVE_STATVFS 1",
+        "#define HAVE_STPCPY 1",
+        "#define HAVE_STPNCPY 1",
+        "#define HAVE_SYMLINKAT 1",
+        "#define HAVE_SYNCFS 1",
+        "#define HAVE_SYS_AUXV_H 1",
+        "#define HAVE_SYS_PARAM_H 1",
+        "#define HAVE_SYS_UTSNAME_H 1",
+        "#define HAVE_UNISTD_H 1",
+        "#define HAVE_UNLINKAT 1",
+        "#define HAVE_UNSETENV 1",
+        "#define HAVE_UNSHARE 1",
+        "#define HAVE_UTIMENSAT 1",
+        "#define HAVE_UTIMES 1",
+        "#define HAVE_ZLIB_H 1",
+        "#define HAVE_ZSTD 1",
+        "#define HAVE___PROGNAME 1",
+        "#define HAVE___SECURE_GETENV 1",
+        "#define MAJOR_IN_SYSMACROS 1",
+        "#define UID_0_USER \"root\"",
+        "#define GID_0_GROUP \"root\"",
+        "#define C_LOCALE \"C.UTF-8\"",
+        "#undef PACKAGE",
+        "#define PACKAGE \"rpm\"",
+        "#undef VERSION",
+        "#define VERSION \"6.1.0\"",
+        "#define PACKAGE_BUGREPORT \"http://rpm.org\"",
+        "#define RPM_VENDOR \"vendor\"",
+        "#endif",
+        "",
+    ],
+)
+
+genrule(
+    name = "tagtbl_inc",
+    srcs = [
+        "include/rpm/rpmtag.h",
+        "lib/gentagtbl.sh",
+    ],
+    outs = ["lib/tagtbl.inc"],
+    cmd = "AWK=awk $(location lib/gentagtbl.sh) $(location include/rpm/rpmtag.h) > $@",
+)
+
+COMMON_COPTS = [
+    "-Wall",
+    "-Wpointer-arith",
+    "-Wempty-body",
+    "-Wformat-security",
+    "-fno-strict-overflow",
+    "-fno-delete-null-pointer-checks",
+]
+
+CXX_COPTS = COMMON_COPTS + [
+    "-std=gnu++20",
+]
+
+C_COPTS = COMMON_COPTS + [
+    "-std=gnu99",
+]
+
+COMMON_DEFINES = [
+    "_GNU_SOURCE",
+    "_FILE_OFFSET_BITS=64",
+    "HAVE_CONFIG_H",
+]
+
+cc_library(
+    name = "rpm_headers",
+    hdrs = glob([
+        "include/rpm/*.h",
+        "misc/*.h",
+    ]) + [":misc/config.h"],
+    defines = COMMON_DEFINES,
+    includes = [
+        "include",
+        "misc",
+    ],
+)
+
+cc_library(
+    name = "libmisc",
+    srcs = ["misc/fts.c"],
+    hdrs = ["misc/rpmfts.h"],
+    copts = C_COPTS,
+    deps = [":rpm_headers"],
+)
+
+cc_library(
+    name = "librpmio",
+    srcs = [
+        "rpmio/argv.cc",
+        "rpmio/base64.cc",
+        "rpmio/digest.cc",
+        "rpmio/digest_openssl.cc",
+        "rpmio/expression.cc",
+        "rpmio/lposix.cc",
+        "rpmio/macro.cc",
+        "rpmio/progname.cc",
+        "rpmio/rgetopt.cc",
+        "rpmio/rpmfileutil.cc",
+        "rpmio/rpmglob.cc",
+        "rpmio/rpmhook.cc",
+        "rpmio/rpmio.cc",
+        "rpmio/rpmkeyring.cc",
+        "rpmio/rpmlog.cc",
+        "rpmio/rpmlua.cc",
+        "rpmio/rpmmalloc.cc",
+        "rpmio/rpmpgp.cc",
+        "rpmio/rpmpgp_dummy.cc",
+        "rpmio/rpmsq.cc",
+        "rpmio/rpmstring.cc",
+        "rpmio/rpmstrpool.cc",
+        "rpmio/rpmsw.cc",
+        "rpmio/rpmver.cc",
+        "rpmio/rpmvercmp.cc",
+        "rpmio/url.cc",
+    ],
+    hdrs = glob(["rpmio/*.hh"]),
+    copts = CXX_COPTS,
+    includes = ["rpmio"],
+    local_defines = [
+        "RPM_CONFIGDIR=\\\"/usr/lib/rpm\\\"",
+    ],
+    textual_hdrs = ["rpmio/modemuncher.cc"],
+    deps = [
+        ":rpm_headers",
+        "@bzip2//:bz2",
+        "@lua",
+        "@openssl//:crypto",
+        "@popt",
+        "@xz//:lzma",
+        "@zlib",
+        "@zstd",
+    ],
+)
+
+cc_library(
+    name = "librpm_ndb",
+    srcs = [
+        "lib/backend/ndb/rpmidx.c",
+        "lib/backend/ndb/rpmpkg.c",
+        "lib/backend/ndb/rpmxdb.c",
+    ],
+    hdrs = [
+        "lib/backend/ndb/rpmidx.h",
+        "lib/backend/ndb/rpmpkg.h",
+        "lib/backend/ndb/rpmxdb.h",
+    ],
+    copts = C_COPTS,
+    includes = ["lib"],
+    deps = [":rpm_headers"],
+)
+
+cc_library(
+    name = "librpm",
+    srcs = [
+        "lib/backend/dbi.cc",
+        "lib/backend/dbiset.cc",
+        "lib/backend/dummydb.cc",
+        "lib/backend/ndb/glue.cc",
+        "lib/backend/sqlite.cc",
+        "lib/cpio.cc",
+        "lib/depends.cc",
+        "lib/formats.cc",
+        "lib/fprint.cc",
+        "lib/fsm.cc",
+        "lib/header.cc",
+        "lib/headerfmt.cc",
+        "lib/headerutil.cc",
+        "lib/keystore.cc",
+        "lib/manifest.cc",
+        "lib/order.cc",
+        "lib/package.cc",
+        "lib/poptALL.cc",
+        "lib/poptI.cc",
+        "lib/poptQV.cc",
+        "lib/psm.cc",
+        "lib/query.cc",
+        "lib/relocation.cc",
+        "lib/rpmal.cc",
+        "lib/rpmchecksig.cc",
+        "lib/rpmchroot.cc",
+        "lib/rpmdb.cc",
+        "lib/rpmds.cc",
+        "lib/rpmfi.cc",
+        "lib/rpmfs.cc",
+        "lib/rpmgi.cc",
+        "lib/rpminstall.cc",
+        "lib/rpmlead.cc",
+        "lib/rpmlock.cc",
+        "lib/rpmplugins.cc",
+        "lib/rpmprob.cc",
+        "lib/rpmps.cc",
+        "lib/rpmrc.cc",
+        "lib/rpmscript.cc",
+        "lib/rpmtd.cc",
+        "lib/rpmte.cc",
+        "lib/rpmtriggers.cc",
+        "lib/rpmts.cc",
+        "lib/rpmug.cc",
+        "lib/rpmvs.cc",
+        "lib/signature.cc",
+        "lib/tagexts.cc",
+        "lib/tagname.cc",
+        "lib/transaction.cc",
+        "lib/verify.cc",
+        ":tagtbl_inc",
+    ],
+    hdrs = glob([
+        "lib/*.hh",
+        "lib/backend/*.hh",
+    ]),
+    copts = CXX_COPTS + ["-Wno-sign-compare"],
+    includes = ["lib"],
+    local_defines = [
+        "LOCALEDIR=\\\"/usr/share/locale\\\"",
+        "LOCALSTATEDIR=\\\"/var\\\"",
+        "SYSCONFDIR=\\\"/etc\\\"",
+        "LIBRPMALIAS_FILENAME=\\\"rpmpopt-6.1.0\\\"",
+        "LIBRPMALIAS_EXECPATH=\\\"/usr/bin\\\"",
+    ],
+    deps = [
+        ":librpm_ndb",
+        ":librpmio",
+        ":rpm_headers",
+        "@lua",
+        "@popt",
+        "@sqlite3",
+    ],
+)
+
+cc_library(
+    name = "librpmsign",
+    srcs = ["sign/rpmgensig.cc"],
+    copts = CXX_COPTS,
+    includes = ["sign"],
+    deps = [
+        ":librpm",
+        ":librpmio",
+        ":rpm_headers",
+        "@popt",
+    ],
+)
+
+cc_library(
+    name = "librpmbuild",
+    srcs = [
+        "build/build.cc",
+        "build/files.cc",
+        "build/misc.cc",
+        "build/pack.cc",
+        "build/parseChangelog.cc",
+        "build/parseDescription.cc",
+        "build/parseFiles.cc",
+        "build/parseList.cc",
+        "build/parsePolicies.cc",
+        "build/parsePreamble.cc",
+        "build/parsePrep.cc",
+        "build/parseReqs.cc",
+        "build/parseScript.cc",
+        "build/parseSimpleScript.cc",
+        "build/parseSpec.cc",
+        "build/policies.cc",
+        "build/reqprov.cc",
+        "build/rpmfc.cc",
+        "build/spec.cc",
+        "build/speclua.cc",
+    ],
+    hdrs = glob(["build/*.hh"]),
+    copts = CXX_COPTS,
+    includes = ["build"],
+    deps = [
+        ":libmisc",
+        ":librpm",
+        ":librpmio",
+        ":librpmsign",
+        ":rpm_headers",
+        "@libmagic//:lib",
+        "@lua",
+        "@popt",
+    ],
+)
+
+cc_library(
+    name = "cliutils",
+    srcs = ["tools/cliutils.cc"],
+    hdrs = ["tools/cliutils.hh"],
+    copts = CXX_COPTS,
+    includes = ["tools"],
+    deps = [
+        ":librpm",
+        ":librpmio",
+        ":rpm_headers",
+        "@popt",
+    ],
+)
+
+cc_binary(
+    name = "rpmbuild",
+    srcs = ["tools/rpmbuild.cc"],
+    copts = CXX_COPTS,
+    deps = [
+        ":cliutils",
+        ":librpm",
+        ":librpmbuild",
+        ":librpmio",
+        ":rpm_headers",
+        "@popt",
+    ],
+)

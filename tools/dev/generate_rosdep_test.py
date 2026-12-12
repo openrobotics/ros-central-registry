@@ -155,7 +155,8 @@ class TestBuildProxy(unittest.TestCase):
         self.assertIn('"@rosdep-sqlite3//:sqlite3"', p.build)
         self.assertIn('"@rosdep-tinyxml2//:tinyxml2"', p.build)
         self.assertIn('":fastdds_library"', p.build)
-        self.assertIn('bazel_dep(name = "fastdds", version = "3.4.2")', p.module)
+        self.assertIn('bazel_dep(name = "fastdds")', p.module)
+        self.assertEqual(p.pins, {"fastdds": "3.4.2"})
         self.assertIn('bazel_dep(name = "rosdep-sqlite3", version = "0.0.0")', p.module)
         self.assertIn('bazel_dep(name = "rules_cc", version = "0.2.26")', p.module)
         self.assertIn('name = "rosdep-fastdds"', p.module)
@@ -164,8 +165,10 @@ class TestBuildProxy(unittest.TestCase):
     def test_files_and_rosdistro_labels(self):
         p = self.proxy("gtest")
         self.assertEqual(p.files, ["gtest_main.cpp"])
-        self.assertIn('"@rosdistro//:dynamic_mode_off"', p.build)
-        self.assertIn('bazel_dep(name = "rosdistro", version = "lyrical.1")', p.module)
+        # The rosdistro config_setting is copied in rather than depended on.
+        self.assertIn('":dynamic_mode_off"', p.build)
+        self.assertIn('values = {"dynamic_mode": "off"}', p.build)
+        self.assertNotIn("rosdistro", p.module)
         self.assertIn('bazel_dep(name = "platforms", version = "1.1.0")', p.module)
 
     def test_self_contained_targets_are_copied(self):
@@ -173,10 +176,28 @@ class TestBuildProxy(unittest.TestCase):
         p = g.build_proxy("tinyxml2", parsed, self.owner, BAZEL_DEPS, set(), "", {"empty": {"tinyxml2", "x"}})
         self.assertIn('name = "empty"', p.build)
 
-    def test_extension_repositories_are_bridged(self):
+    def test_extension_repositories_are_replaced(self):
         p = self.proxy("clang-format")
-        self.assertEqual(p.bridged, ["clang-format"])
-        self.assertIn('actual = "@rosdistro//cc:clang-format"', p.build)
+        self.assertEqual(p.bridged, [])
+        self.assertIn('actual = "@llvm//tools:clang-format"', p.build)
+        self.assertIn('bazel_dep(name = "llvm")', p.module)
+        self.assertNotIn("rosdistro", p.module)
+
+    def test_local_bzl_files_are_copied(self):
+        build = BUILD.replace('load("//python:defs.bzl", "wheel_binary")',
+                              'load("//python:defs.bzl", "wheel_binary")\nload("//cc:helper.bzl", "helper_rule")')
+        parsed = g.parse_build(build + '\nhelper_rule(\n    name = "helped",\n)\n')
+        p = g.build_proxy("gtest", parsed, {**self.owner, "helped": "gtest"}, BAZEL_DEPS,
+                          {"gtest_main.cpp", "helper.bzl"}, "lyrical.1")
+        self.assertIn('load(":helper.bzl", "helper_rule")', p.build)
+        self.assertIn("helper.bzl", p.files)
+        self.assertNotIn("helper.bzl", p.module)
+
+    def test_unknown_extension_repositories_are_bridged(self):
+        parsed = g.parse_build(BUILD + '\nwheel_binary(\n    name = "mystery",\n    pkg = "@pip_ros//mystery",\n)\n')
+        p = g.build_proxy("clang-format", parsed, {**self.owner, "mystery": "clang-format"}, BAZEL_DEPS, set(), "lyrical.1")
+        self.assertEqual(p.bridged, ["mystery"])
+        self.assertIn('name = "rosdistro"', p.module)
 
     def test_write_is_idempotent(self):
         with tempfile.TemporaryDirectory() as d:
@@ -188,6 +209,35 @@ class TestBuildProxy(unittest.TestCase):
             self.assertTrue(g.write_proxy(p, out, cc))
             self.assertFalse(g.write_proxy(p, out, cc))
             self.assertTrue((out / "rosdep-gtest" / "gtest_main.cpp").exists())
+
+    def test_libraries_are_versionless_and_pinned(self):
+        p = self.proxy("gtest")
+        self.assertIn('bazel_dep(name = "googletest")', p.module)
+        self.assertNotIn('name = "googletest", version', p.module)
+        self.assertIn("googletest", p.pins)
+        self.assertTrue(g.is_pinned_dep("tinyxml2"))
+        self.assertFalse(g.is_pinned_dep("rules_cc"))
+        self.assertFalse(g.is_pinned_dep("rosdep-zlib"))
+
+    def test_update_pins_keeps_existing_versions(self):
+        text = '# single_version_override(module_name = "x", version = "9")\n'
+        text, added = g.update_pins(text, {"tinyxml2": "10.0.0", "spdlog": "1.17.0"})
+        self.assertEqual(added, ["spdlog", "tinyxml2"])
+        self.assertEqual(g.parse_pins(text), {"spdlog": "1.17.0", "tinyxml2": "10.0.0"})
+        text = text.replace('version = "10.0.0"', 'version = "11.0.0"')  # a distribution moves it
+        text, added = g.update_pins(text, {"tinyxml2": "10.0.0", "zlib": "1.3.2"})
+        self.assertEqual(added, ["zlib"])
+        self.assertEqual(g.parse_pins(text)["tinyxml2"], "11.0.0")
+        self.assertEqual(text.count(g.PINS_BEGIN), 1)
+
+    def test_split_proxies_are_detected(self):
+        with tempfile.TemporaryDirectory() as d:
+            proxy = Path(d) / "rosdep-tinyxml2"
+            proxy.mkdir()
+            self.assertFalse(g.has_system_sources(proxy))
+            (proxy / "bcr").mkdir()
+            (proxy / "bcr" / "BUILD.bazel").write_text("")
+            self.assertTrue(g.has_system_sources(proxy))
 
 
 if __name__ == "__main__":

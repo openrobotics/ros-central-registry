@@ -13,7 +13,7 @@ the Bazel files, kept in step with upstream development continuously. The regist
 out at the exact commit of each released package, fixed where needed, and rendered into new
 registry module versions in a pull request (see [Releases](#releases-rendering-registry-modules)).
 In short, the dev workspace is for developers, and it is what produces the registry modules for
-stable releases.
+stable releases, which are designed to be immutable releases for production.
 
 Contents:
 
@@ -35,14 +35,13 @@ repositories owned by different people and organizations. What ties them togethe
 distribution. For each repository, that file records where its source lives, where its
 documentation is built from, and which released version belongs to the distribution.
 
-Most development happens against `Rolling Ridley`, the continuously updated development distribution. A
+Most development happens against `rolling`, the continuously updated development distribution. A
 repository's default branch (often called `rolling`, `main` or `master`) usually targets it.
 
 Many repositories also keep a separate branch for each stable distribution they support, such as
 `humble`, `jazzy` or `lyrical`. A stable distribution promises a stable API and ABI for its
-lifetime, so maintainers selectively backport changes from Rolling to these branches. Backports are
-mostly bug fixes. New features are backported only when they don't break the API or ABI, and
-breaking changes are not backported at all.
+lifetime, so maintainers selectively backport changes from `rolling` to these branches. Backports are
+mostly bug fixes. New features are backported only when they don't break the API or ABI.
 
 Smaller repositories often have a single branch that serves every distribution. Some have no
 public development branch at all, and only their releases are published (see
@@ -60,7 +59,7 @@ of one repository into one distribution works like this:
    example [ros2-gbp/rclcpp-release](https://github.com/ros2-gbp/rclcpp-release). The imported
    source is tagged `upstream/<version>`.
 3. bloom creates one release branch per package and per distribution. It applies any
-   release-specific patches the maintainer has recorded for that package, and tags the result
+   uses an increment to capture packaging logic changes, and tags the result
    `release/<distro>/<package>/<version>-<increment>`, for example
    `release/lyrical/rclcpp/32.0.3-1`. It also generates the Debian and RPM packaging branches the
    build farm uses.
@@ -71,7 +70,7 @@ of one repository into one distribution works like this:
 The *increment* starts at 1 for each new upstream version. It goes up when the same upstream
 version is released again, for example because the release patches or packaging changed.
 
-The release repositories are what the ROS Central Registry builds from. Each module's
+The release repositories are currently what the ROS Central Registry builds from. Each module's
 `source.json` points at a `release/<distro>/<package>/<version>-<increment>` tarball on ros2-gbp,
 and the RCR adds its own suffix for its Bazel-specific patches and overlays: `32.0.3-1.rcr.1` is
 the RCR's second packaging of rclcpp `32.0.3-1`.
@@ -88,15 +87,21 @@ distros/
 │   ├── recipes/<repo>/              what makes one upstream repository build with Bazel
 │   │   ├── overlay/                 new files, relative to the repository root
 │   │   │   └── <package_path>/      MODULE.bazel, BUILD.bazel, ... for each package
-│   │   ├── patches/                 changes to upstream files (git format-patch, applied in order)
-│   │   └── PIN                      the upstream commit this recipe was saved against
+│   │   └── patches/                 changes to upstream files (git format-patch, applied in order)
 │   ├── overrides.MODULE.bazel       known-good BCR versions, include()d by the workspace MODULE.bazel
-│   ├── compactness_baseline.txt     known violations of the compact-dependency rule, to be fixed
 │   ├── pyproject.toml               Python requirements for the distribution (locked with uv)
 │   └── cargo.toml                   Rust crates for the distribution
 └── rosdep/
-    ├── keys.yaml                    which @rosdistro//cc targets each rosdep key's proxy owns
-    └── rosdep-<key>/                proxy Bazel module for one rosdep key (MODULE.bazel + BUILD.bazel)
+    ├── keys.yaml                    rosdep key -> the targets its proxy owns
+    ├── rosdep/                      the `rosdep` module: where third-party dependencies come from
+    │   ├── BUILD.bazel              the dep_source constraint (bcr, ubuntu-resolute, ...)
+    │   ├── defs.bzl                 rosdep_system_library, for libraries from system packages
+    │   ├── system_packages/         extension: repositories for the packages a lock file names
+    │   └── platforms/               a platform, apt manifest and lock file per system source
+    └── rosdep-<key>/                proxy Bazel module for one rosdep key
+        ├── BUILD.bazel              the targets packages use, selecting on the dep source
+        ├── bcr/BUILD.bazel          the library built from its BCR module
+        └── <source>/BUILD.bazel     the library from <source>'s system packages (if supported)
 ```
 
 # Distributions
@@ -204,11 +209,11 @@ in that distribution
    workspace root `MODULE.bazel` has one `local_path_override` per package, several of them pointing
    into the same repository. The Bazel files come from the latest version of each package in
    `../modules`; most of the work is copying and repackaging them.
-3. **A workspace can be serialised to debs, rpms or `:tar` layers** above a distroless container
-   (with [rules_img](https://github.com/bazel-contrib/rules_img)), using the techniques in
+3. **A workspace can be serialised to debs, rpms or `:tar` layers** above a distribution's base
+   image (with [rules_img](https://github.com/bazel-contrib/rules_img)), using the techniques in
    [ros-build-infra-party](https://github.com/asymingt/ros-build-infra-party). This needs one global
-   setting that switches every third-party dependency between a hermetic `bazel_dep` on the BCR and
-   a `cc_import` of the system library.
+   switch for every third-party dependency between a hermetic `bazel_dep` on the BCR and the
+   distribution's own library: the [dependency source](#dependency-sources-and-packaging).
 4. **Dependency chains are as compact as possible.** An `ament_package` target may only appear in the
    `deps` of another `ament_package` target, so intermediate targets never pull in the large bundles
    of files that packaging needs.
@@ -235,14 +240,30 @@ Measured on the latest version of each of the 1,811 modules in `../modules`:
 
 Each rosdep key a distribution uses gets a module in `rosdep/rosdep-<key>/`:
 
-- `MODULE.bazel` has a `bazel_dep` on each BCR module the key needs. The versions written there are
-  only minimums; each distribution's `overrides.MODULE.bazel` pins the known-good ones.
+- `MODULE.bazel` has a `bazel_dep` on each BCR module the key needs.
+  - **Libraries have no version** (`bazel_dep(name = "tinyxml2")`). Each distribution's
+    `overrides.MODULE.bazel` pins every one with `single_version_override`, so adding another module
+    to a workspace can't move a library the way minimal version selection would (it picks the highest
+    version anything asks for). `generate_rosdep write` adds a pin for each new library, seeded from the
+    RCR `rosdistro` module; `setup_workspace` refuses to write a workspace while one is missing.
+    Pinning showed the problem was real: minimal version selection had already moved three libraries
+    past the versions the proxies asked for (`abseil-cpp` 20250512.1 to 20260526.0, `sqlite3` to
+    3.53.2, `tinyxml2` 10.0.0 to 11.0.0), so the pins carry the versions the workspace actually builds
+    with. A seeded pin is only a starting point: check it against `bazel mod graph`.
+  - **Rule sets** (`rules_cc`, `platforms`, `llvm`, ...) state a minimum version, because the
+    toolchain and the rest of the workspace have to agree on them.
+  - **No proxy depends on the `rosdistro` module.** The generator replaces what the copied targets
+    still took from it (`clang-format` and `clang-tidy` come from `@llvm//tools`, `pybind11` from
+    `pybind11_bazel`'s own extension, `.bzl` helpers and `config_setting`s are copied in) and refuses
+    to write a proxy that would need it; `check_deps` fails if one does.
 - `BUILD.bazel` keeps the target names packages already use, so moving a package over is a
   mechanical relabelling (`@rosdistro//cc:eigen` becomes `@rosdep-eigen//:eigen`):
   - `cc_library` facades for the key and any finer-grained targets (e.g. `boost.asio`);
   - `cc_shared_library` targets (`*_shared`) where packages need one dynamic copy;
-  - `:ament_package`, which carries the library files and licence for packaging in hermetic mode,
-    and the system package names to depend on in system mode.
+  - `:ament_package`, which carries the library files and licence for packaging with the `bcr`
+    source, and the system package names to depend on with a system source;
+  - a subpackage per [dependency source](#dependency-sources-and-packaging) (`bcr/`,
+    `ubuntu-resolute/`, ...) that the targets above `select()` between.
 
 The contents are copied out of the `rosdistro` module's `overlay/cc/BUILD.bazel` and `MODULE.bazel`,
 not rewritten. Which targets belong to which key is worked out by matching the rosdep keys each
@@ -259,8 +280,9 @@ upstream commit and a working Bazel checkout of it:
   `overlay/rclcpp/BUILD.bazel`.
 - `patches/` holds changes to files that do exist upstream, as `git format-patch` output so each
   keeps its author and message (for example, a link to the upstream pull request).
-- `PIN` records the upstream commit the recipe was saved against. It must match the repository's
-  pin in `repos/`; CI checks that it does and that every patch applies there.
+- The upstream commit a recipe applies to is the repository's pin in `repos/`; it isn't repeated in
+  the recipe. A recipe and the pin it was saved against change in the same commit, and CI checks
+  that every recipe applies cleanly to its pin.
 
 The first recipes are imported from the latest version of each package in `../modules`:
 
@@ -274,32 +296,237 @@ Patches written against release tarballs don't always apply to development branc
 tries each one against the pinned checkout and reports those that fail, for a developer to fix with
 the [workflow](#developer-workflow) below.
 
-## Packaging and the hermetic/system switch
+## Dependency sources and packaging
 
-- **The switch** is one build setting, `--@rosdep_config//:mode=hermetic|system`, in a tiny shared
-  module that every proxy depends on and `select()`s on:
-  - **hermetic** (the default): the facade wraps the BCR target, and the proxy's `:ament_package`
-    ships its libraries, so the result is self-contained. This is what `:tar` layers on a distroless
-    base use.
-  - **system**: the facade is a `cc_import` of the system library, built against a sysroot taken
-    from the target base image, and the proxy's `:ament_package` ships nothing but the system package
-    names, so a deb or rpm can `Depends:`/`Requires:` them.
-- **System package names** come from rosdep's own resolution of each key to apt and dnf package names
-  (the [extended rosdistro cache](https://tfoote.github.io/rosdistro/) already records them, with apt
-  versions).
-- **Packages** follow ros-build-infra-party: next to each `:ament_package` and its `:tar`, a `pkg_deb`
-  and a `pkg_rpm` generated from the `package.xml` (name, version, description, licence) and the
-  dependencies above, and `image_manifest` targets that stack `:tar` layers on a distroless base.
+The aim is to turn a dev workspace into debs, rpms and container images for ROS packages, using the
+approach in [ros-build-infra-party](https://github.com/asymingt/ros-build-infra-party), and to test
+them against the distribution they are for:
+
+```
+bazel build --config=desktop_full --config=ubuntu-resolute //:deb
+```
+
+The hard part is dependencies. A deb for Ubuntu must link against Ubuntu's own libraries and declare
+them in `Depends:`, while a self-contained `:tar` layer or a registry module builds everything from
+source. The `rosdep` module (`rosdep/rosdep/`) holds the switch between the two.
+
+### The dependency source is part of the target platform
+
+- **Sources.** `@rosdep//:dep_source` is a `constraint_setting` with one value per source:
+  - **`bcr`** (the default): every proxy builds its library from the BCR module, as today.
+  - **`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`**: proxies use the
+    headers and shared libraries from that distribution's packages.
+- **Why a platform and not a flag.** Ubuntu's libraries are built with GCC against libstdc++ and the
+  distribution's glibc, while the hermetic toolchain defaults to libc++ and glibc 2.34. Linking the
+  two breaks as soon as a `std::string` crosses between them. The `@llvm` toolchain can target the
+  same ABI: it has `@llvm//constraints/libc:gnu.<version>` and
+  `@llvm//constraints/cxxstdlib:libstdcxx.<gcc version>` constraints, building libstdc++ from source.
+  So each source is a platform that sets all three at once:
+
+  ```python
+  platform(
+      name = "ubuntu-resolute-x86_64",
+      constraint_values = [
+          "@platforms//cpu:x86_64",
+          "@platforms//os:linux",
+          "@llvm//constraints/libc:gnu.2.43",               # resolute's libc6
+          "@llvm//constraints/cxxstdlib:libstdcxx.15.2.0",  # resolute's default gcc
+          "@rosdep//:ubuntu-resolute",
+      ],
+  )
+  ```
+
+  A constraint of the target platform also leaves tools built for the exec platform (rosidl
+  generators, protoc, Rust build scripts) on the host's BCR build, which a Starlark flag wouldn't:
+  those propagate into the exec configuration.
+- **Architectures.** Each source has an `x86_64` and an `aarch64` platform
+  (`@rosdep//platforms:<source>-<cpu>`), and each lock file has packages for both; the glibc and
+  libstdc++ versions are the same on both architectures in every source so far.
+- **Using it.** `setup_workspace` writes configs into the workspace's `.bazelrc`:
+  `--config=<source>-x86_64` and `--config=<source>-aarch64` select a platform, and
+  `--config=<source>` is the host's architecture. Each puts its platform in the output directory
+  name, so sources and architectures keep their own outputs and switching doesn't rebuild. The host
+  architecture's platform is also added as an execution platform after the host's, so tests (which
+  need an execution platform with every target constraint) have somewhere to run while build actions
+  stay on the host; a cross-compiled build can't run its tests here.
+- **No sysroot from packages.** Earlier drafts built against a sysroot unpacked from the base image.
+  The toolchain's glibc stubs and libstdc++ at the right versions give the same ABI without one; only
+  the third-party libraries themselves come from packages.
+
+### Toolchain: upstream hermetic-llvm
+
+libstdc++ needs a newer [hermetic-llvm](https://github.com/hermeticbuild/hermetic-llvm) than the
+RCR's patched 0.8.25: 0.8.25 only offers libstdc++ as a dynamic runtime, and Bazel picks the static
+runtime for every default `cc_binary`, `cc_test` and `cc_shared_library`. So
+`<distro>/overrides.MODULE.bazel` points the dev workspace's `llvm` at a commit on upstream main
+with an `archive_override`, without the RCR's llvm patches. Three things follow, handled in the
+`.bazelrc` `setup_workspace` writes:
+
+- Upstream enables `supports_dynamic_linker` on Linux, so every `cc_library` would also link its own
+  `lib<name>.so`, colliding with the recipes' `cc_shared_library` targets of the same file name. The
+  workspace disables the feature (0.8.25 didn't have it).
+- Upstream's header search paths are relative to the execroot, which cargo build scripts (cc-rs,
+  run from `CARGO_MANIFEST_DIR`) can't resolve; the RCR patched this. The workspace symlinks the
+  execroot into build script directories instead, as it already did on macOS.
+- **Known gap:** upstream links libstdc++ (and libc++) statically into every shared library, while a
+  system library such as Ubuntu's `libtinyxml2.so.11` uses the distribution's `libstdc++.so.6`. A
+  process can then hold several copies of the C++ runtime. That works for the interfaces tested so
+  far, but is the problem the RCR's `shared_cxx_runtime.patch` solved for libc++ (one runtime per
+  process, as shared libraries). Porting that to libstdc++, ideally upstream, is the next toolchain
+  step; it also matters for the `bcr` source, which loses that patch under the override.
+
+### System packages are locked, not resolved at build time
+
+There are five system sources so far, each a manifest and a lock file in `rosdep/rosdep/platforms/`:
+
+| Source | Archive | glibc | libstdc++ (runtime → toolchain) |
+|---|---|---|---|
+| `ubuntu-resolute` | `snapshot.ubuntu.com`, main + universe | 2.43 | 16 pre-release → 15.2.0 |
+| `debian-trixie` | `snapshot.debian.org`, main | 2.41 | 14.2.0 → 14.2.0 |
+| `fedora-44` | release repository, Koji URLs | 2.43 | 16.0.1 pre-release → 15.2.0 |
+| `fedora-45` | release repository, Koji URLs | 2.44 | 16.2.1 → 16.1.0 |
+| `rhel-10` | UBI 10 + EPEL 10, Koji URLs for EPEL | 2.39 | 14.4.1 → 14.3.0 |
+
+The toolchain's libstdc++ is the newest `@llvm` offers that isn't newer than the distribution's
+runtime: an older libstdc++ is always compatible with a newer runtime, never the other way round.
+
+- **Manifests** (`<source>.yaml`) name the archive, the architectures and the development packages
+  the proxies use. Two formats:
+  - `apt`: a snapshot timestamp, suites and components. Snapshots never change.
+  - `rpm`: repository URLs. Fedora has no snapshot service and its updates repositories drop old
+    builds, so manifests use the frozen release repositories and the lock records each package's
+    [Koji](https://koji.fedoraproject.org) URL first: Koji keeps every build at a fixed path, so a
+    lock keeps working after a release moves to the archive. UBI packages only have repository URLs,
+    so a `rhel-10` lock can need refreshing when Red Hat prunes old builds.
+- **`bazel run //tools/dev:lock_system -- <source>`** resolves the dependency closure (Debian
+  `Depends`/`Provides`, or rpm capabilities such as `libc.so.6()(64bit)` and file paths; rpm's rich
+  boolean dependencies are left out) and writes `<source>.lock.json`: every package per architecture
+  with its version, URLs and sha256. Moving to a newer archive is a reviewable change to these two
+  files, like a `.repos` pin bump.
+- **The module's `system_packages` extension** (`@rosdep//system_packages:extensions.bzl`) reads each lock file and creates a
+  repository per package. Debs are unpacked with Bazel's own `.deb` and `.tar.*` support; rpms with
+  the same pinned `bsdtar` binary `tar.bzl` uses, since Bazel can't read rpm payloads. A hub
+  repository per source selects the architecture: `@rosdep_fedora_44//tinyxml2-devel:hdrs`. Each
+  package exposes `:hdrs`, `:libs`, `:files` and `:data` (the deb's data tarball or the rpm, for image
+  layers).
+- **Licensing:** only redistributable archives belong in a manifest. `rhel-10` uses Red Hat's freely
+  redistributable UBI repositories plus EPEL, never subscription content; the resulting rpms install
+  on RHEL with EPEL enabled, as ROS's own RHEL packages always have. Never list proprietary SDKs.
+
+We use our own small extension rather than [rules_distroless](https://github.com/bazel-contrib/rules_distroless)'
+`apt` for building against packages: its C/C++ import reads `data.tar.xz` with the host's `tar`,
+while Ubuntu has shipped `data.tar.zst` since 21.10, it has no rpm support, and it links whole
+dependency closures (including `libc6`) where we only want the library itself. rules_distroless
+remains the right tool for assembling Debian and Ubuntu base images (below).
+
+### Scaling to hundreds of keys
+
+- **Only what is used is fetched.** Every package in a lock file becomes a repository, but Bazel
+  only downloads and unpacks the ones a target references: in practice each used library's
+  development and runtime package, not the whole closure. Reading a lock file costs milliseconds.
+- **Each package is downloaded once per machine.** The repository cache is keyed by sha256, so a
+  package is shared across workspaces, branches, and between builds and image layers.
+- **Each package is unpacked once per machine.** The package repositories are marked reproducible,
+  so Bazel's repository contents cache shares the unpacked trees across workspaces instead of each
+  workspace keeping its own copy under `external/`.
+- **Analysis is cheap:** a system library is one small rule with no compile actions, far less than
+  the BCR source targets it replaces. Large development packages (Boost, Qt, OpenCV) still stage
+  many headers into each compile's sandbox, exactly as their BCR builds do today; Bazel reuses
+  sandbox directories between actions, which keeps that in check.
+- **One system layer per source.** Each hub has `//:all_data`, every package's payload for the
+  architecture, so images can put all system dependencies in one layer that is identical for every
+  variant and for the test image, and so is stored and pulled once.
+
+### Proxy shape
+
+A proxy keeps the labels packages already use and moves each source into its own package, so
+library file names don't change:
+
+```
+rosdep-tinyxml2/
+├── BUILD.bazel               :tinyxml2 and :tinyxml2_library, select()ing on @rosdep//:dep_source
+├── bcr/BUILD.bazel           cc_shared_library over @tinyxml2//:tinyxml2
+├── debian-trixie/BUILD.bazel rosdep_system_library over libtinyxml2-dev and libtinyxml2-11
+├── fedora-44/BUILD.bazel     ... over tinyxml2-devel and tinyxml2
+├── fedora-45/BUILD.bazel
+├── rhel-10/BUILD.bazel
+└── ubuntu-resolute/BUILD.bazel
+```
+
+`rosdep_system_library` (in `@rosdep//:defs.bzl`) provides:
+
+- `CcInfo` with the package's headers (as system includes) and its shared library, linked by
+  soname (`libtinyxml2.so.11`), so `DT_NEEDED` matches what the runtime package installs;
+- `CcSharedLibraryInfo`, so the same target stands in for the proxy's `cc_shared_library` in
+  `dynamic_deps` and nothing builds a second copy;
+- `RosdepSystemInfo`, the runtime packages (`libtinyxml2-11`) for packaging to turn into `Depends:`.
+
+A proxy without a branch for a source fails to build for it; the generator (`generate_rosdep`) will
+add branches from rosdep's own resolution of each key to apt and dnf names (the
+[extended rosdistro cache](https://tfoote.github.io/rosdistro/) already records them, with versions).
+
+### Only rosdep keys come from the system
+
+Packages released through rosdistro, including `fastcdr`, `fastdds`, `cyclonedds` and `zenoh` that
+have proxies today, are always built from our recipes, in every source. That keeps the ROS ABI under
+our control and avoids mixing `packages.ros.org` debs into a build. Ubuntu does ship
+`libfastcdr-dev`, for example, but not necessarily at the version a distribution's `fastdds`
+expects. A per-key opt-in in `keys.yaml` can be added later if one is ever needed.
+
+Version skew is expected: resolute has tinyxml2 11.0.0, the BCR 10.0.0. Recipes that hit API
+differences fix them upstream or `select()` on the source, and CI builds both.
+
+### From ament_package targets to debs, rpms and images
+
+- **The package graph is the deb graph.** Because an `ament_package` may only depend on other
+  `ament_package` targets ([compact chains](#compact-dependency-chains)), walking them from a
+  variant's root packages visits exactly the `package.xml` dependency graph. Each `ament_package`
+  will return a provider with its name and version, an install-tree `pkg_files` under
+  `/opt/ros/<distro>` (`lib/`, `include/`, `share/<pkg>/`, `lib/python3.X/site-packages`), its direct
+  ROS dependencies and, in a system source, the runtime packages its proxies need.
+- **One deb per ROS package,** named as bloom names them (`ros-lyrical-rcutils`), with
+  `Depends: ros-lyrical-<dep> (= <version>)` for ROS dependencies (exact, because the ABI is only
+  guaranteed for one build) plus the system runtime packages. `//:deb` collects them for the
+  selected variant; one deb for everything would throw the dependency information away. Versions
+  follow the package.xml version plus `-1<codename>.<snapshot timestamp>`. rpms are the same with
+  `Requires:` and dnf names.
+- **One tar per package feeds everything.** The deb's `data.tar`, the rpm payload and the image
+  layers contain the same bytes, so what is tested in the image is what ships.
+- **Images merge layers.** Docker and overlayfs allow about 127 layers and `desktop_full` has around
+  400 packages, so images stack a few merged layers (per variant layer: `ros_core`, `ros_base`, ...)
+  rather than one per package. The base is the distribution's own image pulled by digest with
+  [rules_img](https://github.com/bazel-contrib/rules_img), plus a rules_distroless layer with the
+  runtime packages from the lock file and their dpkg status entries, so apt still knows what is
+  installed. A distroless base without apt or dpkg couldn't check that the debs install.
+- **Relocatable install trees.** Installed binaries can't rely on Bazel runfiles: `ament_package`
+  needs `$ORIGIN`-relative rpaths into `/opt/ros/<distro>/lib`, the ament index under
+  `share/ament_index`, and the environment (`AMENT_PREFIX_PATH`, `PYTHONPATH`, `LD_LIBRARY_PATH`) set
+  in the image or by a `setup.sh`. This is the largest piece of work in the ament rules.
+- **Python** is its own dependency problem: in a system source, C extensions (rclpy, typesupport) must
+  build against the distribution's `python3` ABI (3.14 on resolute) rather than the hermetic
+  interpreter, and pip requirements map to `python3-*` packages through rosdep's Python keys. That
+  needs a system Python toolchain in the platform, and Python proxies.
+
+### Testing against the distribution
+
+| Level | What it checks | How |
+|---|---|---|
+| Full test suite | Code built against the distribution's libraries and ABI | `bazel test --config=desktop_full --config=ubuntu-resolute //...`, on an execution platform whose `container-image` is the base image (docker sandbox locally, remote execution in CI). On a host whose glibc and libstdc++ are at least as new, tests also run directly. |
+| Package smoke tests | That the debs and images work once installed | A few tests in the assembled image: `ros2 pkg list`, `python3 -c "import rclpy"`, talker and listener; optionally `apt install ./*.deb` on the plain base to check every `Depends:` resolves. |
+
+rules_img builds and pushes images but doesn't run tests; it provides the image both levels run in.
 
 ## Compact dependency chains
 
 - **The rule:** an `:ament_package` target may only appear in the `deps` of another `ament_package`.
 - **Enforcement:** a check over a generated workspace fails if any other rule depends on an
   `:ament_package`.
-- **Existing violations** are fixed during import: `ament_index` and `launch_ros_binary` targets that
-  list another package's `:ament_package` are relabelled to that package's `:ament_index`. If that
-  turns out not to provide something they need, the gap is closed in the ament rules rather than by
-  keeping the heavy dependency.
+- **Existing violations** are listed in `<distro>/compactness_baseline.txt`, which `check_deps`
+  tolerates while failing on any new one. They are `ament_index` targets that need other packages'
+  index entries at runtime (for example `rmw_implementation` finding the RMW implementations), and
+  most packages only offer `:ament_package` to depend on. The fix belongs in the ament rules:
+  `ament_package` should also produce a light per-package `:ament_index` with just the runtime index
+  entries and libraries, so these can be relabelled and the baseline deleted.
 
 ## Decisions taken for the first version
 
@@ -311,8 +538,9 @@ These can be revisited; each is the smallest step that keeps the goals reachable
 2. **Python dependencies keep using the `pip_ros` hub** that `rosdistro` provides. Python rosdep
    proxies (`rosdep-python3-numpy`) will wrap one shared hub per distribution, generated from
    `pyproject.toml` and a checked-in `uv.lock`.
-3. **System mode builds against a sysroot taken from the target base image**, not the host, so system
-   builds are reproducible and match what the debs and rpms run on.
+3. **A system source is a target platform** that pins the toolchain's glibc and libstdc++ to the
+   distribution's, with the third-party libraries from a locked archive snapshot; nothing comes from
+   the host, so system builds are reproducible and match what the debs and rpms run on.
 4. **The first milestone is lyrical `ros_core`**: proxies, recipes and a workspace that builds, before
    widening to larger variants.
 
@@ -360,8 +588,7 @@ For each clone (or only the named ones), this writes:
   uncommitted edits;
 - `patches/`: `git format-patch` of the commits after the overlay commit, limited to files that exist
   at the pin, so a patch only ever touches upstream code. Uncommitted changes to upstream files are
-  refused unless `--message` is given, in which case they become one new commit and patch;
-- `PIN`: the upstream commit.
+  refused unless `--message` is given, in which case they become one new commit and patch.
 
 Review `git diff distros/` and commit in the RCR repository.
 
@@ -373,15 +600,16 @@ Review `git diff distros/` and commit in the RCR repository.
    new pins and rebases each clone's `rcr/<distro>` branch onto them. Patches that still apply move
    without help; a conflict stops in that clone for you to resolve with `git rebase`. Overlay files
    can't conflict, but new or removed upstream files may need BUILD changes, which you make in place.
-3. `save_recipes` writes the rebased recipes and the new `PIN`s.
+3. `save_recipes` writes the rebased recipes.
 4. One RCR commit contains both the `.repos` pin change and the matching recipe change.
 
 ## Guard rails
 
 - **No lost work.** `setup_workspace` refuses to reset or rebase a clone with uncommitted changes, or
   with commits that haven't been saved to its recipe, unless given `--force`.
-- **Pins and recipes move together.** `//tools/dev:check_recipes` (run in CI) fails if a recipe's
-  `PIN` differs from its repository's pin, or if any of its patches fails to apply there.
+- **Pins and recipes move together.** `//tools/dev:check_recipes` (run in CI) fails if a recipe
+  doesn't apply cleanly to its repository's pin, for example because a pin moved without the recipe
+  being rebased and saved against it.
 - **Files that live in this repository are edited in place.** The `rosdep-*` proxies are
   `local_path_override`s pointing straight into `distros/rosdep/`, so there is nothing to roll up for
   them.
@@ -449,12 +677,13 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
 | Tool | What it does |
 |---|---|
 | `update_distros` | Pins every repository and writes the layered `<distro>/repos/*.repos` files; `--repo` re-pins selected repositories |
-| `generate_rosdep` | Writes `rosdep/rosdep-<key>/` proxies by copying target definitions and `bazel_dep`s out of the `rosdistro` module, and lists targets it couldn't assign to a key |
+| `generate_rosdep` | Writes `rosdep/rosdep-<key>/` proxies by copying target definitions and `bazel_dep`s out of the `rosdistro` module (without depending on it), pins their libraries in each `overrides.MODULE.bazel`, and lists targets it couldn't assign to a key |
+| `lock_system` | Resolves each system dependency source's packages (apt or rpm) into `rosdep/rosdep/platforms/<source>.lock.json` |
 | `import_recipes` | Converts the latest `../modules` versions into `<distro>/recipes/<repo>/`, relabels third-party targets to the proxies, fixes compactness violations, and reports patches that don't apply at the pin |
 | `setup_workspace` | Checks out a variant with vcs2l, turns each recipe into a branch, rebases onto new pins with `--rebase`, and writes the workspace files |
-| `save_recipes` | Rolls each clone's branch back into its recipe's `overlay/`, `patches/` and `PIN` |
-| `check_recipes` | Fails if a recipe's `PIN` differs from `repos/` or a patch doesn't apply there |
-| `check_deps` | Fails if anything other than an `ament_package` depends on an `:ament_package` |
+| `save_recipes` | Rolls each clone's branch back into its recipe's `overlay/` and `patches/` |
+| `check_recipes` | Fails if a recipe doesn't apply cleanly to its repository's pin in `repos/` |
+| `check_deps` | Fails if anything other than an `ament_package` depends on an `:ament_package`, or if a rosdep proxy depends on the `rosdistro` module |
 | `update_distros --release` *(planned)* | Pins every repository to the commit a rosdistro release names, in `<distro>/releases/<tag>.repos` |
 | `setup_workspace --release` *(planned)* | Sets up a workspace at a release's commits, with the recipes rebased onto them |
 | `render_modules` *(planned)* | Renders a release workspace into new module versions under `../modules`, for a registry pull request |
@@ -466,9 +695,8 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
 - **Layered pins:** `update_distros` writes `<distro>/repos/*.repos` for lyrical and rolling, with
   `--repo` to move selected pins.
 - **rosdep proxies:** `generate_rosdep` writes a proxy per key in `rosdep/keys.yaml`. The 27
-  proxies there cover every third-party target lyrical `ros_core` uses. Three (`clang-format`,
-  `clang-tidy`, `pybind11`) still alias the `rosdistro` target, because the repositories they wrap come
-  from `rosdistro`'s module extensions.
+  proxies there cover every third-party target lyrical `ros_core` uses, none of them depending on
+  the `rosdistro` module, with every library pinned per distribution.
 - **Recipes:** `import_recipes` seeded recipes for 81 lyrical repositories from `../modules`. Of the
   230 patches involved, 13 didn't apply to the development branches and were left for
   porting by hand (listed by the importer).
@@ -491,19 +719,32 @@ All under `tools/dev/`, following the `tools/ci` convention of `<name>.py`, `<na
   write, so recipes and proxies pass CI's lint.
 - **Agents:** `.agent/skills/update-dev-workspace/` describes the loop for people and agents.
 
+- **Dependency sources:** the `rosdep` module, `lock_system` (apt and rpm), and five system sources
+  (`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`), proven on `tinyxml2`:
+  `pluginlib` builds against each distribution's own `libtinyxml2` (and cross-compiles for aarch64)
+  and its tests pass on `ubuntu-resolute` and `rhel-10` (on this host, whose glibc 2.43 is new enough; `fedora-45` needs
+  glibc 2.44, so its tests need the container execution platform). This uses upstream hermetic-llvm
+  main, with the known gap described under [Toolchain](#toolchain-upstream-hermetic-llvm).
+
 ## Next
 
 1. Port the 13 patches that didn't apply, port the upstream tests the hints list, and run the full
    `ros_core` test suite in the dev workspace.
 2. Widen to `ros_base`, `desktop` and `desktop_full`: extend `rosdep/keys.yaml` (`generate_rosdep
    propose` drafts it), import the remaining recipes, and fix what the importer can't infer.
-3. Fix the compactness violations, then add the packaging targets and system mode.
-4. Bring in rolling, starting from lyrical's recipes.
-5. Move the ament, Python and Rust rules out of `rosdistro`, replace the three bridged proxies, and add
+3. Give every package a light `:ament_index` in the ament rules, fix the compactness violations it
+   unblocks and delete the baselines, then add the packaging targets (see
+   [Dependency sources and packaging](#dependency-sources-and-packaging) for the order).
+4. Dependency sources: one C++ runtime per process with libstdc++ (port `shared_cxx_runtime.patch`,
+   ideally upstream) and rebase the remaining RCR llvm patches onto upstream main; container execution
+   platforms built with rules_img from each lock file; teach `generate_rosdep` to write the source
+   subpackages from rosdep's own key resolution.
+5. Bring in rolling, starting from lyrical's recipes.
+6. Move the ament, Python and Rust rules out of `rosdistro`, and add
    Python proxies over a shared hub.
-6. Run `check_recipes --apply` and `check_deps` in CI, then the agent job that re-pins, rebases, fixes,
+7. Run `check_recipes` and `check_deps` in CI, then the agent job that re-pins, rebases, fixes,
    tests and opens pull requests.
-7. Add the release workflow (`update_distros --release`, `setup_workspace --release`,
+8. Add the release workflow (`update_distros --release`, `setup_workspace --release`,
    `render_modules`), prove it by rendering lyrical `ros_core` for an existing release and comparing
    the result with the modules already in `../modules`, then retire the hand-maintained module
    patches and hand the nightly bootstrap over to it.

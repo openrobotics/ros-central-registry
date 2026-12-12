@@ -17,12 +17,14 @@ Shared helpers for the dev workspace tools: reading layered .repos files,
 finding packages in a checkout, and moving a recipe between
 distros/<distro>/recipes/<repo>/ and a git branch in a clone.
 
-A recipe is the difference between an upstream commit (its PIN) and a
-checkout that builds with Bazel:
+A recipe is the difference between an upstream commit (the repository's pin
+in distros/<distro>/repos/) and a checkout that builds with Bazel:
 
     recipes/<repo>/overlay/   files that don't exist upstream, relative to the repo root
     recipes/<repo>/patches/   changes to upstream files, as `git format-patch` output
-    recipes/<repo>/PIN        the upstream commit the recipe was saved against
+
+The pin itself lives only in the .repos files; a recipe and the pin it was
+saved against change in the same commit.
 
 In a clone, the same recipe is a branch on top of the pin: one commit with
 every overlay file, then one commit per patch.
@@ -44,7 +46,8 @@ import yaml
 
 OVERLAY_DIR = "overlay"
 PATCHES_DIR = "patches"
-PIN_FILE = "PIN"
+# Written by earlier versions of these tools; removed when a recipe is saved.
+LEGACY_PIN_FILE = "PIN"
 OVERLAY_SUBJECT = "rcr: add Bazel files"
 STATE_FILE = "rcr-state.json"  # inside each clone's .git directory
 IGNORE_MARKERS = ("COLCON_IGNORE", "AMENT_IGNORE", "CATKIN_IGNORE")
@@ -272,9 +275,13 @@ def unsaved_work(repo: Path, recipe_dir: Path) -> Optional[str]:
     op = operation_in_progress(repo)
     if op:
         return f"{op} in progress"
-    if is_dirty(repo):
-        return "uncommitted changes"
     state = read_state(repo)
+    if is_dirty(repo):
+        # Uncommitted edits that save_recipes has already written to the recipe
+        # (new files are saved straight from the working tree) aren't unsaved.
+        if state.get("head") == head(repo) and recipe_matches(repo, state["pin"], recipe_dir):
+            return None
+        return "uncommitted changes"
     if not state:
         # Never set up by these tools: fine to reset if HEAD is an upstream
         # commit (as vcs2l leaves a fresh clone), not if someone committed here.
@@ -297,11 +304,6 @@ class ApplyResult:
     applied: List[str] = field(default_factory=list)
     failed: Optional[str] = None      # the patch that stopped `git am`
     detail: str = ""
-
-
-def read_pin(recipe_dir: Path) -> Optional[str]:
-    path = recipe_dir / PIN_FILE
-    return path.read_text().strip() if path.exists() else None
 
 
 def apply_recipe(repo: Path, recipe_dir: Path, pin: str, branch: str) -> ApplyResult:
@@ -348,7 +350,6 @@ def apply_recipe(repo: Path, recipe_dir: Path, pin: str, branch: str) -> ApplyRe
 class SavedRecipe:
     overlay: Dict[str, bytes]
     patches: List[Tuple[str, str]]
-    pin: str
 
 
 def overlay_commit(repo: Path, pin: str) -> Optional[str]:
@@ -394,11 +395,21 @@ def recipe_from_clone(repo: Path, pin: str) -> SavedRecipe:
             "--keep-subject", "-o", out, f"{base}..HEAD", "--", ".", *excludes)
         for path in sorted(Path(out).glob("*.patch")):
             patches.append((path.name, path.read_text()))
-    return SavedRecipe(overlay, patches, pin)
+    return SavedRecipe(overlay, patches)
+
+
+def recipe_matches(repo: Path, pin: str, recipe_dir: Path) -> bool:
+    """Whether saving the clone now would leave its recipe exactly as it is."""
+    if not recipe_dir.exists() or uncommitted_upstream_changes(repo, pin):
+        return False
+    with tempfile.TemporaryDirectory() as d:
+        scratch = Path(d) / "recipe"
+        write_recipe(scratch, recipe_from_clone(repo, pin))
+        return recipe_hash(scratch) == recipe_hash(recipe_dir)
 
 
 def write_recipe(recipe_dir: Path, saved: SavedRecipe) -> bool:
-    """Replace a recipe's overlay, patches and PIN; returns whether anything changed."""
+    """Replace a recipe's overlay and patches; returns whether anything changed."""
     before = recipe_hash(recipe_dir)
     for sub in (OVERLAY_DIR, PATCHES_DIR):
         if (recipe_dir / sub).exists():
@@ -412,5 +423,5 @@ def write_recipe(recipe_dir: Path, saved: SavedRecipe) -> bool:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(text)
     recipe_dir.mkdir(parents=True, exist_ok=True)
-    (recipe_dir / PIN_FILE).write_text(saved.pin + "\n")
+    (recipe_dir / LEGACY_PIN_FILE).unlink(missing_ok=True)
     return recipe_hash(recipe_dir) != before

@@ -68,5 +68,21 @@ class TestViolations(unittest.TestCase):
             self.assertEqual(len(c.scan(root, "lyrical")), 2)
 
 
+class TestRosdistro(unittest.TestCase):
+
+    def test_proxies_must_not_use_rosdistro(self):
+        with tempfile.TemporaryDirectory() as d:
+            rosdep = Path(d)
+            ok = rosdep / "rosdep-tinyxml2"
+            ok.mkdir()
+            (ok / "MODULE.bazel").write_text('# not bazel_dep(name = "rosdistro")\nbazel_dep(name = "tinyxml2")\n')
+            (ok / "BUILD.bazel").write_text('alias(name = "x", actual = "@tinyxml2")\n')
+            bad = rosdep / "rosdep-mimick"
+            (bad / "sub").mkdir(parents=True)
+            (bad / "MODULE.bazel").write_text('bazel_dep(name = "rosdistro", version = "lyrical.1")\n')
+            (bad / "sub" / "BUILD.bazel").write_text('select({"@rosdistro//:dynamic_mode_off": []})\n')
+            self.assertEqual(c.rosdistro_uses(rosdep), ["rosdep-mimick/MODULE.bazel", "rosdep-mimick/sub/BUILD.bazel"])
+
+
 if __name__ == "__main__":
     unittest.main()

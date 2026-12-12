@@ -13,16 +13,15 @@
 # limitations under the License.
 
 """
-Check that every recipe in distros/<distro>/recipes/ still matches its pin.
+Check that every recipe in distros/<distro>/recipes/ applies cleanly to its
+repository's pin in distros/<distro>/repos/.
 
-    bazel run //tools/dev:check_recipes -- --distro lyrical           # PINs only
-    bazel run //tools/dev:check_recipes -- --distro lyrical --apply   # and every patch applies
+    bazel run //tools/dev:check_recipes -- --distro lyrical [--repo rclcpp ...]
 
-Fails if a recipe's PIN differs from its repository's pin in
-distros/<distro>/repos/ (a pin moved without the recipe being saved against
-it), if a recipe names a repository the distribution doesn't have, or, with
---apply, if the recipe doesn't apply cleanly to its pin. --apply fetches only
-the pinned commit of each repository into a scratch clone.
+Fails if a recipe names a repository the distribution doesn't have, or if its
+overlay and patches don't apply to the pinned commit -- for example after a
+pin moved without the recipe being rebased and saved against it. Each check
+fetches only the pinned commit of the repository into a scratch clone.
 """
 
 import argparse
@@ -44,16 +43,10 @@ class CheckResult:
     detail: str = ""
 
 
-def check_pin(name: str, recipe_dir: Path, pins: Dict[str, dict]) -> Optional[str]:
-    """Why a recipe's PIN is wrong, or None."""
+def check_known(name: str, pins: Dict[str, dict]) -> Optional[str]:
+    """Why a recipe can't be checked against a pin, or None."""
     if name not in pins:
         return "repository is not in the distribution's repos files"
-    pin = rl.read_pin(recipe_dir)
-    want = str(pins[name]["version"])
-    if pin is None:
-        return "recipe has no PIN file"
-    if pin != want:
-        return f"PIN {pin[:12]} differs from the repos pin {want[:12]}; save the recipe against the new pin"
     return None
 
 
@@ -74,7 +67,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--distro", required=True)
     parser.add_argument("--repo", action="append", help="Only check these repositories (repeatable).")
-    parser.add_argument("--apply", action="store_true", help="Also check that every recipe applies to its pin.")
     parser.add_argument("--report", type=Path, help="Write a JSON report here.")
     args = parser.parse_args()
 
@@ -87,8 +79,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as scratch:
         for name in names:
             recipe_dir = recipes / name
-            problem = check_pin(name, recipe_dir, pins)
-            if problem is None and args.apply:
+            problem = check_known(name, pins)
+            if problem is None:
                 try:
                     problem = check_applies(name, recipe_dir, pins[name]["url"], str(pins[name]["version"]),
                                             Path(scratch))

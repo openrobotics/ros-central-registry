@@ -27,6 +27,10 @@ distros/<distro>/compactness_baseline.txt are tolerated, so the check can run
 in CI while the existing ones are cleaned up; any other violation fails it,
 and so does a baseline entry that has been fixed (so the baseline only ever
 shrinks; refresh it with --update-baseline).
+
+It also fails if any rosdep proxy (distros/rosdep/rosdep-*) depends on the
+rosdistro module or refers to @rosdistro: proxies replace rosdistro's
+third-party hub, so they must not lean on it. That check has no baseline.
 """
 
 import argparse
@@ -71,6 +75,24 @@ def scan(repo_root: Path, distro: str) -> List[str]:
     return sorted(found)
 
 
+_ROSDISTRO_DEP = re.compile(r'bazel_dep\(\s*name = "rosdistro"')
+
+
+def rosdistro_uses(rosdep_dir: Path) -> List[str]:
+    """`<proxy>/<file>` for every rosdep proxy file that depends on or refers to the rosdistro module."""
+    found = []
+    for proxy in sorted(rosdep_dir.glob("rosdep-*")):
+        for path in sorted(p for p in proxy.rglob("*") if p.is_file()):
+            if path.name == "MODULE.bazel":
+                code = "\n".join(line.split("#", 1)[0] for line in path.read_text(errors="replace").splitlines())
+                if _ROSDISTRO_DEP.search(code):
+                    found.append(str(path.relative_to(rosdep_dir)))
+            elif path.name in ("BUILD", "BUILD.bazel") or path.suffix == ".bzl":
+                if "@rosdistro//" in path.read_text(errors="replace"):
+                    found.append(str(path.relative_to(rosdep_dir)))
+    return found
+
+
 def read_baseline(path: Path) -> Set[str]:
     if not path.exists():
         return set()
@@ -91,6 +113,9 @@ def main() -> None:
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
     baseline_path = repo_root / "distros" / args.distro / BASELINE_FILE
+    uses = rosdistro_uses(repo_root / "distros" / "rosdep")
+    for u in uses:
+        print(f"  rosdistro: {u} depends on or refers to the rosdistro module", file=sys.stderr)
     found = scan(repo_root, args.distro)
     if args.update_baseline:
         baseline_path.write_text(render_baseline(found))
@@ -103,8 +128,9 @@ def main() -> None:
         print(f"  new: {v}", file=sys.stderr)
     for v in fixed:
         print(f"  fixed (remove it from {BASELINE_FILE}): {v}", file=sys.stderr)
-    print(f"{len(found)} violations, {len(new)} new, {len(fixed)} fixed")
-    if new or fixed:
+    print(f"{len(found)} violations, {len(new)} new, {len(fixed)} fixed; "
+          f"{len(uses)} rosdep proxy files use rosdistro")
+    if new or fixed or uses:
         sys.exit(1)
 
 

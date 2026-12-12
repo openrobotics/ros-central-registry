@@ -1,0 +1,200 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Rules rosdep proxies use for system (OS-provided) dependency sources: C/C++ and Python."""
+
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
+load("@rules_python//python:py_info.bzl", "PyInfo")
+
+RosdepSystemInfo = provider(
+    doc = "System packages a target needs at runtime when built against a system dependency source.",
+    fields = {
+        "runtime_packages": "depset of system package names, e.g. 'libtinyxml2-11', for Depends:/Requires:",
+    },
+)
+
+def _repo_root(f):
+    # external/<repo>/usr/include/foo.h -> external/<repo>; works for both
+    # source files and files under bazel-out.
+    root = f.owner.workspace_root
+    return (f.root.path + "/" + root) if f.root.path else root
+
+def _soname_file(files, name):
+    # The runtime package ships libfoo.so.N (the soname, what DT_NEEDED will
+    # record) and often libfoo.so.N.M.P beside it; link the soname.
+    prefix = "lib{}.so.".format(name)
+    matches = sorted([f for f in files if f.basename.startswith(prefix)], key = lambda f: len(f.basename))
+    if not matches:
+        fail("no {}* among {}".format(prefix, [f.short_path for f in files]))
+    return matches[0]
+
+def _rosdep_system_library_impl(ctx):
+    cc_toolchain = find_cc_toolchain(ctx)
+    feature_configuration = cc_common.configure_features(
+        ctx = ctx,
+        cc_toolchain = cc_toolchain,
+        requested_features = ctx.features,
+        unsupported_features = ctx.disabled_features,
+    )
+
+    hdrs = ctx.files.hdrs
+    roots = {}
+    for f in hdrs:
+        roots[_repo_root(f)] = True
+    system_includes = [root + "/" + inc for root in roots for inc in ctx.attr.includes]
+    compilation_context = cc_common.create_compilation_context(
+        headers = depset(hdrs),
+        system_includes = depset(system_includes),
+    )
+
+    libs = ctx.files.shared_libraries
+    libraries_to_link = [
+        cc_common.create_library_to_link(
+            actions = ctx.actions,
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            dynamic_library = _soname_file(libs, name),
+        )
+        for name in ctx.attr.libraries
+    ]
+    statics = {f.basename: f for f in ctx.files.static_libraries}
+    for name in ctx.attr.static_library_names:
+        archive = statics.get("lib{}.a".format(name))
+        if not archive:
+            fail("no lib{}.a among {}".format(name, sorted(statics.keys())))
+        libraries_to_link.append(cc_common.create_library_to_link(
+            actions = ctx.actions,
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            static_library = archive,
+            alwayslink = ctx.attr.alwayslink,
+        ))
+    linker_input = cc_common.create_linker_input(
+        owner = ctx.label,
+        libraries = depset(libraries_to_link),
+    )
+    deps = [d[CcInfo] for d in ctx.attr.deps]
+    cc_info = cc_common.merge_cc_infos(
+        direct_cc_infos = [CcInfo(
+            compilation_context = compilation_context,
+            linking_context = cc_common.create_linking_context(linker_inputs = depset([linker_input])),
+        )],
+        cc_infos = deps,
+    )
+
+    shared = [lib.dynamic_library for lib in libraries_to_link if lib.dynamic_library]
+    providers = []
+    if shared:
+        # Lets the target stand in for a cc_shared_library in `dynamic_deps`:
+        # anything depending on it links the system library instead of
+        # building its own copy.
+        providers.append(CcSharedLibraryInfo(
+            dynamic_deps = depset(),
+            exports = [str(ctx.label)],
+            link_once_static_libs = [],
+            linker_input = linker_input,
+        ))
+    return providers + [
+        DefaultInfo(files = depset(shared), runfiles = ctx.runfiles(files = shared)),
+        cc_info,
+        RosdepSystemInfo(runtime_packages = depset(
+            ctx.attr.runtime_packages,
+            transitive = [d[RosdepSystemInfo].runtime_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
+        )),
+    ]
+
+rosdep_system_library = rule(
+    implementation = _rosdep_system_library_impl,
+    doc = """A C/C++ library provided by system packages (see @rosdep//system_packages:extensions.bzl).
+
+Provides CcInfo (headers and the shared libraries to link) and
+CcSharedLibraryInfo, so a proxy can select it in place of both its
+cc_library facade and its cc_shared_library.""",
+    attrs = {
+        "deps": attr.label_list(providers = [CcInfo], doc = "Other system libraries this one's headers include."),
+        "hdrs": attr.label_list(allow_files = True, doc = "Header files, usually a -dev package's :hdrs."),
+        "includes": attr.string_list(
+            default = ["usr/include"],
+            doc = "Include directories, relative to the root of the repositories the headers come from.",
+        ),
+        "alwayslink": attr.bool(doc = "Link every object of the static libraries, as cc_library's alwayslink."),
+        "libraries": attr.string_list(doc = "Shared library names to link: 'tinyxml2' links libtinyxml2.so.N."),
+        "static_library_names": attr.string_list(doc = "Static library names to link: 'gtest' links libgtest.a."),
+        "static_libraries": attr.label_list(allow_files = True, doc = "Static libraries, usually a -dev package's :libs."),
+        "runtime_packages": attr.string_list(doc = "System packages that provide the libraries at runtime."),
+        "shared_libraries": attr.label_list(allow_files = True, doc = "Shared libraries, usually a runtime package's :libs."),
+    },
+    fragments = ["cpp"],
+    # Advertising CcInfo lets rules_cc's graph_structure_aspect visit this
+    # target. Without it, binaries with dynamic_deps drop our static
+    # libraries from the link (no graph node is found for their owner).
+    provides = [CcInfo, RosdepSystemInfo],
+    toolchains = use_cc_toolchain(),
+)
+
+def _site_packages(files):
+    """The runfiles paths of the site-packages/dist-packages directories `files` live in."""
+    dirs = {}
+    for f in files:
+        path = f.short_path  # ../<repo>/usr/lib/python3/dist-packages/yaml/__init__.py
+        for marker in ("/dist-packages/", "/site-packages/"):
+            i = path.find(marker)
+            if i >= 0:
+                d = path[:i + len(marker) - 1]
+                dirs[d[len("../"):] if d.startswith("../") else d] = True
+    return sorted(dirs.keys())
+
+def _rosdep_system_py_library_impl(ctx):
+    files = ctx.files.srcs
+    imports = _site_packages(files)
+    if not imports:
+        fail("{}: no site-packages or dist-packages directory among srcs".format(ctx.label))
+    deps = [d[PyInfo] for d in ctx.attr.deps if PyInfo in d]
+    runfiles = ctx.runfiles(files = files + ctx.files.data)
+    for d in ctx.attr.deps + ctx.attr.data:
+        runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
+    return [
+        DefaultInfo(files = depset(files), runfiles = runfiles),
+        PyInfo(
+            transitive_sources = depset(
+                [f for f in files if f.extension == "py"],
+                transitive = [d.transitive_sources for d in deps],
+            ),
+            imports = depset(imports, transitive = [d.imports for d in deps]),
+            uses_shared_libraries = any([f.extension == "so" or ".so." in f.basename for f in files]),
+        ),
+        RosdepSystemInfo(runtime_packages = depset(
+            ctx.attr.runtime_packages,
+            transitive = [d[RosdepSystemInfo].runtime_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
+        )),
+    ]
+
+rosdep_system_py_library = rule(
+    implementation = _rosdep_system_py_library_impl,
+    doc = """A Python package provided by a system package (see @rosdep//system_packages:extensions.bzl).
+
+Puts the package's site-packages (Fedora/RHEL) or dist-packages (Debian/Ubuntu)
+directory on the import path, so py_library/py_binary/py_test can depend on it
+like any pip requirement. The platform's Python version must match the one the
+distribution built the package for (each dependency source's platform sets it).""",
+    attrs = {
+        "data": attr.label_list(allow_files = True, doc = "Other runtime files, e.g. shared libraries its extensions load."),
+        "deps": attr.label_list(doc = "Python packages this one imports."),
+        "runtime_packages": attr.string_list(doc = "System packages that provide it at runtime."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The package's files, usually a system package's :files."),
+    },
+)

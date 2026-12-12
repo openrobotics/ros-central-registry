@@ -1,0 +1,136 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The switch every rosdep-<key> proxy selects on: where third-party
+# dependencies come from (distros/README.md, "Dependency sources").
+#
+#  - bcr (default): built from source with a bazel_dep on the BCR module.
+#  - debian-trixie, fedora-44, fedora-45, rhel-10, ubuntu-resolute: headers and
+#    shared libraries from that distribution's development packages, fetched
+#    hermetically from the archive locked in platforms/<source>.lock.json.
+#
+# The source is a constraint of the *target* platform rather than a flag, so it
+# also picks the matching C library and C++ standard library in the @llvm
+# toolchain (see platforms/BUILD.bazel), and leaves tools built for the exec
+# platform alone. Select a source with its platform, e.g.
+#
+#     bazel build --config=ubuntu-resolute //...
+
+module(
+    name = "rosdep",
+    version = "0.0.0",
+)
+
+# The versions here are minimums: each distribution's overrides.MODULE.bazel pins
+# the ones the workspace actually uses.
+bazel_dep(name = "llvm", version = "0.8.25.rcr.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+# rpmbuild, built from source, for .rpm packages (see //packaging).
+bazel_dep(name = "rpm", version = "0.0.0-20260917-1ab7b61.rcr.0")
+
+# The configuration templates rpmbuild reads (macros.in, rpmrc.in), from the
+# same source archive as the rpm module above (keep the two in step); the rpm
+# module itself doesn't export them.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "rosdep_rpm_config",
+    build_file_content = 'exports_files(["macros.in", "rpmrc.in"])\n',
+    integrity = "sha256-XFv/dM3yy2pfO1Al+Y2rUaRojkP5fjYdRSvTif8Rbq8=",
+    strip_prefix = "rpm-1ab7b6171af7f95a2cfbfa7da42a493e911c6a25",
+    urls = ["https://github.com/rpm-software-management/rpm/archive/1ab7b6171af7f95a2cfbfa7da42a493e911c6a25.tar.gz"],
+)
+
+bazel_dep(name = "rules_cc", version = "0.2.26.rcr.0")
+bazel_dep(name = "rules_img", version = "0.3.22")
+bazel_dep(name = "rules_license", version = "1.0.0")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
+bazel_dep(name = "rules_python", version = "2.4.5")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+
+system_packages = use_extension("//system_packages:extensions.bzl", "system_packages")
+system_packages.lock(
+    name = "rosdep_debian_trixie",
+    lock = "//platforms:debian-trixie.lock.json",
+)
+system_packages.lock(
+    name = "rosdep_fedora_44",
+    lock = "//platforms:fedora-44.lock.json",
+)
+system_packages.lock(
+    name = "rosdep_fedora_45",
+    lock = "//platforms:fedora-45.lock.json",
+)
+system_packages.lock(
+    name = "rosdep_rhel_10",
+    lock = "//platforms:rhel-10.lock.json",
+)
+system_packages.lock(
+    name = "rosdep_ubuntu_resolute",
+    lock = "//platforms:ubuntu-resolute.lock.json",
+)
+use_repo(
+    system_packages,
+    "rosdep_debian_trixie",
+    "rosdep_fedora_44",
+    "rosdep_fedora_45",
+    "rosdep_rhel_10",
+    "rosdep_ubuntu_resolute",
+)
+
+# Python. Each source's platform selects its distribution's Python version
+# (platforms/BUILD.bazel), so there must be an interpreter for each of them.
+SOURCE_PYTHON_VERSIONS = [
+    "3.12",  # rhel-10
+    "3.13",  # debian-trixie
+    "3.14",  # ubuntu-resolute, fedora-44
+    "3.15",  # fedora-45
+]
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+
+[
+    python.toolchain(python_version = v)
+    for v in SOURCE_PYTHON_VERSIONS
+]
+
+# Python packages rosdep takes from pip on a source (`pip_packages` in
+# platforms/<source>.yaml, locked into <source>.pip.txt for that source's
+# Python version), one hub per source.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+
+[
+    pip.parse(
+        hub_name = "rosdep_pip_" + source.replace("-", "_"),
+        python_version = version,
+        requirements_lock = "//platforms:{}.pip.txt".format(source),
+        target_platforms = [
+            "linux_aarch64",
+            "linux_x86_64",
+        ],
+    )
+    for source, version in [
+        ("debian-trixie", "3.13"),
+        ("rhel-10", "3.12"),
+        ("ubuntu-resolute", "3.14"),
+    ]
+]
+
+use_repo(
+    pip,
+    "rosdep_pip_debian_trixie",
+    "rosdep_pip_rhel_10",
+    "rosdep_pip_ubuntu_resolute",
+)

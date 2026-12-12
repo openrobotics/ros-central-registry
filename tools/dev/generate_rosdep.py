@@ -57,6 +57,7 @@ from tools.dev import recipes_lib
 
 ROSDEP_DIR = Path("distros") / "rosdep"
 KEYS_FILE = "keys.yaml"
+OVERRIDES_FILE = "overrides.MODULE.bazel"
 PROXY_PREFIX = "rosdep-"
 # String literals that are labels: "@repo", "@repo//pkg:name", "//pkg:name" or ":name".
 _LABEL_RE = re.compile(r'"(?:@([\w.+-]*)(//[^"]*)?|//([\w./+-]*)(?::([^"]+))?|:([^"]+))"')
@@ -298,6 +299,101 @@ class Proxy:
     module: str
     files: List[str]            # files to copy from the rosdistro cc package
     bridged: List[str]          # targets aliased back to @rosdistro//cc
+    pins: Dict[str, str] = field(default_factory=dict)  # versionless bazel_dep -> seed version
+
+
+# ---------------------------------------------------------------------------
+# Version pins
+#
+# Proxies declare their third-party libraries without a version
+# (`bazel_dep(name = "tinyxml2")`), and each distribution's
+# overrides.MODULE.bazel pins every one with single_version_override. A pin is
+# exact, so adding another module to a workspace can't move a library the way
+# minimal version selection would (it picks the highest version anything asks
+# for). Rule sets (rules_cc, platforms, ...) keep a minimum version: the
+# toolchain and the RCR infrastructure need to agree on those.
+# ---------------------------------------------------------------------------
+
+RULE_MODULES = frozenset({"bazel_skylib", "llvm", "platforms", "rules_cc", "rules_license", "rules_python", "rules_shell"})
+
+# ---------------------------------------------------------------------------
+# No proxy depends on the rosdistro module. These replace the few things the
+# copied targets still take from it:
+# ---------------------------------------------------------------------------
+
+# Targets built from repositories only rosdistro's module extensions create
+# (its pip hub), and the module target that replaces each: (label, bazel_dep).
+NATIVE_REPLACEMENTS = {
+    "clang-format": ("@llvm//tools:clang-format", "llvm"),
+    "clang-tidy": ("@llvm//tools:clang-tidy", "llvm"),
+}
+
+# Repositories a proxy creates itself with a module extension, instead of
+# taking them from rosdistro: repository -> (bazel_dep, MODULE.bazel lines).
+EXTENSION_REPOS = {
+    "pybind11": ("pybind11_bazel", [
+        'internal_configure = use_extension("@pybind11_bazel//:internal_configure.bzl", "internal_configure_extension")',
+        'use_repo(internal_configure, "pybind11")',
+    ]),
+}
+
+# Targets elsewhere in rosdistro that a proxy copies rather than depending on.
+ROSDISTRO_COPIES = {
+    "//:dynamic_mode_off": 'config_setting(\n    name = "dynamic_mode_off",\n    values = {"dynamic_mode": "off"},\n)\n',
+}
+PINS_BEGIN = "# BEGIN rosdep proxy pins"
+PINS_END = "# END rosdep proxy pins"
+_OVERRIDE_RE = re.compile(r"single_version_override\((.*?)\)", re.S)
+_VERSIONLESS_DEP_RE = re.compile(r'bazel_dep\(\s*name = "([^"]+)",?\s*\)')
+
+
+def is_pinned_dep(name: str) -> bool:
+    """Whether a proxy's bazel_dep on `name` is versionless and pinned by the distribution."""
+    return name not in RULE_MODULES and name != "rosdistro" and not name.startswith(("rosdep-", "rosdep"))
+
+
+def parse_pins(text: str) -> Dict[str, str]:
+    """module -> version for every single_version_override with a version in a MODULE.bazel."""
+    pins = {}
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())  # ignore comments
+    for body in _OVERRIDE_RE.findall(code):
+        name = re.search(r'module_name = "([^"]+)"', body)
+        version = re.search(r'\bversion = "([^"]+)"', body)
+        if name and version:
+            pins[name.group(1)] = version.group(1)
+    return pins
+
+
+def versionless_deps(module_text: str) -> List[str]:
+    """The bazel_deps in a MODULE.bazel that don't state a version."""
+    return sorted(set(_VERSIONLESS_DEP_RE.findall(module_text)))
+
+
+def update_pins(text: str, wanted: Dict[str, str]) -> Tuple[str, List[str]]:
+    """
+    Add a pin to an overrides.MODULE.bazel for each module in `wanted` that it
+    doesn't pin yet, inside a managed block (versions already there, inside
+    or outside the block, are kept: they are the distribution's to choose).
+    Returns the new text and the modules added.
+    """
+    pins = parse_pins(text)
+    added = sorted(m for m in wanted if m not in pins)
+    if not added:
+        return text, []
+    block_pins = dict(parse_pins(text[text.index(PINS_BEGIN):text.index(PINS_END)])) if PINS_BEGIN in text else {}
+    block_pins.update({m: wanted[m] for m in added})
+    block = "\n".join(
+        [PINS_BEGIN + " (generate_rosdep adds one per library the proxies use; edit versions freely)"]
+        + [f'single_version_override(\n    module_name = "{m}",\n    version = "{v}",\n)' for m, v in sorted(block_pins.items())]
+        + [PINS_END]
+    )
+    if PINS_BEGIN in text:
+        start = text.index(PINS_BEGIN)
+        end = text.index(PINS_END) + len(PINS_END)
+        text = text[:start] + block + text[end:]
+    else:
+        text = text.rstrip("\n") + "\n\n" + block + "\n"
+    return text, added
 
 
 def _rewrite_labels(text: str, owner: Dict[str, str], key: str) -> str:
@@ -309,6 +405,8 @@ def _rewrite_labels(text: str, owner: Dict[str, str], key: str) -> str:
             return m.group(0)
         elif pkg == "cc" and tname:
             ref = tname
+        elif f"//{pkg}:{tname}" in ROSDISTRO_COPIES:
+            return f'":{tname}"'
         elif pkg not in ("conditions", "visibility"):
             return f'"@rosdistro//{pkg}' + (f":{tname}" if tname else "") + '"'
         else:
@@ -343,10 +441,16 @@ def build_proxy(
     files: Set[str] = set()
     bridged: List[str] = []
     used_symbols: Set[str] = set()
+    copied: Set[str] = set()
     for name in names:
         t = parsed.targets[name]
-        unknown = {r for r in t.repos if r not in bazel_deps and r != "rosdistro"}
+        unknown = {r for r in t.repos if r not in bazel_deps and r != "rosdistro" and r not in EXTENSION_REPOS}
         if unknown:
+            if name in NATIVE_REPLACEMENTS:
+                label, module = NATIVE_REPLACEMENTS[name]
+                body.append(f'alias(\n    name = "{name}",\n    actual = "{label}",\n)\n')
+                repos.add(module)
+                continue
             bridged.append(name)
             body.append(f'alias(\n    name = "{name}",\n    actual = "@rosdistro//cc:{name}",\n)\n')
             repos.add("rosdistro")
@@ -355,19 +459,24 @@ def build_proxy(
         body.append(text)
         used_symbols.add(t.rule)
         repos |= t.repos
-        if t.rosdistro_refs or "@rosdistro//" in text:
+        copied |= t.rosdistro_refs & set(ROSDISTRO_COPIES)
+        if (t.rosdistro_refs - set(ROSDISTRO_COPIES)) or "@rosdistro//" in text:
             repos.add("rosdistro")
         for ref in t.local_refs:
             if owner.get(ref) not in (None, key):
                 other_proxies.add(proxy_name(owner[ref]))
         files |= {s for s in re.findall(r'"([^"@:/][^"]*)"', t.text) if s in cc_files}
 
+    body += [ROSDISTRO_COPIES[ref] for ref in sorted(copied)]
     loads: Dict[str, Set[str]] = {}
     for sym in sorted(used_symbols):
         label = parsed.loads.get(sym)
         if label is None:
             continue
-        if label.startswith("//"):
+        if label.startswith("//cc:") and label[len("//cc:"):] in cc_files:
+            files.add(label[len("//cc:"):])  # a .bzl next to the targets: copy it along
+            label = ":" + label[len("//cc:"):]
+        elif label.startswith("//"):
             label = "@rosdistro" + label
             repos.add("rosdistro")
         loads.setdefault(label, set()).add(sym)
@@ -383,24 +492,47 @@ def build_proxy(
         build += ["exports_files([" + ", ".join(f'"{f}"' for f in sorted(files)) + "])", ""]
     build.append("\n".join(body).rstrip("\n"))
 
+    extension_lines: List[str] = []
+    for repo in sorted(repos & set(EXTENSION_REPOS)):
+        module, lines = EXTENSION_REPOS[repo]
+        repos = (repos - {repo}) | {module}
+        extension_lines += lines
     deps = {r: bazel_deps.get(r, "") for r in repos if r != "rosdistro"}
     for label in loads:
-        repo = label.split("//")[0].lstrip("@")
+        repo = label.split("//")[0].lstrip("@") if label.startswith("@") else ""
         if repo and repo != "rosdistro":
             deps.setdefault(repo, bazel_deps.get(repo, ""))
     module = [COPYRIGHT, "module(", f'    name = "{proxy_name(key)}",', '    version = "0.0.0",', ")", ""]
-    module.append("# The versions here are minimums: each distribution's overrides.MODULE.bazel pins")
-    module.append("# the ones the workspace actually uses.")
+    module.append("# Libraries have no version here: each distribution's overrides.MODULE.bazel pins")
+    module.append("# them exactly. Rule sets state a minimum.")
+    pins = {}
     for dep in sorted(deps):
         version = deps[dep]
-        module.append(f'bazel_dep(name = "{dep}", version = "{version}")' if version
-                      else f'bazel_dep(name = "{dep}")')
+        if is_pinned_dep(dep):
+            module.append(f'bazel_dep(name = "{dep}")')
+            if version:
+                pins[dep] = version
+        else:
+            module.append(f'bazel_dep(name = "{dep}", version = "{version}")' if version
+                          else f'bazel_dep(name = "{dep}")')
     for dep in sorted(other_proxies):
         module.append(f'bazel_dep(name = "{dep}", version = "0.0.0")')
+    if extension_lines:
+        module += [""] + extension_lines
     if "rosdistro" in repos:
         module += ["", "# Bridge: rules or targets only the rosdistro module provides so far.",
                    f'bazel_dep(name = "rosdistro", version = "{rosdistro_version}")']
-    return Proxy(key, "\n".join(build) + "\n", "\n".join(module) + "\n", sorted(files), bridged)
+    return Proxy(key, "\n".join(build) + "\n", "\n".join(module) + "\n", sorted(files), bridged, pins)
+
+
+def has_system_sources(proxy_dir: Path) -> bool:
+    """
+    Whether a proxy has been split into a subpackage per dependency source
+    (bcr/, ubuntu-resolute/, ...; distros/README.md, "Dependency sources").
+    Those proxies are maintained by hand until generation learns the split, so
+    `write` leaves them alone rather than flattening them back.
+    """
+    return (proxy_dir / "bcr" / "BUILD.bazel").exists()
 
 
 def write_proxy(proxy: Proxy, out_dir: Path, cc_dir: Path) -> bool:
@@ -499,6 +631,8 @@ def main() -> None:
     p.add_argument("--jobs", type=int, default=32)
     w = sub.add_parser("write", help="Write the proxy modules keys.yaml describes.")
     w.add_argument("--key", action="append", help="Only write these keys (default: all).")
+    w.add_argument("--distro", action="append",
+                   help="Distributions whose overrides.MODULE.bazel get pins (default: every one with that file).")
     args = parser.parse_args()
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
@@ -542,14 +676,34 @@ def main() -> None:
         print(f"warning: {t} is needed by {', '.join(sorted(ks))}; assign it in {keys_path}", file=sys.stderr)
     bazel_deps = parse_bazel_deps((rd / "MODULE.bazel").read_text())
     cc_files = {str(p.relative_to(cc_dir)) for p in cc_dir.rglob("*") if p.is_file()}
+    pins: Dict[str, str] = {}
+    refused: List[str] = []
     for key in sorted(args.key or keys):
         if key not in keys:
             sys.exit(f"error: {key} is not in {keys_path}")
         proxy = build_proxy(key, parsed, owner, bazel_deps, cc_files, rd.name, copies)
+        if 'name = "rosdistro"' in proxy.module:
+            refused.append(f"{proxy_name(key)}: {', '.join(proxy.bridged) or 'labels or loads from @rosdistro'}")
+            continue
+        pins.update(proxy.pins)
+        if has_system_sources(out_dir / proxy_name(key)):
+            print(f"skipped {out_dir / proxy_name(key)}: it has dependency-source subpackages; edit it by hand")
+            continue
         changed = write_proxy(proxy, out_dir, cc_dir)
         print(f"{'wrote' if changed else 'unchanged'} {out_dir / proxy_name(key)}")
-        for t in proxy.bridged:
-            print(f"  bridge: {t} still aliases @rosdistro//cc:{t}", file=sys.stderr)
+    distros_dir = repo_root / "distros"
+    targets = [distros_dir / d / OVERRIDES_FILE for d in args.distro] if args.distro else \
+        sorted(distros_dir.glob(f"*/{OVERRIDES_FILE}"))
+    for overrides in targets:
+        text, added = update_pins(overrides.read_text() if overrides.exists() else "", pins)
+        if added:
+            overrides.write_text(text)
+            recipes_lib.format_bazel_files([overrides])
+            print(f"pinned {', '.join(added)} in {overrides.relative_to(repo_root)}")
+    if refused:
+        sys.exit("error: not written, because they would depend on the rosdistro module (add a replacement "
+                 "to NATIVE_REPLACEMENTS, EXTENSION_REPOS or ROSDISTRO_COPIES):\n"
+                 + "\n".join(f"  {r}" for r in refused))
 
 
 if __name__ == "__main__":

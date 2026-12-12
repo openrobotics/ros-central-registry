@@ -24,8 +24,8 @@ For each clone:
 - overlay/ becomes every file in the working tree that doesn't exist at the
   pin, as it is now (uncommitted edits included);
 - patches/ becomes `git format-patch` of the commits after the overlay commit,
-  limited to files that exist at the pin;
-- PIN becomes the repository's pin in distros/<distro>/repos/.
+  limited to files that exist at the pin (the repository's pin in
+  distros/<distro>/repos/).
 
 Uncommitted changes to upstream files are refused unless --message is given,
 in which case they are committed with that message first. A clone whose

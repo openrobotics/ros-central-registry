@@ -43,12 +43,13 @@ in progress in that clone and reported, and the exit code is non-zero.
 import argparse
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from tools.ci import setup_workspace as ci
 from tools.dev import recipes_lib as rl
@@ -188,8 +189,33 @@ def sync_repo(repo_dir: Path, name: str, pin: str, recipe_dir: Path, branch: str
 # ---------------------------------------------------------------------------
 
 
+ROSDEP_PIP = """
+## PYTHON REQUIREMENTS FOR THE BCR DEPENDENCY SOURCE (distros/<distro>/requirements.txt)
+
+# The rosdep-python3-* proxies' bcr branches take packages from this hub.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+
+[
+    pip.parse(
+        hub_name = "rosdep_pip",
+        python_version = v,
+        requirements_lock = "//:requirements.txt",
+        target_platforms = [
+            "linux_aarch64",
+            "linux_x86_64",
+            "osx_aarch64",
+            "osx_x86_64",
+        ],
+    )
+    for v in PYTHON_VERSIONS
+]
+
+use_repo(pip, "rosdep_pip")
+"""
+
+
 def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versions: Dict[str, str],
-                  overrides: bool) -> str:
+                  overrides: bool, requirements: bool = False) -> str:
     """
     MODULE.bazel for the workspace. `packages` and `proxies` map module name to
     its path relative to the workspace root.
@@ -213,11 +239,106 @@ def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versi
                 f'bazel_dep(name = "{name}")',
                 f'local_path_override(module_name = "{name}", path = "{modules[name]}")',
             ]
-    return "\n".join(lines) + "\n" + ci.render_module_toolchains()
+    text = "\n".join(lines) + "\n" + ci.render_module_toolchains()
+    return text + ROSDEP_PIP if requirements else text
 
 
-def render_bazelrc(distro: str, layers: List[str], tmpdir: str, repo_root: Path) -> str:
+def unpinned_proxy_deps(proxy_dirs: Dict[str, Path], overrides_text: str) -> Dict[str, List[str]]:
+    """
+    Libraries that rosdep proxies declare without a version (they rely on the
+    distribution's overrides.MODULE.bazel to pin them) but that the overrides
+    don't pin: {module: [proxies needing it]}.
+    """
+    from tools.dev.generate_rosdep import parse_pins, versionless_deps
+
+    pinned = set(parse_pins(overrides_text))
+    missing: Dict[str, List[str]] = {}
+    for name, d in sorted(proxy_dirs.items()):
+        module = d / "MODULE.bazel"
+        for dep in versionless_deps(module.read_text()) if module.exists() else []:
+            if dep not in pinned:
+                missing.setdefault(dep, []).append(name)
+    return missing
+
+
+# Flags the dev workspace needs because distros/<distro>/overrides.MODULE.bazel
+# moves the hermetic LLVM toolchain to upstream main (which the system
+# dependency sources need for libstdc++) without the RCR's llvm patches.
+UPSTREAM_LLVM_FLAGS = """\
+# Upstream hermetic-llvm (see distros/<distro>/overrides.MODULE.bazel):
+# - It enables supports_dynamic_linker on Linux, so every cc_library would also
+#   link its own lib<name>.so, colliding with the cc_shared_library targets the
+#   recipes give the same file name. 0.8.25 didn't have the feature.
+# - Its header search paths are execroot-relative, which cargo build scripts
+#   (cc-rs, run from CARGO_MANIFEST_DIR) can't resolve; the RCR patched this.
+common --features=-supports_dynamic_linker
+common --host_features=-supports_dynamic_linker
+common --@@rules_rs++rules_rust+rules_rust//cargo/settings:experimental_symlink_execroot=true"""
+
+
+def dep_sources(rosdep_dir: Path) -> List[str]:
+    """The system dependency sources the rosdep module defines (one lock manifest each)."""
+    return sorted(p.stem for p in (rosdep_dir / "rosdep" / "platforms").glob("*.yaml"))
+
+
+DEP_SOURCE_CPUS = ("x86_64", "aarch64")
+
+
+def host_cpu() -> str:
+    """The host's CPU in @platforms//cpu terms."""
+    machine = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+
+
+def container_sources(rosdep_dir: Path) -> List[str]:
+    """Sources whose lock file has a root filesystem to run tests in (@rosdep//container:<source>)."""
+    out = []
+    for lock in sorted((rosdep_dir / "rosdep" / "platforms").glob("*.lock.json")):
+        if json.loads(lock.read_text()).get("rootfs"):
+            out.append(lock.name[:-len(".lock.json")])
+    return out
+
+
+def render_dep_source_configs(sources: List[str], host: str = "x86_64", containers: Iterable[str] = ()) -> str:
+    """
+    Configs per system dependency source. `--config=<source>-<cpu>` targets
+    that source's platform for one CPU; `--config=<source>` is the host's CPU.
+    Each platform (in the rosdep module) selects the proxies' system branches
+    and the matching C and C++ runtimes, and goes in the output directory name
+    so each source and CPU keeps its own outputs. Only the host CPU's platform
+    is also an execution platform (after the host one, so build actions stay
+    on the host): tests need an execution platform with all of the target's
+    constraints. A source with a root filesystem (`containers`) runs its tests
+    inside it with --run_under, on either CPU: a foreign CPU's tests run under
+    qemu-user, so it gets the execution platform too.
+    """
+    lines = []
+    for source in sources:
+        for cpu in DEP_SOURCE_CPUS:
+            platform_label = f"@rosdep//platforms:{source}-{cpu}"
+            config = f"{source}-{cpu}"
+            lines += [
+                f"common:{config} --platforms={platform_label}",
+                f"common:{config} --experimental_platform_in_output_dir",
+            ]
+            if cpu == host or source in containers:
+                lines.append(f"common:{config} --extra_execution_platforms=//platforms:linux,{platform_label}")
+            if source in containers:
+                # Tests run inside the distribution's own root filesystem, a
+                # foreign architecture's under qemu-user.
+                lines.append(f"test:{config} --run_under=@rosdep//container:{source}")
+        if host in DEP_SOURCE_CPUS:
+            lines.append(f"common:{source} --config={source}-{host}")
+    return "\n".join(lines)
+
+
+def render_bazelrc(distro: str, layers: List[str], tmpdir: str, repo_root: Path,
+                   sources: Optional[List[str]] = None, containers: Iterable[str] = ()) -> str:
     variants = "\n".join(f"common:{layer} --target_pattern_file=ros-{layer}.txt" for layer in layers)
+    variants += "\n\n" + UPSTREAM_LLVM_FLAGS
+    if sources:
+        variants += ("\n\n# Dependency sources: build against system packages instead of BCR sources\n"
+                     "# (distros/README.md, \"Dependency sources\").\n" + render_dep_source_configs(sources, host_cpu(), containers))
     text = ci.render_bazelrc(distro, variants, tmpdir)
     # The CI workspace sits directly under the repository root; this one can be
     # anywhere, so point the registries at the repository by absolute path.
@@ -494,16 +615,30 @@ def main() -> None:
     excluded = outside_workspace({p: workspace / path / "MODULE.bazel" for p, path in packages.items()},
                                  ros_modules)
     rosdep_dir = repo_root / ROSDEP_DIR
-    proxies = {d.name: os.path.relpath(d, workspace) for d in sorted(rosdep_dir.glob("rosdep-*"))
+    proxies = {d.name: os.path.relpath(d, workspace)
+               for d in sorted([rosdep_dir / "rosdep"] + list(rosdep_dir.glob("rosdep-*")))
                if (d / "MODULE.bazel").exists()}
     infra = {name: latest_version(repo_root / "modules", name) for name in INFRA_MODULES}
 
     overrides_src = distro_dir / OVERRIDES_FILE
     has_overrides = overrides_src.exists()
+    missing = unpinned_proxy_deps({name: workspace / path for name, path in proxies.items()},
+                                  overrides_src.read_text() if has_overrides else "")
+    if missing:
+        sys.exit("error: these rosdep proxies depend on libraries without a version, and "
+                 f"{overrides_src.relative_to(repo_root)} doesn't pin them with single_version_override "
+                 "(`bazel run //tools/dev:generate_rosdep -- write` adds pins):\n"
+                 + "\n".join(f"  {m}: needed by {', '.join(ps)}" for m, ps in sorted(missing.items())))
     if has_overrides:
         write_if_changed(workspace / OVERRIDES_FILE, overrides_src.read_text())
-    write_if_changed(workspace / "MODULE.bazel", render_module(packages, proxies, infra, has_overrides))
-    write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root))
+    requirements_src = distro_dir / "requirements.txt"
+    has_requirements = requirements_src.exists()
+    if has_requirements:
+        write_if_changed(workspace / "requirements.txt", requirements_src.read_text())
+    write_if_changed(workspace / "MODULE.bazel", render_module(packages, proxies, infra, has_overrides,
+                                                               has_requirements))
+    write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root,
+                                                            dep_sources(rosdep_dir), container_sources(rosdep_dir)))
     write_if_changed(workspace / ".bazelignore", render_bazelignore())
     write_if_changed(workspace / "downloader.cfg", ci.render_downloader_config())
     write_if_changed(workspace / ci.WORKSPACE_PLATFORMS_DIR / "BUILD.bazel", ci.render_platforms_build_file())

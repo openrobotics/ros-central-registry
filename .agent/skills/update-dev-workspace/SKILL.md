@@ -79,7 +79,7 @@ pull request per upstream repository.
 ## 5. Check before committing or opening a pull request
 
 ```shell
-bazel run //tools/dev:check_recipes -- --distro lyrical --apply   # every PIN matches and every recipe applies
+bazel run //tools/dev:check_recipes -- --distro lyrical          # every recipe applies to its .repos pin
 bazel run //tools/dev:check_deps -- --distro lyrical              # no new compactness violations
 bazel test //tools/dev/...
 ```
@@ -97,8 +97,7 @@ patched with the `edit-module` workflow.
 
 ## Guard rails
 
-- Never hand-edit `distros/<distro>/repos/*.repos` or `recipes/<repo>/PIN`;
-  `update_distros` and `save_recipes` own them.
+- Never hand-edit `distros/<distro>/repos/*.repos`; `update_distros` owns them.
 - Never edit files under `distros/<distro>/recipes/` directly; edit the clone
   and run `save_recipes`, so patches stay valid `git format-patch` output.
 - `setup_workspace` never resets a clone with unsaved work unless given

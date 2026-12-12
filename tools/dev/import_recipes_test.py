@@ -102,7 +102,7 @@ class TestImportRepo(unittest.TestCase):
         self.assertIn("rosdep-tinyxml2", (recipe / "overlay" / "pkg" / "MODULE.bazel").read_text())
         patches = sorted(p.name for p in (recipe / "patches").glob("*.patch"))
         self.assertEqual(len(patches), 2)          # the LICENSE replacement and good.patch
-        self.assertEqual(rl.read_pin(recipe), pin)
+        self.assertFalse((recipe / "PIN").exists())      # the pin lives in the .repos files
 
         # Re-running doesn't touch a repository that already has a recipe.
         again = ir.import_repo(repo, recipe, pin, "rcr/test", self.tmp / "modules",

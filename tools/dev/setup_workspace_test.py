@@ -49,6 +49,54 @@ class TestRender(unittest.TestCase):
         self.assertNotIn("--vendor_dir", text)
         self.assertIn("common:ros_base --target_pattern_file=ros-ros_base.txt", text)
         self.assertIn("src\n", sw.render_bazelignore())
+        self.assertNotIn("--platforms=@rosdep", text)
+
+    def test_bazelrc_has_a_config_per_dependency_source(self):
+        text = sw.render_bazelrc("lyrical", ["ros_core"], "/tmp", Path("/repo"), ["ubuntu-resolute"])
+        self.assertIn("common:ubuntu-resolute-x86_64 --platforms=@rosdep//platforms:ubuntu-resolute-x86_64", text)
+        self.assertIn("common:ubuntu-resolute-aarch64 --platforms=@rosdep//platforms:ubuntu-resolute-aarch64", text)
+
+    def test_containers_run_tests_on_both_cpus(self):
+        text = sw.render_dep_source_configs(["ubuntu-resolute", "rhel-10"], host="x86_64",
+                                            containers=["ubuntu-resolute"])
+        for cpu in ("x86_64", "aarch64"):
+            self.assertIn(f"test:ubuntu-resolute-{cpu} --run_under=@rosdep//container:ubuntu-resolute", text)
+            self.assertIn(f"common:ubuntu-resolute-{cpu} --extra_execution_platforms=", text)
+        self.assertNotIn("test:rhel-10-x86_64 --run_under", text)
+
+    def test_dependency_source_configs_follow_the_host_cpu(self):
+        text = sw.render_dep_source_configs(["rhel-10"], host="aarch64")
+        self.assertIn("common:rhel-10 --config=rhel-10-aarch64", text)
+        # Only the host CPU's platform can run tests.
+        self.assertIn("common:rhel-10-aarch64 --extra_execution_platforms=//platforms:linux,"
+                      "@rosdep//platforms:rhel-10-aarch64", text)
+        self.assertNotIn("common:rhel-10-x86_64 --extra_execution_platforms", text)
+
+    def test_dependency_sources_come_from_lock_manifests(self):
+        with tempfile.TemporaryDirectory() as d:
+            platforms = Path(d) / "rosdep" / "platforms"
+            platforms.mkdir(parents=True)
+            (platforms / "ubuntu-resolute.yaml").write_text("")
+            (platforms / "ubuntu-resolute.lock.json").write_text("{}")
+            (platforms / "BUILD.bazel").write_text("")
+            self.assertEqual(sw.dep_sources(Path(d)), ["ubuntu-resolute"])
+
+
+class TestPins(unittest.TestCase):
+
+    def test_unpinned_versionless_deps_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            proxy = Path(d) / "rosdep-tinyxml2"
+            proxy.mkdir()
+            (proxy / "MODULE.bazel").write_text(
+                'bazel_dep(name = "rules_cc", version = "0.2.26")\nbazel_dep(name = "tinyxml2")\n')
+            proxies = {"rosdep-tinyxml2": proxy}
+            self.assertEqual(sw.unpinned_proxy_deps(proxies, ""), {"tinyxml2": ["rosdep-tinyxml2"]})
+            overrides = 'single_version_override(\n    module_name = "tinyxml2",\n    version = "10.0.0",\n)\n'
+            self.assertEqual(sw.unpinned_proxy_deps(proxies, overrides), {})
+            # A commented-out pin doesn't count.
+            self.assertEqual(sw.unpinned_proxy_deps(proxies, "# " + overrides.replace("\n", "\n# ")),
+                             {"tinyxml2": ["rosdep-tinyxml2"]})
 
 
 class TestUnreferenced(unittest.TestCase):
