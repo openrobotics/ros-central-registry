@@ -19,6 +19,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.ci import mirror_sources
 
@@ -255,6 +256,30 @@ class TestParseListing(unittest.TestCase):
             mirror_sources.parse_listing(listing, "gs://bucket/mirror/"),
             {"www.alsa-project.org/files/a.tar.bz2", "ffmpeg.org/b.tar.xz"},
         )
+
+
+class TestGcloudExecutable(unittest.TestCase):
+
+    def test_resolved_to_full_path(self):
+        # On Windows this is gcloud.cmd, which subprocess can't find by name.
+        cmd = r"C:\google-cloud-sdk\bin\gcloud.cmd"
+        with mock.patch.object(mirror_sources.shutil, "which", return_value=cmd) as which:
+            self.assertEqual(mirror_sources.gcloud_executable(), cmd)
+        which.assert_called_once_with("gcloud")
+
+    def test_missing(self):
+        with mock.patch.object(mirror_sources.shutil, "which", return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                mirror_sources.gcloud_executable()
+
+    def test_list_and_upload_use_resolved_path(self):
+        cmd = "/opt/gcloud/bin/gcloud"
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(mirror_sources.shutil, "which", return_value=cmd):
+            with mock.patch.object(mirror_sources.subprocess, "run", return_value=done) as run:
+                mirror_sources.list_mirrored("gs://bucket/mirror/")
+                mirror_sources.upload(Path("a.tar.gz"), "gs://bucket/mirror/", "a.tar.gz")
+        self.assertEqual([c.args[0][0] for c in run.call_args_list], [cmd, cmd])
 
 
 class TestSha256OfFile(MirrorSourcesTestCase):

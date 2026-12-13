@@ -213,10 +213,22 @@ def parse_listing(listing: str, mirror_url: str) -> Set[str]:
     }
 
 
+def gcloud_executable() -> str:
+    """
+    The full path of the gcloud CLI. On Windows it is gcloud.cmd, which
+    subprocess won't find from a bare "gcloud" (CreateProcess only tries
+    .exe), so resolve it the way a shell would, through PATHEXT.
+    """
+    path = shutil.which("gcloud")
+    if path is None:
+        raise FileNotFoundError("the gcloud CLI is not on PATH")
+    return path
+
+
 def list_mirrored(mirror_url: str) -> Set[str]:
     """Object names already in the mirror."""
     result = subprocess.run(
-        ["gcloud", "storage", "ls", mirror_url.rstrip("/") + "/**"],
+        [gcloud_executable(), "storage", "ls", mirror_url.rstrip("/") + "/**"],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
@@ -229,7 +241,7 @@ def list_mirrored(mirror_url: str) -> Set[str]:
 
 def upload(path: Path, mirror_url: str, name: str) -> None:
     result = subprocess.run(
-        ["gcloud", "storage", "cp", "--no-clobber", str(path),
+        [gcloud_executable(), "storage", "cp", "--no-clobber", str(path),
          f"{mirror_url.rstrip('/')}/{name}"],
         capture_output=True, text=True,
     )
