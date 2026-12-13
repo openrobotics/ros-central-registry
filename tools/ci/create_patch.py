@@ -51,12 +51,12 @@ def load_existing_patches_and_overlays(module_dir: Path) -> Tuple[Dict[str, str]
     version, keyed the same way diff_module_source() keys its output, so
     the two can be compared for the no-op case.
     """
-    with open(module_dir / "source.json", "r") as f:
+    with open(module_dir / "source.json", "r", encoding="utf-8") as f:
         source = json.load(f)
     result = {"patches": {}, "overlay": {}}
     for key in ("patches", "overlay"):
         for rel_path in source.get(key, {}).keys():
-            with open(module_dir / key / rel_path, "r") as f:
+            with open(module_dir / key / rel_path, "r", encoding="utf-8", errors="surrogateescape") as f:
                 result[key][rel_path] = f.read()
     return result["patches"], result["overlay"]
 
@@ -86,14 +86,31 @@ def fetch_raw_upstream(source_json_path: Path, dest_dir: Path) -> None:
 
     hex_digest = base64.b64decode(expected_digest).hex()
     data = None
+    cache_candidates = []
     cache_base = Path.home() / ".cache" / "bazel"
     if cache_base.exists():
-        for candidate in cache_base.glob(f"*/cache/repos/v1/content_addressable/sha256/{hex_digest}/file"):
-            if candidate.is_file():
-                candidate_data = candidate.read_bytes()
-                if hashlib.sha256(candidate_data).hexdigest() == hex_digest:
-                    data = candidate_data
-                    break
+        cache_candidates.extend(
+            cache_base.glob(f"*/cache/repos/v1/content_addressable/sha256/{hex_digest}/file")
+        )
+    win_cache = (
+        Path.home()
+        / f"_bazel_{Path.home().name}"
+        / "cache"
+        / "repos"
+        / "v1"
+        / "content_addressable"
+        / "sha256"
+        / hex_digest
+        / "file"
+    )
+    if win_cache.exists():
+        cache_candidates.append(win_cache)
+    for candidate in cache_candidates:
+        if candidate.is_file():
+            candidate_data = candidate.read_bytes()
+            if hashlib.sha256(candidate_data).hexdigest() == hex_digest:
+                data = candidate_data
+                break
 
     if data is None:
         try:
@@ -120,8 +137,14 @@ def fetch_raw_upstream(source_json_path: Path, dest_dir: Path) -> None:
             with zipfile.ZipFile(archive_path) as zf:
                 zf.extractall(raw_extract_dir)
         else:
+            def _fix_symlink_sep(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+                member = tarfile.fully_trusted_filter(member, path)
+                if member.issym() and os.sep != "/":
+                    member = member.replace(linkname=member.linkname.replace("/", os.sep))
+                return member
+
             with tarfile.open(archive_path, mode="r:*") as tf:
-                tf.extractall(raw_extract_dir, filter="fully_trusted")
+                tf.extractall(raw_extract_dir, filter=_fix_symlink_sep)
         archive_path.unlink()
         extracted_root = raw_extract_dir / strip_prefix if strip_prefix else raw_extract_dir
         for item in extracted_root.iterdir():
@@ -145,33 +168,35 @@ def diff_module_source(pristine_dir: Path, edited_dir: Path) -> Tuple[Dict[str, 
         if not edited_file.is_file() or edited_file.name in ignored_names:
             continue
         rel_path = edited_file.relative_to(edited_dir)
+        rel_posix = rel_path.as_posix()
         pristine_file = pristine_dir / rel_path
         if pristine_file.exists():
             if filecmp.cmp(pristine_file, edited_file, shallow=False):
                 continue
-            with open(pristine_file, "r") as f_ref, open(edited_file, "r") as f_new:
+            with open(pristine_file, "r", encoding="utf-8", errors="surrogateescape") as f_ref, open(edited_file, "r", encoding="utf-8", errors="surrogateescape") as f_new:
                 ref_lines = [line if line.endswith("\n") else line + "\n" for line in f_ref.readlines()]
                 new_lines = [line if line.endswith("\n") else line + "\n" for line in f_new.readlines()]
                 diff_lines = list(difflib.unified_diff(
                     ref_lines, new_lines,
-                    fromfile=f"a/{rel_path}", tofile=f"b/{rel_path}",
+                    fromfile=f"a/{rel_posix}", tofile=f"b/{rel_posix}",
                 ))
                 if diff_lines:
                     patches[bzlmod_lib.patch_file_name_from_rel_path(rel_path)] = "".join(diff_lines)
         else:
-            with open(edited_file, "r") as f:
-                overlays[str(rel_path)] = f.read()
+            with open(edited_file, "r", encoding="utf-8", errors="surrogateescape") as f:
+                overlays[rel_posix] = f.read()
 
     for pristine_file in sorted(pristine_dir.rglob("*")):
         if not pristine_file.is_file() or pristine_file.name in ignored_names:
             continue
         rel_path = pristine_file.relative_to(pristine_dir)
-        if not (edited_dir / rel_path).exists():
-            with open(pristine_file, "r") as f_ref:
+        edited_path = edited_dir / rel_path
+        if not edited_path.exists() and not edited_path.is_symlink():
+            with open(pristine_file, "r", encoding="utf-8", errors="surrogateescape") as f_ref:
                 ref_lines = [line if line.endswith("\n") else line + "\n" for line in f_ref.readlines()]
                 diff_lines = list(difflib.unified_diff(
                     ref_lines, [],
-                    fromfile=f"a/{rel_path}", tofile="/dev/null",
+                    fromfile=f"a/{rel_path.as_posix()}", tofile="/dev/null",
                 ))
                 if diff_lines:
                     patches[bzlmod_lib.patch_file_name_from_rel_path(rel_path)] = "".join(diff_lines)
@@ -202,7 +227,7 @@ class ModuleRollup:
         old_module_path = self.current_module_dir / "MODULE.bazel"
         new_module_path = self.vendor_module_dir / "MODULE.bazel"
         if old_module_path.exists() and new_module_path.exists():
-            if old_module_path.read_text() != new_module_path.read_text():
+            if old_module_path.read_text(encoding="utf-8") != new_module_path.read_text(encoding="utf-8"):
                 return True
         return self.new_patches != self.old_patches or self.new_overlays != self.old_overlays
 
@@ -378,17 +403,17 @@ def apply_rollup(
     for patch_name, content in rollup.new_patches.items():
         patch_path = rollup.new_module_dir / "patches" / patch_name
         patch_path.parent.mkdir(parents=True, exist_ok=True)
-        patch_path.write_text(content)
+        patch_path.write_text(content, encoding="utf-8", errors="surrogateescape", newline="\n")
     for overlay_name, content in rollup.new_overlays.items():
         overlay_path = rollup.new_module_dir / "overlay" / overlay_name
         overlay_path.parent.mkdir(parents=True, exist_ok=True)
-        overlay_path.write_text(content)
+        overlay_path.write_text(content, encoding="utf-8", errors="surrogateescape", newline="\n")
 
     module_file = rollup.new_module_dir / "MODULE.bazel"
     if (rollup.vendor_module_dir / "MODULE.bazel").exists():
         shutil.copy2(rollup.vendor_module_dir / "MODULE.bazel", module_file)
 
-    content = module_file.read_text()
+    content = module_file.read_text(encoding="utf-8")
     content = bzlmod_lib.rewrite_module_version(content, rollup.module, rollup.new_version)
 
     modules_path = modules_dir or rollup.new_module_dir.parent.parent
@@ -409,7 +434,7 @@ def apply_rollup(
                 if bzlmod_lib.version_sort_key(target_ver) > bzlmod_lib.version_sort_key(pinned_ver):
                     content = bzlmod_lib.rewrite_bazel_dep_version(content, dep_name, target_ver)
 
-    module_file.write_text(content)
+    module_file.write_text(content, encoding="utf-8", newline="\n")
     bzlmod_lib.regenerate_integrity_hashes(rollup.new_module_dir)
     bzlmod_lib.add_version_to_metadata_json(metadata_path, rollup.new_version)
 
@@ -546,7 +571,7 @@ def module_has_local_edits(target_workspace: Path, module: str) -> bool:
     )
     vendor_module_bazel = vendor_module_dir / "MODULE.bazel"
     if snapshot_module_bazel.exists() and vendor_module_bazel.exists():
-        return snapshot_module_bazel.read_text() != vendor_module_bazel.read_text()
+        return snapshot_module_bazel.read_text(encoding="utf-8") != vendor_module_bazel.read_text(encoding="utf-8")
     return False
 
 

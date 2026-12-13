@@ -1,0 +1,56 @@
+diff --git a/python/private/hermetic_runtime_repo_setup.bzl b/python/private/hermetic_runtime_repo_setup.bzl
+--- a/python/private/hermetic_runtime_repo_setup.bzl
++++ b/python/private/hermetic_runtime_repo_setup.bzl
+@@ -184,23 +184,28 @@
+             ":is_freethreaded_osx": [
+                 "lib/libpython{major}.{minor}t.dylib".format(**version_dict),
+             ],
+-            ":is_freethreaded_windows": [
+-                "python3t.dll",
+-                "python{major}{minor}t.dll".format(**version_dict),
+-                "libs/python{major}{minor}t.lib".format(**version_dict),
+-                "libs/python3t.lib",
+-            ],
++            # On Windows link through the import libraries (cc_import
++            # interface libraries below) instead of listing the .lib/.dll
++            # files as srcs: srcs make libpython a static archive that
++            # cc_shared_library refuses to link into more than one DLL.
++            ":is_freethreaded_windows": [],
+             "@platforms//os:macos": ["lib/libpython{major}.{minor}.dylib".format(**version_dict)],
+-            "@platforms//os:windows": [
+-                "python3.dll",
+-                "python{major}{minor}.dll".format(**version_dict),
+-                "libs/python{major}{minor}.lib".format(**version_dict),
+-                "libs/python3.lib",
+-            ],
++            "@platforms//os:windows": [],
+             "//conditions:default": [
+                 "lib/libpython{major}.{minor}.so".format(**version_dict),
+                 "lib/libpython{major}.{minor}.so.1.0".format(**version_dict),
+             ],
++        }),
++        deps = select({
++            ":is_freethreaded_windows": [
++                ":interface",
++                ":abi3_interface",
++            ],
++            "@platforms//os:windows": [
++                ":interface",
++                ":abi3_interface",
++            ],
++            "//conditions:default": [],
+         }),
+     )
+ 
+diff --git a/python/private/site_init_template.py b/python/private/site_init_template.py
+--- a/python/private/site_init_template.py
++++ b/python/private/site_init_template.py
+@@ -133,7 +133,7 @@
+             if (
+                 spec is None
+                 or not isinstance(spec.loader, importlib.machinery.ExtensionFileLoader)
+-                or len(os.path.abspath(spec.origin)) < 260
++                or len(os.path.abspath(spec.origin)) < 248
+             ):
+                 return spec
+ 

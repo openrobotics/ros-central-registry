@@ -193,7 +193,7 @@ def add_version_to_metadata_json(metadata_json_path: Path, package_version: str)
     if package_version not in metadata["versions"]:
         metadata["versions"].append(package_version)
         metadata["versions"].sort(key=version_sort_key)
-        with open(metadata_json_path, "w") as f:
+        with open(metadata_json_path, "w", newline="\n") as f:
             json.dump(metadata, f, indent=4)
             f.write("\n")
 
@@ -250,7 +250,7 @@ def regenerate_integrity_hashes(module_dir: Path) -> None:
             for targ_file in sorted(targ_dir.rglob("*")):
                 if targ_file.is_file() and targ_file.name != "MODULE.bazel.lock":
                     rel_path = targ_file.relative_to(targ_dir)
-                    source[name][str(rel_path)] = calculate_integrity_hash_for_file(targ_file)
+                    source[name][rel_path.as_posix()] = calculate_integrity_hash_for_file(targ_file)
                     if name == "patches":
                         has_patches = True
 
@@ -260,7 +260,7 @@ def regenerate_integrity_hashes(module_dir: Path) -> None:
     else:
         source.pop("patch_strip", None)
 
-    with open(source_json_path, "w") as f:
+    with open(source_json_path, "w", newline="\n") as f:
         json.dump(source, f, indent=4)
         f.write("\n")
 
@@ -271,7 +271,7 @@ def patch_file_name_from_rel_path(rel_path: Path) -> str:
     "src__foo__c.patch". Must stay identical to the legacy scheme -- it's
     already load-bearing in every existing patches/ directory in modules/.
     """
-    path_file_name = str(rel_path).replace("/", "__").replace(".", "__")
+    path_file_name = rel_path.as_posix().replace("/", "__").replace(".", "__")
     return path_file_name + ".patch"
 
 
