@@ -39,6 +39,16 @@ def _soname_file(files, name):
     prefix = "lib{}.so.".format(name)
     matches = sorted([f for f in files if f.basename.startswith(prefix)], key = lambda f: len(f.basename))
     if not matches:
+        # Some libraries carry their API version in the name, which differs
+        # between distributions: `OpenEXR` is libOpenEXR-3_1.so.30 on one and
+        # libOpenEXR-3_3.so.32 on another.
+        versioned = "lib{}-".format(name)
+        matches = sorted([
+            f
+            for f in files
+            if f.basename.startswith(versioned) and ".so." in f.basename and f.basename[len(versioned)].isdigit()
+        ], key = lambda f: len(f.basename))
+    if not matches:
         fail("no {}* among {}".format(prefix, [f.short_path for f in files]))
     return matches[0]
 
@@ -57,6 +67,7 @@ def _rosdep_system_library_impl(ctx):
     for f in hdrs:
         root = _repo_root(f)
         roots[root] = True
+
         # Debian/Ubuntu multiarch headers live under usr/include/<triplet>/.
         idx = f.path.find("/usr/include/")
         if idx >= 0:
@@ -65,10 +76,20 @@ def _rosdep_system_library_impl(ctx):
             if first.endswith("-linux-gnu"):
                 multiarch_inc[root + "/usr/include/" + first] = True
     system_includes = [root + "/" + inc for root in roots for inc in ctx.attr.includes] + sorted(multiarch_inc.keys())
-    compilation_context = cc_common.create_compilation_context(
-        headers = depset(hdrs),
-        system_includes = depset(system_includes),
-        defines = depset(ctx.attr.defines),
+
+    # Compiled with no sources, only to get a compilation context that carries
+    # a module map: packages built with layering_check (the Gazebo modules)
+    # reject headers from a dependency that has none. The headers are textual,
+    # so a toolchain with header modules never compiles the system's headers.
+    compilation_context, _ = cc_common.compile(
+        name = ctx.label.name,
+        actions = ctx.actions,
+        feature_configuration = feature_configuration,
+        cc_toolchain = cc_toolchain,
+        textual_hdrs = hdrs,
+        system_includes = system_includes,
+        defines = ctx.attr.defines,
+        compilation_contexts = [d[CcInfo].compilation_context for d in ctx.attr.deps],
     )
 
     libs = ctx.files.shared_libraries
@@ -80,6 +101,27 @@ def _rosdep_system_library_impl(ctx):
             dynamic_library = _soname_file(libs, name),
         )
         for name in ctx.attr.libraries
+    ]
+
+    # Every shared library named lib<prefix>*, where the source has any: its
+    # soname file, the shortest of libfoo.so.N and libfoo.so.N.M.P.
+    by_library = {}
+    for f in libs:
+        stem, sep, _ = f.basename.partition(".so.")
+        if "test" in stem or "mock" in stem:
+            # Test helpers (Fedora's abseil-cpp-testing), some with a main().
+            continue
+        if sep and [p for p in ctx.attr.library_prefixes if stem.startswith("lib" + p)]:
+            if stem not in by_library or len(f.basename) < len(by_library[stem].basename):
+                by_library[stem] = f
+    libraries_to_link += [
+        cc_common.create_library_to_link(
+            actions = ctx.actions,
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            dynamic_library = by_library[stem],
+        )
+        for stem in sorted(by_library)
     ]
     statics = {f.basename: f for f in ctx.files.static_libraries}
     for name in ctx.attr.static_library_names:
@@ -152,6 +194,7 @@ cc_library facade and its cc_shared_library.""",
         ),
         "alwayslink": attr.bool(doc = "Link every object of the static libraries, as cc_library's alwayslink."),
         "libraries": attr.string_list(doc = "Shared library names to link: 'tinyxml2' links libtinyxml2.so.N."),
+        "library_prefixes": attr.string_list(doc = "Also link every shared library whose name starts with one of these, if the source has any: 'absl_' links each libabsl_*.so.N (what a libprotobuf built against Abseil needs beside it)."),
         "static_library_names": attr.string_list(doc = "Static library names to link: 'gtest' links libgtest.a."),
         "static_libraries": attr.label_list(allow_files = True, doc = "Static libraries, usually a -dev package's :libs."),
         "runtime_packages": attr.string_list(doc = "System packages that provide the libraries at runtime."),

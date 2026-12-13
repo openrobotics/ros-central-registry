@@ -31,6 +31,28 @@ import launch.logging
 from rcr_launch_guard import launch_process_guard
 
 
+def _join_python_path(entries):
+    """
+    Join sys.path-style entries for PYTHONPATH.
+
+    Windows caps a single environment variable at 32767 characters, which the
+    absolute runfiles paths of a large Bazel test easily exceed; fall back to
+    paths relative to the current directory there (child processes started
+    by launch inherit it).
+    """
+    entries = [p for p in entries if p]
+    joined = os.pathsep.join(entries)
+    if os.name == 'nt' and len(joined) >= 32767:
+        relative = []
+        for p in entries:
+            try:
+                relative.append(os.path.relpath(p))
+            except ValueError:  # different drive
+                relative.append(p)
+        joined = os.pathsep.join(relative)
+    return joined
+
+
 def _cleanup_log_symlinks(log_dir: str) -> None:
     """Remove symlinks in ROS_LOG_DIR so Bazel output validation succeeds."""
     if not os.path.isdir(log_dir):
@@ -167,7 +189,7 @@ def main(argv: List[Text] = sys.argv[1:]) -> int:
         os.path.realpath(sys.prefix),
         os.path.realpath(sys.base_prefix),
     )
-    os.environ['PYTHONPATH'] = os.pathsep.join(
+    os.environ['PYTHONPATH'] = _join_python_path(
         p for p in sys.path
         if p and not os.path.realpath(p).startswith(stdlib_prefixes)
         and '/lib/python' not in p.replace('\\', '/')

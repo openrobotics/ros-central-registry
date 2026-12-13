@@ -30,6 +30,14 @@ license(
     license_text = "LICENSE",
 )
 
+# Windows with the MinGW (GNU-driver) clang toolchain, as opposed to MSVC. A
+# strict specialization of @platforms//os:windows, so selects may list both.
+config_setting(
+    name = "windows_mingw",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {"@bazel_tools//tools/cpp:compiler": "clang"},
+)
+
 DEPENDENCIES = {
     "@rcpputils//:rcpputils": "@rcpputils//:rcpputils_library",
     "@rcutils//:rcutils": "@rcutils//:rcutils_library",
@@ -44,6 +52,12 @@ cc_library(
         "src/rmw_test_fixture_implementation.cpp",
     ],
     includes = ["src"],
+    # rmw_test_fixture_default.c uses Winsock (WSAStartup, ...) on Windows.
+    linkopts = select({
+        ":windows_mingw": ["-lws2_32"],
+        "@platforms//os:windows": ["ws2_32.lib"],
+        "//conditions:default": [],
+    }),
     local_defines = ros_local_defines() + [
         "DEFAULT_RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
         "RMW_TEST_FIXTURE_BUILDING_DLL",
@@ -80,14 +94,22 @@ cc_library(
         ":rmw_test_fixture_implementation_library",
         "@rmw_test_fixture//:rmw_test_fixture_library",
         "@rules_python//python/cc:current_py_cc_headers",
-    ],
+    ] + select({
+        # Extension modules must link the Python import library on Windows.
+        "@platforms//os:windows": ["@rules_python//python/cc:current_py_cc_libs"],
+        "//conditions:default": [],
+    }),
 )
 
 cc_shared_library(
     name = "rmw_test_fixture_implementation_py_ext",
     dynamic_deps = DEPENDENCIES.keys() + [":rmw_test_fixture_implementation"],
     exports_filter = ["//:__subpackages__"],
-    shared_lib_name = "rmw_test_fixture_implementation/_rmw_test_fixture_implementation.so",
+    shared_lib_name = select({
+        # Python only imports extension modules named *.pyd on Windows.
+        "@platforms//os:windows": "rmw_test_fixture_implementation/_rmw_test_fixture_implementation.pyd",
+        "//conditions:default": "rmw_test_fixture_implementation/_rmw_test_fixture_implementation.so",
+    }),
     user_link_flags = select({
         "@platforms//os:osx": [
             "-undefined",
@@ -153,7 +175,10 @@ cc_shared_library(
         ":rmw_test_fixture_implementation",
     ],
     exports_filter = ["//:__subpackages__"],
-    shared_lib_name = "_rmw_test_fixture_implementation.so",
+    shared_lib_name = select({
+        "@platforms//os:windows": "_rmw_test_fixture_implementation.pyd",
+        "//conditions:default": "_rmw_test_fixture_implementation.so",
+    }),
     user_link_flags = select({
         "@platforms//os:linux": ["-Wl,--no-as-needed"],
         "@platforms//os:osx": [

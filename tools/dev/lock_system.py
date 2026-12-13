@@ -238,25 +238,32 @@ _COMMON = "{http://linux.duke.edu/metadata/common}"
 _RPM = "{http://linux.duke.edu/metadata/rpm}"
 
 
-_RICH_WITH_RE = re.compile(
-    r"^\(\s*([^\s()]+)(?:\s*(?:[<>=!]+)\s*[^\s()]+)?\s+with\s+([^\s()]+)(?:\s*(?:[<>=!]+)\s*[^\s()]+)?\s*\)$"
-)
-
-
 def _parse_rpm_requirement(name: str) -> Optional[str]:
-    """Return the required capability name, or None to skip."""
+    """
+    The capability a `Requires` entry names, or None for one that is left out
+    of the closure: rpm's own rpmlib() features, and rich (boolean)
+    dependencies other than a version range. Fedora and RHEL write a range as
+    `(python3.14dist(pluggy) < 2~~ with python3.14dist(pluggy) >= 1.5)`: both
+    sides name one capability, which is what has to be installed. Conditional
+    forms (`if`, `unless`, `or`, `without`) are not evaluated.
+    """
     if name.startswith("rpmlib("):
         return None
-    if name.startswith("("):
-        # Fedora/RHEL Python RPMs express version ranges as rich `with` deps,
-        # e.g. `(python3.14dist(pluggy) < 2~~ with python3.14dist(pluggy) >= 1.5)`.
-        # Extract the capability name when both sides name the same capability;
-        # still skip conditional/boolean deps (`if`, `unless`, `or`, `without`).
-        m = _RICH_WITH_RE.match(name)
-        if m and m.group(1) == m.group(2):
-            return m.group(1)
+    if not name.startswith("("):
+        return name
+    if not name.endswith(")"):
         return None
-    return name
+    sides = name[1:-1].split(" with ")
+    if len(sides) < 2:
+        return None
+    capabilities = set()
+    for side in sides:
+        tokens = side.split()
+        # `capability` or `capability <op> <version>`, nothing else.
+        if len(tokens) not in (1, 3) or tokens[0].startswith("(") or (len(tokens) == 3 and not re.fullmatch(r"[<>=]+", tokens[1])):
+            return None
+        capabilities.add(tokens[0])
+    return capabilities.pop() if len(capabilities) == 1 else None
 
 
 def koji_url(koji: str, sourcerpm: str, arch: str, filename: str) -> Optional[str]:
@@ -370,7 +377,8 @@ def resolved_depends(pkg: Package, closure: Dict[str, Package]) -> List[str]:
 
 
 def render_lock(manifest: dict, closures: Dict[str, Dict[str, Package]],
-                base_image: Optional[dict] = None, rootfs: Optional[Dict[str, dict]] = None) -> str:
+                base_image: Optional[dict] = None, rootfs: Optional[Dict[str, dict]] = None,
+                protoc: Optional[dict] = None) -> str:
     test_packages = sorted(manifest.get("test_packages") or [])
     unknown = [p for p in test_packages if p not in manifest["packages"]]
     if unknown:
@@ -403,6 +411,9 @@ def render_lock(manifest: dict, closures: Dict[str, Dict[str, Package]],
         # The package (in `packages`) holding static qemu-user binaries, for running
         # a foreign architecture's root filesystem.
         "qemu": manifest.get("qemu", ""),
+        # The prebuilt protoc matching the source's libprotobuf ({"version",
+        # "archives": {cpu: {"url", "sha256"}}}), if the source locks protobuf.
+        "protoc": protoc or {},
         "packages": {
             arch: {
                 name: {
@@ -428,6 +439,51 @@ def _get(url: str) -> bytes:
     r = requests.get(url, timeout=600)
     r.raise_for_status()
     return r.content
+
+
+# ---------------------------------------------------------------------------
+# protoc: generated protobuf C++ has to match the libprotobuf it links, so each
+# source gets the upstream prebuilt protoc of its own protobuf version.
+# ---------------------------------------------------------------------------
+
+PROTOBUF_DEV_PACKAGES = ("libprotobuf-dev", "protobuf-devel")
+PROTOC_RELEASES = "https://github.com/protocolbuffers/protobuf/releases/download"
+# Bazel CPU name -> the architecture in protoc's release archive names.
+PROTOC_ARCHS = {"x86_64": "x86_64", "aarch64": "aarch_64"}
+
+
+def protoc_release(package_version: str) -> str:
+    """
+    The protoc release for a distribution's libprotobuf package version.
+    Protobuf dropped the leading major from protoc at 3.20 (3.21.12 is protoc
+    21.12, 6.33.5 is protoc 33.5); 3.19.6 and older are released under the
+    full version.
+    """
+    upstream = _split_version(package_version)[1]
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", upstream)
+    if not m:
+        raise ValueError(f"can't read a protobuf version from {package_version!r}")
+    major, minor, patch = int(m.group(1)), int(m.group(2)), m.group(3)
+    if major == 3 and minor < 20:
+        return ".".join(x for x in (str(major), str(minor), patch) if x is not None)
+    return ".".join(x for x in (str(minor), patch) if x is not None)
+
+
+def protobuf_version(closures: Dict[str, Dict[str, "Package"]]) -> Optional[str]:
+    """The libprotobuf development package's version, if the source locks one."""
+    versions = {p.version for closure in closures.values() for n, p in closure.items() if n in PROTOBUF_DEV_PACKAGES}
+    if len(versions) > 1:
+        raise ValueError(f"architectures disagree on the protobuf version: {sorted(versions)}")
+    return versions.pop() if versions else None
+
+
+def lock_protoc(package_version: str, fetch: Callable[[str], bytes]) -> dict:
+    release = protoc_release(package_version)
+    archives = {}
+    for cpu, arch in sorted(PROTOC_ARCHS.items()):
+        url = f"{PROTOC_RELEASES}/v{release}/protoc-{release}-linux-{arch}.zip"
+        archives[cpu] = {"url": url, "sha256": hashlib.sha256(fetch(url)).hexdigest()}
+    return {"version": release, "archives": archives}
 
 
 # ---------------------------------------------------------------------------
@@ -638,7 +694,9 @@ def lock_platform(path: Path) -> Tuple[str, List[str]]:
                 uv_compile(src, pip_lock, str(manifest["python"]), f"bazel run //tools/dev:lock_system -- {path.stem}")
     elif pip_lock.exists():
         pip_lock.unlink()
-    return render_lock(manifest, closures, base_image, rootfs), problems
+    protobuf = protobuf_version(closures)
+    protoc = lock_protoc(protobuf, _get) if protobuf else None
+    return render_lock(manifest, closures, base_image, rootfs, protoc), problems
 
 
 def lock_distro(pyproject: Path, repo_root: Path) -> Path:

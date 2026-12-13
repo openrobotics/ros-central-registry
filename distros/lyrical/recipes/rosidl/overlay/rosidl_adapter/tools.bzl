@@ -154,6 +154,12 @@ def generate_sources(
             substitutions = {
                 "@PROJECT_NAME@": package_name,
                 "@PROJECT_NAME_UPPER@": package_name.upper(),
+                # The generated C code is also linked statically (e.g. into
+                # tests and Python modules), where a dllimport declaration has
+                # nothing to bind to. Functions resolve either way without it.
+                "__attribute__ ((dllimport))": "",
+                "__attribute__((dllimport))": "",
+                "__declspec(dllimport)": "",
             },
         )
         output_hdrs.append(output_c_visibility_control_h)
@@ -188,6 +194,10 @@ ROSIDL_COMMON_ATTRS = {
     # libraries are linked with cc_common.link, which does not add it.
     "_rosidl_link_extra_lib": attr.label(
         default = Label("@bazel_tools//tools/cpp:link_extra_lib"),
+        providers = [CcInfo],
+    ),
+    "_rosidl_py_cc_libs": attr.label(
+        default = Label("@rules_python//python/cc:current_py_cc_libs"),
         providers = [CcInfo],
     ),
 }
@@ -342,9 +352,11 @@ def rosidl_is_windows(cc_toolchain):
     return "windows" in system or "mingw" in system
 
 def rosidl_shared_library_name(stem, cc_toolchain):
-    """Platform file name of a shared library: lib<stem>.so / lib<stem>.dylib / <stem>.dll."""
+    """Platform file name of a shared library: lib<stem>.so / lib<stem>.dylib / [lib]<stem>.dll."""
     if rosidl_is_windows(cc_toolchain):
-        return stem + ".dll"
+        # MSVC names DLLs <stem>.dll; MinGW toolchains use lib<stem>.dll.
+        prefix = "" if cc_toolchain.compiler in ("msvc-cl", "clang-cl") else "lib"
+        return prefix + stem + ".dll"
     return "lib" + stem + (".dylib" if rosidl_is_darwin(cc_toolchain) else ".so")
 
 def rosidl_whole_archive(ctx, feature_configuration, cc_toolchain, library):
@@ -453,6 +465,9 @@ def rosidl_link_shared_library(
         ]),
         user_link_flags = depset(user_link_flags),
     )
+    extra_linking_contexts = [ctx.attr._rosidl_link_extra_lib[CcInfo].linking_context]
+    if allow_undefined_symbols and rosidl_is_windows(cc_toolchain) and hasattr(ctx.attr, "_rosidl_py_cc_libs"):
+        extra_linking_contexts.append(ctx.attr._rosidl_py_cc_libs[CcInfo].linking_context)
     linking_outputs = cc_common.link(
         name = name,
         actions = ctx.actions,
@@ -464,8 +479,7 @@ def rosidl_link_shared_library(
             cc_common.create_linking_context(
                 linker_inputs = depset([own_input] + linker_inputs, order = "topological"),
             ),
-            ctx.attr._rosidl_link_extra_lib[CcInfo].linking_context,
-        ],
+        ] + extra_linking_contexts,
     )
     lib_to_link = linking_outputs.library_to_link
     library = lib_to_link.resolved_symlink_dynamic_library or lib_to_link.dynamic_library

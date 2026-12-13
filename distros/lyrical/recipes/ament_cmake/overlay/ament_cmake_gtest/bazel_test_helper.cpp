@@ -70,7 +70,13 @@ int initialize_test_environment()
   if (test_tmpdir) {
     setenv("ROS_HOME", test_tmpdir, 1);
     setenv("TMPDIR", test_tmpdir, 1);
+#if defined(_WIN32)
+    // Native Windows code finds the home directory via USERPROFILE and
+    // treats HOME as a user override (e.g. rcutils_get_home_dir()).
+    setenv("USERPROFILE", test_tmpdir, 1);
+#else
     setenv("HOME", test_tmpdir, 1);
+#endif
   }
   return 0;
 }

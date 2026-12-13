@@ -526,8 +526,9 @@ def plan_layers(
 def fetch_ros2_repos_urls(distro: str) -> Set[str]:
     """Normalized repository URLs from ros2/ros2's `<distro>/ros2.repos`."""
     url = ROS2_REPOS_URL.format(distro=distro)
-    with urllib.request.urlopen(url, timeout=30) as resp:
-        data = yaml.safe_load(resp.read().decode("utf-8"))
+    resp = requests.get(url, timeout=30)
+    resp.raise_for_status()
+    data = yaml.safe_load(resp.text)
     repos = (data or {}).get("repositories") or {}
     return {
         v["url"].rstrip("/").removesuffix(".git").lower()

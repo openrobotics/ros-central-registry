@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:36 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ .../process_execution_helpers_windows.hpp     | 29 +++++++++++++++++++
+ .../test/rosbag2_transport/test_play.cpp      |  6 ++++
+ .../test_play_publish_clock.cpp               |  7 +++++
+ 3 files changed, 42 insertions(+)
+
+diff --git a/rosbag2_test_common/include/rosbag2_test_common/process_execution_helpers_windows.hpp b/rosbag2_test_common/include/rosbag2_test_common/process_execution_helpers_windows.hpp
+index eb840c481d56d1656bf78a32fc6030b82b66629c..fcb36e21d8eff1edc8aa04c1d9c325abba7f021f 100644
+--- a/rosbag2_test_common/include/rosbag2_test_common/process_execution_helpers_windows.hpp
++++ b/rosbag2_test_common/include/rosbag2_test_common/process_execution_helpers_windows.hpp
+@@ -61,6 +61,33 @@ void close_process_handles(const PROCESS_INFORMATION & process)
+   CloseHandle(process.hThread);
+ }
+ 
++/// Under Bazel the `ros2` CLI is not installed on PATH: it is the
++/// @ros2bag//:ros2 py_binary in the runfiles' ros2bag+ directory (ros2.exe, a
++/// launcher next to its bootstrap script). Put that directory first on PATH so
++/// CreateProcess() resolves `ros2`, and anchor a relative AMENT_PREFIX_PATH
++/// ("."), since commands may run in another working directory. Mirrors the
++/// Unix helpers.
++inline void prepare_ros2_environment()
++{
++  char cwd[MAX_PATH];
++  if (_getcwd(cwd, MAX_PATH) == nullptr) {
++    return;
++  }
++  const char * test_srcdir = getenv("TEST_SRCDIR");
++  const std::string ros2bag_dir = test_srcdir != nullptr ?
++    std::string(test_srcdir) + "/ros2bag+" :
++    std::string(cwd) + "/../ros2bag+";
++  const char * path = getenv("PATH");
++  const std::string current_path = path != nullptr ? path : "";
++  if (current_path.rfind(ros2bag_dir + ";", 0) != 0) {
++    _putenv_s("PATH", (ros2bag_dir + ";" + current_path).c_str());
++  }
++  const char * ament_prefix_path = getenv("AMENT_PREFIX_PATH");
++  if (ament_prefix_path != nullptr && std::string(ament_prefix_path) == ".") {
++    _putenv_s("AMENT_PREFIX_PATH", cwd);
++  }
++}
++
+ void const_char_to_tchar(const char * source, TCHAR * destination)
+ {
+   size_t length = strlen(source);
+@@ -69,6 +96,7 @@ void const_char_to_tchar(const char * source, TCHAR * destination)
+ 
+ int execute_and_wait_until_completion(const std::string & command, const std::string & path)
+ {
++  prepare_ros2_environment();
+   TCHAR * command_char = new TCHAR[strlen(command.c_str()) + 1];
+   const_char_to_tchar(command.c_str(), command_char);
+ 
+@@ -91,6 +119,7 @@ ProcessHandle start_execution(const std::string & command)
+   info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+   SetInformationJobObject(h_job, JobObjectExtendedLimitInformation, &info, sizeof(info));
+ 
++  prepare_ros2_environment();
+   TCHAR * command_char = new TCHAR[strlen(command.c_str()) + 1];
+   const_char_to_tchar(command.c_str(), command_char);
+ 
+diff --git a/rosbag2_transport/test/rosbag2_transport/test_play.cpp b/rosbag2_transport/test/rosbag2_transport/test_play.cpp
+index e40a1bc4cc6dc5dab0d42f6d05ec8c8f9fc431c1..ea6556cd4762607e955453a39a1b81d46b434916 100644
+--- a/rosbag2_transport/test/rosbag2_transport/test_play.cpp
++++ b/rosbag2_transport/test/rosbag2_transport/test_play.cpp
+@@ -863,7 +863,13 @@ TEST_F(RosBag2PlayTestFixture, high_freq_topics_does_not_starve_in_multibag_play
+   }
+   // Verify the time intervals between published messages per topic
+   // Allow for a tolerance of high_freq_topic_period_ms / 2 = 10 ms
++#ifdef _WIN32
++  // Sleeps on Windows round up to the system timer resolution (15.625 ms by
++  // default), which shifts individual publish times by up to one tick.
++  const rcutils_duration_value_t tolerance_ms = high_freq_topic_period_ms / 2 + 16;
++#else
+   const rcutils_duration_value_t tolerance_ms = high_freq_topic_period_ms / 2;  // 10 ms;
++#endif
+   for (const auto & [topic_name, published_msgs] : published_msgs_per_topic) {
+     if (topic_name == high_freq_topic1_name) {
+       // High frequency topic, expect messages to be published at intervals of about
+diff --git a/rosbag2_transport/test/rosbag2_transport/test_play_publish_clock.cpp b/rosbag2_transport/test/rosbag2_transport/test_play_publish_clock.cpp
+index b16ad1be0af2455c5b7763c19e8eb63c2a4ca5d2..037c10af8eaf7f1aab68577ea1a01f2161ab6a2d 100644
+--- a/rosbag2_transport/test/rosbag2_transport/test_play_publish_clock.cpp
++++ b/rosbag2_transport/test/rosbag2_transport/test_play_publish_clock.cpp
+@@ -97,8 +97,15 @@ public:
+       // Only check time deltas between messages when publishing at fixed rate
+       const auto expect_clock_delta =
+         period_for_frequency(play_options_.clock_publish_frequency) * play_options_.rate;
++#ifdef _WIN32
++      // Windows' default timer resolution (~15.6ms) alone can push a 50ms
++      // period past the 30% tolerance.
++      const auto allowed_error = static_cast<rcutils_duration_value_t>(
++        expect_clock_delta * error_tolerance_) + RCUTILS_MS_TO_NS(16);
++#else
+       const auto allowed_error = static_cast<rcutils_duration_value_t>(
+         expect_clock_delta * error_tolerance_);
++#endif
+       // On Windows, publishing seems to take time to "warm up", ignore the first couple messages
+       const auto start_message = 2;
+       for (size_t i = start_message; i < expected_clock_messages_ - 1; i++) {

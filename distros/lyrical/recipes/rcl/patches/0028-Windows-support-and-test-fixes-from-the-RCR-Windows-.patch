@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:31 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ rcl/test/rcl/test_security.cpp     |  8 +++---
+ rcl/test/rcl/test_service.cpp      | 40 +++++++++++++++++++++++++-----
+ rcl/test/rcl/test_subscription.cpp | 33 ++++++++++++++++++------
+ 3 files changed, 64 insertions(+), 17 deletions(-)
+
+diff --git a/rcl/test/rcl/test_security.cpp b/rcl/test/rcl/test_security.cpp
+index 8d7891622111c98d4e396aca730550aa57f29e00..2e8c59e1b29f5ec92d19f8b2400fd32ae8b1f892 100644
+--- a/rcl/test/rcl/test_security.cpp
++++ b/rcl/test/rcl/test_security.cpp
+@@ -163,7 +163,7 @@ TEST_F(TestGetSecureRoot, successScenarios_local_root_enclave) {
+ 
+   secure_root = rcl_get_secure_root("/", &allocator);
+   ASSERT_NE(nullptr, secure_root);
+-  snprintf(tmp_val, 1024, "%s%s/%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves");
++  snprintf(tmp_val, 1024, "%s%s" PATH_SEPARATOR "%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves");
+   ASSERT_STREQ(tmp_val, secure_root);
+ }
+ 
+@@ -203,7 +203,7 @@ TEST_F(TestGetSecureRoot, nodeSecurityEnclaveOverride_validEnclave) {
+   putenv_wrapper(ROS_SECURITY_ENCLAVE_OVERRIDE "=" TEST_ENCLAVE_ABSOLUTE);
+   root_path = rcl_get_secure_root(
+     "name shouldn't matter", &allocator);
+-  snprintf(tmp_val, 1024, "%s%s/%s/%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves", TEST_ENCLAVE);
++  snprintf(tmp_val, 1024, "%s%s" PATH_SEPARATOR "%s" PATH_SEPARATOR "%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves", TEST_ENCLAVE);
+   ASSERT_STREQ(tmp_val, root_path);
+ }
+ 
+@@ -245,7 +245,7 @@ TEST_F(TestGetSecureRoot, test_get_security_options) {
+     "doesn't matter at all", &allocator, &options);
+   ASSERT_EQ(RMW_RET_OK, ret) << rmw_get_error_string().str;
+   EXPECT_EQ(RMW_SECURITY_ENFORCEMENT_ENFORCE, options.enforce_security);
+-  snprintf(tmp_val, 1024, "%s%s/%s/%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves", TEST_ENCLAVE_MULTIPLE_TOKENS_DIR);
++  snprintf(tmp_val, 1024, "%s%s" PATH_SEPARATOR "%s" PATH_SEPARATOR "%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves", TEST_ENCLAVE_MULTIPLE_TOKENS_DIR);
+   EXPECT_STREQ(tmp_val, options.security_root_path);
+   EXPECT_EQ(RMW_RET_OK, rmw_security_options_fini(&options, &allocator));
+ 
+@@ -258,7 +258,7 @@ TEST_F(TestGetSecureRoot, test_get_security_options) {
+     TEST_ENCLAVE_ABSOLUTE, &allocator, &options);
+   ASSERT_EQ(RMW_RET_OK, ret) << rmw_get_error_string().str;
+   EXPECT_EQ(RMW_SECURITY_ENFORCEMENT_ENFORCE, options.enforce_security);
+-  snprintf(tmp_val, 1024, "%s%s/%s/%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves", TEST_ENCLAVE);
++  snprintf(tmp_val, 1024, "%s%s" PATH_SEPARATOR "%s" PATH_SEPARATOR "%s", resources_path, TEST_SECURITY_DIRECTORY_RESOURCES_DIR_NAME, "enclaves", TEST_ENCLAVE);
+   EXPECT_STREQ(tmp_val, options.security_root_path);
+   EXPECT_EQ(RMW_RET_OK, rmw_security_options_fini(&options, &allocator));
+ }
+diff --git a/rcl/test/rcl/test_service.cpp b/rcl/test/rcl/test_service.cpp
+index 0cec289f1013bda9b9050a544e0f35d1063ef9ff..17101f1ed3b920778d8a5857536c11a9f49aa527 100644
+--- a/rcl/test/rcl/test_service.cpp
++++ b/rcl/test/rcl/test_service.cpp
+@@ -14,8 +14,11 @@
+ 
+ #include <gtest/gtest.h>
+ 
++#include <string>
++
+ #include "rcl/service.h"
+ #include "rcl/rcl.h"
++#include "rmw/rmw.h"
+ 
+ #include "test_msgs/srv/basic_types.h"
+ 
+@@ -27,6 +30,19 @@
+ #include "./allocator_testing_utils.h"
+ #include "../mocking_utils/patch.hpp"
+ 
++// Upstream's test/CMakeLists.txt leaves RMW_TIMESTAMPS_SUPPORTED undefined for
++// rmw_connextdds on Windows, which reports zero message timestamps there. The
++// RMW is chosen when the test runs rather than when it is built here, so make
++// the same choice at run time.
++static bool rmw_timestamps_supported()
++{
++#ifdef _WIN32
++  return std::string(rmw_get_implementation_identifier()).find("rmw_connextdds") != 0;
++#else
++  return true;
++#endif
++}
++
+ class TestServiceFixture : public ::testing::Test
+ {
+ public:
+@@ -182,9 +198,16 @@ TEST_F(TestServiceFixture, test_service_nominal) {
+     EXPECT_EQ(1, service_request.uint8_value);
+     EXPECT_EQ(2UL, service_request.uint32_value);
+ #ifdef RMW_TIMESTAMPS_SUPPORTED
+-    EXPECT_GE(header.source_timestamp, (start_timestamp / 1000) * 1000);
+-    EXPECT_GE(header.received_timestamp, (start_timestamp / 1000) * 1000);
+-    EXPECT_GE(header.received_timestamp, header.source_timestamp);
++    if (rmw_timestamps_supported()) {
++      // Timestamps may be truncated to microseconds (FastDDS), and rmw_connextdds
++      // can land a nanosecond below that, so allow one microsecond.
++      EXPECT_GE(header.source_timestamp, (start_timestamp / 1000 - 1) * 1000);
++      EXPECT_GE(header.received_timestamp, (start_timestamp / 1000 - 1) * 1000);
++      EXPECT_GE(header.received_timestamp, header.source_timestamp);
++    } else {
++      EXPECT_EQ(0u, header.source_timestamp);
++      EXPECT_EQ(0u, header.received_timestamp);
++    }
+ #else
+     EXPECT_EQ(0u, header.source_timestamp);
+     EXPECT_EQ(0u, header.received_timestamp);
+@@ -209,9 +232,14 @@ TEST_F(TestServiceFixture, test_service_nominal) {
+   EXPECT_EQ(client_response.uint64_value, 3ULL);
+   EXPECT_EQ(header.request_id.sequence_number, 1);
+ #ifdef RMW_TIMESTAMPS_SUPPORTED
+-  EXPECT_GE(header.source_timestamp, (start_timestamp / 1000) * 1000);
+-  EXPECT_GE(header.received_timestamp, (start_timestamp / 1000) * 1000);
+-  EXPECT_GE(header.received_timestamp, header.source_timestamp);
++  if (rmw_timestamps_supported()) {
++    EXPECT_GE(header.source_timestamp, (start_timestamp / 1000 - 1) * 1000);
++    EXPECT_GE(header.received_timestamp, (start_timestamp / 1000 - 1) * 1000);
++    EXPECT_GE(header.received_timestamp, header.source_timestamp);
++  } else {
++    EXPECT_EQ(0u, header.source_timestamp);
++    EXPECT_EQ(0u, header.received_timestamp);
++  }
+ #else
+   EXPECT_EQ(0u, header.source_timestamp);
+   EXPECT_EQ(0u, header.received_timestamp);
+diff --git a/rcl/test/rcl/test_subscription.cpp b/rcl/test/rcl/test_subscription.cpp
+index fdffa553f575d347e5ae35accb561cf0a3c1fc99..2b502156693672c0ef07475046cb98fffdce2a6d 100644
+--- a/rcl/test/rcl/test_subscription.cpp
++++ b/rcl/test/rcl/test_subscription.cpp
+@@ -41,6 +41,19 @@
+ #include "./allocator_testing_utils.h"
+ #include "../mocking_utils/patch.hpp"
+ 
++// Upstream's test/CMakeLists.txt leaves RMW_TIMESTAMPS_SUPPORTED undefined for
++// rmw_connextdds on Windows, which reports zero message timestamps there. The
++// RMW is chosen when the test runs rather than when it is built here, so make
++// the same choice at run time.
++static bool rmw_timestamps_supported()
++{
++#ifdef _WIN32
++  return std::string(rmw_get_implementation_identifier()).find("rmw_connextdds") != 0;
++#else
++  return true;
++#endif
++}
++
+ class TestSubscriptionFixture : public ::testing::Test
+ {
+ public:
+@@ -323,13 +336,19 @@ TEST_F(TestSubscriptionFixture, test_subscription_nominal) {
+     ASSERT_EQ(RCL_RET_OK, ret) << rcl_get_error_string().str;
+     ASSERT_EQ(42, msg.int64_value);
+   #ifdef RMW_TIMESTAMPS_SUPPORTED
+-    EXPECT_NE(0u, message_info.source_timestamp);
+-    // FastDDS Time_t::now() truncates timestamps to microsecond (1000 ns) resolution.
+-    EXPECT_TRUE((pre_publish_time / 1000) * 1000 <= message_info.source_timestamp) <<
+-      pre_publish_time << " > " << message_info.source_timestamp;
+-    EXPECT_NE(0u, message_info.received_timestamp);
+-    EXPECT_TRUE((pre_publish_time / 1000) * 1000 <= message_info.received_timestamp);
+-    EXPECT_TRUE(message_info.source_timestamp <= message_info.received_timestamp);
++    if (rmw_timestamps_supported()) {
++      EXPECT_NE(0u, message_info.source_timestamp);
++      // FastDDS Time_t::now() truncates timestamps to microsecond (1000 ns) resolution,
++      // and rmw_connextdds can land a nanosecond below that, so allow one microsecond.
++      EXPECT_TRUE((pre_publish_time / 1000 - 1) * 1000 <= message_info.source_timestamp) <<
++        pre_publish_time << " > " << message_info.source_timestamp;
++      EXPECT_NE(0u, message_info.received_timestamp);
++      EXPECT_TRUE((pre_publish_time / 1000 - 1) * 1000 <= message_info.received_timestamp);
++      EXPECT_TRUE(message_info.source_timestamp <= message_info.received_timestamp);
++    } else {
++      EXPECT_EQ(0u, message_info.source_timestamp);
++      EXPECT_EQ(0u, message_info.received_timestamp);
++    }
+   #else
+     EXPECT_EQ(0u, message_info.source_timestamp);
+     EXPECT_EQ(0u, message_info.received_timestamp);

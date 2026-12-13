@@ -16,9 +16,14 @@ load("@rosdep//cc:defs.bzl", "collect_transitive_dynamic_deps")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 
 def class_loader_plugin(name, dynamic_deps = [], **kwargs):
+    target_compatible_with = select({
+        Label("//:windows_dynamic_mode_off"): ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    })
     cc_library(
         name = "{0}_library".format(name),
         alwayslink = True,
+        target_compatible_with = target_compatible_with,
         **kwargs
     )
     collect_transitive_dynamic_deps(
@@ -30,4 +35,5 @@ def class_loader_plugin(name, dynamic_deps = [], **kwargs):
         exports_filter = ["{0}_library".format(name)],
         deps = ["{0}_library".format(name)],
         dynamic_deps = ["{0}_transitive_dynamic_deps".format(name)],
+        target_compatible_with = target_compatible_with,
     )

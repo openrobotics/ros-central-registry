@@ -169,8 +169,8 @@ _EXPORTED_LIBRARY_KINDS = ["rosidl_generator_c", "rosidl_typesupport_c", "rosidl
 # Python typesupport module -> bundled libraries it links against.
 _PY_MODULE_LIB_DEPS = {
     "rosidl_typesupport_c": ["rosidl_generator_py", "rosidl_typesupport_c", "rosidl_generator_c"],
-    "rosidl_typesupport_fastrtps_c": ["rosidl_typesupport_fastrtps_c", "rosidl_generator_c"],
-    "rosidl_typesupport_introspection_c": ["rosidl_typesupport_introspection_c", "rosidl_generator_c"],
+    "rosidl_typesupport_fastrtps_c": ["rosidl_typesupport_fastrtps_c", "rosidl_typesupport_c", "rosidl_generator_c"],
+    "rosidl_typesupport_introspection_c": ["rosidl_typesupport_introspection_c", "rosidl_typesupport_c", "rosidl_generator_c"],
 }
 
 def _dependency_label(dependency, target):

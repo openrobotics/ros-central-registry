@@ -38,7 +38,7 @@ TEMPLATES = os.path.join(HERE, "templates")
 
 
 def _render(template, subs):
-    with open(os.path.join(TEMPLATES, template)) as f:
+    with open(os.path.join(TEMPLATES, template), encoding="utf-8") as f:
         content = f.read()
     for key, value in subs.items():
         content = content.replace("@%s@" % key, value)
@@ -51,7 +51,7 @@ def _write(out, rel, content):
     assert rel.startswith("share/"), rel
     path = os.path.join(out, rel[len("share/"):])
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(content)
 
 
@@ -320,7 +320,7 @@ def generate_egg_info(spec, pkg, out, setup_cfg=None):
     pyver = spec.get("pyver", "python3").replace("python", "")
     egg = os.path.join(out, "%s-%s-py%s.egg-info" % (name, pkg["version"], pyver))
     os.makedirs(egg, exist_ok=True)
-    with open(os.path.join(egg, "PKG-INFO"), "w") as f:
+    with open(os.path.join(egg, "PKG-INFO"), "w", encoding="utf-8") as f:
         f.write("Metadata-Version: 2.1\nName: %s\nVersion: %s\n" % (name, pkg["version"]))
         if pkg.get("description"):
             f.write("Summary: %s\n" % pkg["description"])
@@ -328,17 +328,17 @@ def generate_egg_info(spec, pkg, out, setup_cfg=None):
             f.write("Maintainer: %s\n" % pkg["maintainer"])
         if pkg.get("license"):
             f.write("License: %s\n" % pkg["license"])
-    with open(os.path.join(egg, "dependency_links.txt"), "w") as f:
+    with open(os.path.join(egg, "dependency_links.txt"), "w", encoding="utf-8") as f:
         f.write("\n")
-    with open(os.path.join(egg, "top_level.txt"), "w") as f:
+    with open(os.path.join(egg, "top_level.txt"), "w", encoding="utf-8") as f:
         f.write("".join("%s\n" % t for t in spec.get("python_top_level", [])))
-    with open(os.path.join(egg, "SOURCES.txt"), "w") as f:
+    with open(os.path.join(egg, "SOURCES.txt"), "w", encoding="utf-8") as f:
         f.write("package.xml\nsetup.py\n")
     entry_groups = {}
     if setup_cfg and os.path.exists(setup_cfg):
         cfg = configparser.ConfigParser()
         cfg.optionxform = str
-        cfg.read(setup_cfg)
+        cfg.read(setup_cfg, encoding="utf-8")
         if cfg.has_section("options.entry_points"):
             for group, raw_val in cfg.items("options.entry_points"):
                 lines = [ln.strip() for ln in raw_val.splitlines() if ln.strip()]
@@ -352,7 +352,7 @@ def generate_egg_info(spec, pkg, out, setup_cfg=None):
             if line not in entry_groups["console_scripts"]:
                 entry_groups["console_scripts"].append(line)
     if entry_groups:
-        with open(os.path.join(egg, "entry_points.txt"), "w") as f:
+        with open(os.path.join(egg, "entry_points.txt"), "w", encoding="utf-8") as f:
             for group, lines in entry_groups.items():
                 f.write("[%s]\n" % group)
                 for ln in lines:
@@ -368,7 +368,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--egg-info-out", required=False)
     args = parser.parse_args()
-    with open(args.spec) as f:
+    with open(args.spec, encoding="utf-8") as f:
         spec = json.load(f)
     if args.package_xml:
         pkg = parse_package_xml(args.package_xml)

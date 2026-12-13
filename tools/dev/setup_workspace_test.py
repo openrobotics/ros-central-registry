@@ -42,6 +42,17 @@ class TestRender(unittest.TestCase):
         self.assertIn('register_toolchains("@llvm//toolchain:all")', text)
         self.assertNotIn("include(", sw.render_module({}, {}, {}, overrides=False))
 
+    def test_render_module_vendored_and_proto_toolchains(self):
+        text = sw.render_module({}, {"rosdep-shim-zlib": "../distros/rosdep/shims/zlib"}, {}, overrides=True,
+                                vendored=True, proto_toolchains=True)
+        self.assertIn('include("//:vendored.MODULE.bazel")', text)
+        self.assertIn('local_path_override(module_name = "rosdep-shim-zlib", path = "../distros/rosdep/shims/zlib")',
+                      text)
+        self.assertIn('register_toolchains("@rosdep-protobuf-dev//toolchains:all")', text)
+        plain = sw.render_module({}, {}, {}, overrides=True)
+        self.assertNotIn("vendored.MODULE.bazel", plain)
+        self.assertNotIn("rosdep-protobuf-dev", plain)
+
     def test_bazelrc_uses_absolute_registries_and_layer_configs(self):
         text = sw.render_bazelrc("lyrical", ["ros_core", "ros_base"], "/tmp", Path("/repo"))
         self.assertIn("common:portable --@rosdep//:linkage=static", text)
@@ -56,6 +67,8 @@ class TestRender(unittest.TestCase):
         text = sw.render_bazelrc("lyrical", ["ros_core"], "/tmp", Path("/repo"), ["ubuntu-resolute"])
         self.assertIn("common:ubuntu-resolute-x86_64 --platforms=@rosdep//platforms:ubuntu-resolute-x86_64", text)
         self.assertIn("common:ubuntu-resolute-aarch64 --platforms=@rosdep//platforms:ubuntu-resolute-aarch64", text)
+        # The source's own protoc release is accepted.
+        self.assertIn("common:ubuntu-resolute-x86_64 --@protobuf//bazel/flags:allow_nonstandard_protoc", text)
 
     def test_containers_run_tests_on_both_cpus(self):
         text = sw.render_dep_source_configs(["ubuntu-resolute", "rhel-10"], host="x86_64",

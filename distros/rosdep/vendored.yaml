@@ -1,0 +1,113 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The BCR modules that ROS *_vendor packages wrap. `bazel run
+# //tools/dev:vendor_shims` points their third-party dependencies at the rosdep
+# proxies (see that tool), so they build against the dependency source's
+# libraries like every other package. After changing this file, run it again.
+
+# Vendored module -> the version every workspace uses.
+modules:
+  # Libraries without a rosdep proxy that the vendored modules link, and that
+  # use proxied libraries themselves.
+  cppzmq: 4.10.0.bcr.2
+  freeimage: 3.19.10.bcr.6
+  freetype: 2.14.1.bcr.1.rcr.0
+  # Qt, still built from the BCR for every source; patched for libstdc++ 16.
+  qtbase: 6.10.2.rcr.0
+  # DART's ODE collision detector; patched so its bundled libccd stays private.
+  ode: 0.16.6.bcr.2
+  # The vendored modules.
+  dartsim: 6.13.2.bcr.3
+  gz-common: 7.4.0.rcr.0
+  gz-fuel-tools: 11.0.0.bcr.1
+  gz-gui: 10.0.0.rcr.0
+  gz-math: 9.3.0
+  gz-msgs: 12.0.2
+  gz-physics: 9.5.2
+  gz-plugin: 4.0.0.bcr.1
+  gz-rendering: 10.0.2.rcr.0
+  gz-sensors: 10.1.1
+  gz-sim: 10.5.0.rcr.0
+  gz-tools: 2.0.3.rcr.1
+  gz-transport: 15.1.0
+  gz-utils: 4.0.0.bcr.1
+  sdformat: 16.1.0.rcr.0
+
+# Dependencies that stay on the BCR module even though a proxy wraps them.
+keep:
+  # Only the vendored modules' own tests use it.
+  - googletest
+  # gz-physics and DART build against Bullet's double-precision targets, which
+  # the bullet proxy doesn't offer; the distributions ship single precision.
+  - bullet
+
+# The same, for one vendored module only: module -> dependencies it keeps.
+keep_in:
+  # FreeImage uses libjpeg-turbo's transform helper (transupp), which
+  # distributions don't install; it keeps its own libjpeg-turbo.
+  freeimage:
+    - libjpeg_turbo
+  # Their GUI libraries link the BCR-built Qt, which brings the BCR zlib with
+  # it, and export that zlib by repository name. Until Qt comes through rosdep
+  # proxies too, the name has to keep meaning the BCR module.
+  gz-gui:
+    - zlib
+  # Until Qt comes through rosdep proxies, it keeps the BCR libraries it is
+  # built with.
+  qtbase:
+    - dbus
+    - libjpeg_turbo
+    - libpng
+    - openssl
+    - zlib
+  gz-sim:
+    - zlib
+
+# Hand-written patches (in distros/rosdep/patches/) applied after the generated
+# MODULE.bazel one: vendored module -> patch files.
+patches:
+  # Generates its C++ message code with the proto toolchain's protoc (the one
+  # that matches the dependency source's libprotobuf), not always the BCR one.
+  gz-msgs:
+    - gz-msgs.protoc-from-toolchain.patch
+  ode:
+    - ode.private-libccd.patch
+  qtbase:
+    - qtbase.libstdcxx-16-unordered.patch
+  gz-sim:
+    - gz-sim.gui-client-shared-libraries.patch
+
+# The shared library that goes with a library facade, where it isn't the
+# proxy's own target of the same name: proxy target -> shared library.
+shared:
+  "@rosdep-protobuf//:protobuf_library": "@rosdep-protobuf-dev//:protobuf"
+  "@rosdep-protobuf//:protobuf_lite_library": "@rosdep-protobuf-dev//:protobuf"
+  "@rosdep-protobuf//:json_util_library": "@rosdep-protobuf-dev//:protobuf"
+  "@rosdep-protobuf//:differencer_library": "@rosdep-protobuf-dev//:protobuf"
+  "@rosdep-protobuf//:io_library": "@rosdep-protobuf-dev//:protobuf"
+
+# Labels the vendored modules use that no proxy alias names:
+# BCR module -> {label within it ("" is the module's default target) -> target}.
+aliases:
+  # Build tools and .proto files, the same for every dependency source (the
+  # proto toolchain picks the protoc that matches the source's libprotobuf).
+  libzmq:
+    # cppzmq's headers wrap libzmq's; whatever uses them links libzmq.
+    ":libzmq_headers_only": "@rosdep-python3-zmq//:zmq_library"
+  protobuf:
+    ":protoc": "@protobuf//:protoc"
+    ":any_proto": "@protobuf//:any_proto"
+  eigen:
+    "": "@rosdep-eigen//:eigen"

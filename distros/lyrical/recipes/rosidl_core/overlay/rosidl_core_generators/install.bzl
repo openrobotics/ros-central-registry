@@ -184,6 +184,7 @@ RosidlBundledLibraryInfo = provider(
         "package_name": "ROS package name",
         "library": "File: the shared library (None for header-only kinds)",
         "linker_input": "LinkerInput to dynamically link against the library (None for header-only kinds)",
+        "transitive_linker_inputs": "depset[LinkerInput] of this library and its transitive py_deps",
         "dep_packages": "list of interface package names this kind's code depends on",
     },
 )
@@ -283,28 +284,30 @@ def shared_library_name(package_name, kind, cc_toolchain):
         cc_toolchain: the C++ toolchain, to pick the platform suffix.
 
     Returns:
-        lib<pkg>__<kind>.so / lib<pkg>__<kind>.dylib / <pkg>__<kind>.dll
+        lib<pkg>__<kind>.so / lib<pkg>__<kind>.dylib / [lib]<pkg>__<kind>.dll
     """
     if _is_windows(cc_toolchain):
-        return "{}__{}.dll".format(package_name, kind)
+        # MSVC names DLLs <name>.dll; MinGW toolchains use lib<name>.dll.
+        prefix = "" if cc_toolchain.compiler in ("msvc-cl", "clang-cl") else "lib"
+        return "{}{}__{}.dll".format(prefix, package_name, kind)
     ext = ".dylib" if _is_darwin(cc_toolchain) else ".so"
     return "lib{}__{}{}".format(package_name, kind, ext)
 
-def _dynamic_linker_inputs(targets):
-    inputs = []
+def _dynamic_linker_inputs(targets, extra = []):
+    direct = list(extra)
+    transitive = []
     for target in targets:
         if RosidlBundledLibraryInfo in target:
-            if target[RosidlBundledLibraryInfo].linker_input:
-                inputs.append(target[RosidlBundledLibraryInfo].linker_input)
+            transitive.append(target[RosidlBundledLibraryInfo].transitive_linker_inputs)
         elif CcSharedLibraryInfo in target:
             # The library and its whole dynamic_deps closure: a
             # cc_shared_library's own linker_input holds just its library.
             info = target[CcSharedLibraryInfo]
-            inputs.append(info.linker_input)
-            inputs.extend([entry.linker_input for entry in info.dynamic_deps.to_list()])
+            direct.append(info.linker_input)
+            direct.extend([entry.linker_input for entry in info.dynamic_deps.to_list()])
         else:
             fail("{} is neither a rosidl_bundled_library nor a cc_shared_library".format(target.label))
-    return inputs
+    return depset(direct = direct, transitive = transitive).to_list()
 
 def _dep_packages(deps, package_name):
     """Interface packages the package's interfaces (transitively) depend on."""
@@ -343,6 +346,7 @@ def _rosidl_bundled_library_impl(ctx):
                 package_name = package_name,
                 library = None,
                 linker_input = None,
+                transitive_linker_inputs = depset(),
                 dep_packages = dep_packages,
             ),
         ]
@@ -367,6 +371,7 @@ def _rosidl_bundled_library_impl(ctx):
                 package_name = package_name,
                 library = library,
                 linker_input = shared.linker_inputs[kind],
+                transitive_linker_inputs = depset([shared.linker_inputs[kind]]),
                 dep_packages = dep_packages,
             ),
         ]
@@ -383,11 +388,22 @@ def _rosidl_bundled_library_impl(ctx):
     ]
     if not archives:
         fail("{}: found no {} archives for package '{}' in deps".format(ctx.label, kind, package_name))
+    shared = ctx.attr.shared[RosidlSharedLibraryInfo]
+    shared_c_inputs = [
+        kinds[name]
+        for shared_entry in shared.transitive_packages.to_list()
+        for kinds in [dict(shared_entry.kinds)]
+        for name in ("rosidl_generator_c", "rosidl_typesupport_c")
+        if name in kinds
+    ]
     linked = rosidl_link_shared_library(
         ctx,
         name = "{}__{}".format(package_name, kind),
         static_libraries = archives,
-        linker_inputs = _dynamic_linker_inputs(ctx.attr.lib_deps + ctx.attr.py_deps + ctx.attr.dynamic_deps),
+        linker_inputs = _dynamic_linker_inputs(
+            ctx.attr.lib_deps + ctx.attr.py_deps + ctx.attr.dynamic_deps,
+            extra = shared_c_inputs,
+        ),
         allow_undefined_symbols = True,
         symlink_dir = "rosidl_" + package_name,
     )
@@ -400,6 +416,10 @@ def _rosidl_bundled_library_impl(ctx):
             package_name = package_name,
             library = linked.file,
             linker_input = linked.linker_input,
+            transitive_linker_inputs = depset(
+                direct = [linked.linker_input],
+                transitive = [dep[RosidlBundledLibraryInfo].transitive_linker_inputs for dep in ctx.attr.py_deps],
+            ),
             dep_packages = dep_packages,
         ),
     ]
@@ -642,7 +662,7 @@ def _py_typesupport_entry_point(package_name, typesupport, interfaces):
     for i in interfaces:
         for member_type, member_name in _interface_members(i.interface_type, i.interface_name):
             symbol = "{ts}__get_{what}_type_support_handle__{pkg}__{type}__{name}".format(
-                ts = typesupport,
+                ts = "rosidl_typesupport_c" if member_type == "action" else typesupport,
                 what = {"msg": "message", "srv": "service", "action": "action"}[member_type],
                 pkg = package_name,
                 type = i.interface_type,
@@ -713,6 +733,10 @@ def _rosidl_bundled_python_module_impl(ctx):
         compilation_contexts = [dep[CcInfo].compilation_context for dep in ctx.attr.python_headers],
     )
     is_darwin = _is_darwin(cc_toolchain)
+    is_windows = _is_windows(cc_toolchain)
+    extra_linking_contexts = [ctx.attr._link_extra_lib[CcInfo].linking_context]
+    if is_windows:
+        extra_linking_contexts.extend([dep[CcInfo].linking_context for dep in ctx.attr.python_libs])
     linking_outputs = cc_common.link(
         name = "{}/{}_s__{}".format(ctx.label.name, package_name, typesupport),
         actions = ctx.actions,
@@ -724,8 +748,7 @@ def _rosidl_bundled_python_module_impl(ctx):
             cc_common.create_linking_context(
                 linker_inputs = depset(_dynamic_linker_inputs(ctx.attr.lib_deps), order = "topological"),
             ),
-            ctx.attr._link_extra_lib[CcInfo].linking_context,
-        ],
+        ] + extra_linking_contexts,
         user_link_flags = ["-Wl,-undefined,dynamic_lookup"] if is_darwin else [],
     )
     lib_to_link = linking_outputs.library_to_link
@@ -759,6 +782,10 @@ rosidl_bundled_python_module = rule(
         "python_headers": attr.label_list(
             providers = [CcInfo],
             default = [Label("@rules_python//python/cc:current_py_cc_headers")],
+        ),
+        "python_libs": attr.label_list(
+            providers = [CcInfo],
+            default = [Label("@rules_python//python/cc:current_py_cc_libs")],
         ),
     },
 )
@@ -963,7 +990,7 @@ def _rosidl_install_impl(ctx):
             inputs = depset([rs_args_file] + rs_idls + rs_templates),
             outputs = [rust_dir],
             command = """
-sed "s|__PWD__|$(pwd)|g" "{args}" > "${{TMPDIR:-/tmp}}/rs_args_$$.json"
+sed "s|__PWD__|$(pwd -W 2>/dev/null || pwd)|g" "{args}" > "${{TMPDIR:-/tmp}}/rs_args_$$.json"
 "{gen}" --generator-arguments-file "${{TMPDIR:-/tmp}}/rs_args_$$.json" --typesupport-impls rosidl_typesupport_c
 rm -f "${{TMPDIR:-/tmp}}/rs_args_$$.json"
 """.format(

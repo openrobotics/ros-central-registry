@@ -41,6 +41,14 @@ def rcutils_cc_tests(tests, memory_tools_tests):
             "//conditions:default": [],
         }) if name == "test_time" else []
 
+        # osrf_testing_tools_cpp's memory tools have no Windows implementation;
+        # upstream rcutils skips these tests there too (SKIP_MEMORY_TOOLS_TEST).
+        if needs_memory_tools:
+            target_compatible_with = target_compatible_with + select({
+                "@platforms//os:windows": ["@platforms//:incompatible"],
+                "//conditions:default": [],
+            })
+
         common_kwargs = dict(
             srcs = [
                 "test/allocator_testing_utils.h",

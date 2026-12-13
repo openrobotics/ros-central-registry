@@ -52,7 +52,11 @@ cc_shared_library(
     name = "tf2_py_bindings",
     dynamic_deps = DEPENDENCIES.keys(),
     exports_filter = ["//:__subpackages__"],
-    shared_lib_name = "tf2_py/_tf2_py.so",
+    shared_lib_name = select({
+        # Python only imports extension modules named *.pyd on Windows.
+        "@platforms//os:windows": "tf2_py/_tf2_py.pyd",
+        "//conditions:default": "tf2_py/_tf2_py.so",
+    }),
     user_link_flags = select({
         "@platforms//os:osx": [
             "-undefined",
@@ -87,6 +91,27 @@ genrule(
         "test_tf2_py/_tf2_py.so",
     ],
     cmd = "\n    mkdir -p $$(dirname $(location test_tf2_py/__init__.py))\n    touch $(location test_tf2_py/__init__.py)\n    cp $(location :tf2_py_bindings) $(location test_tf2_py/_tf2_py.so)\n    ",
+)
+
+# Windows: Python only imports *.pyd extension modules, and loads their DLL
+# dependencies from the module's own directory, so a copy of the module would
+# not find them. Link it there instead: Bazel then copies the DLLs it needs
+# next to it, as for :tf2_py_bindings.
+cc_shared_library(
+    name = "test_tf2_py_bindings",
+    dynamic_deps = DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    shared_lib_name = "test_tf2_py/_tf2_py.pyd",
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [":tf2_py_bindings_library"],
+)
+
+filegroup(
+    name = "test_tf2_py",
+    srcs = [":create_test_tf2_py"] + select({
+        "@platforms//os:windows": [":test_tf2_py_bindings"],
+        "//conditions:default": [],
+    }),
 )
 
 ament_package(

@@ -966,7 +966,6 @@ def _dependencies_first(items, dep_labels):
 
 def _py_ros_library_rule_impl(ctx):
     shared = ctx.attr.shared[RosidlSharedLibraryInfo]
-    shared_packages = {entry.package_name: dict(entry.kinds) for entry in shared.transitive_packages.to_list()}
     dependencies = [dep[RosidlPyInfo] for dep in ctx.attr.dynamic_deps]
 
     # Modules of the dependency packages, by interface label.
@@ -981,11 +980,14 @@ def _py_ros_library_rule_impl(ctx):
     # the typesupport_c runtime closure. The Python C API comes from the
     # interpreter that loads the module.
     runtime_inputs = _runtime_shared_linker_inputs(ctx)
+    tgt = find_cc_toolchain(ctx).target_gnu_system_name
+    py_ext = ".pyd" if ("windows" in tgt or "mingw" in tgt) else ".so"
     all_entries = depset(
         transitive = [dep[RosidlPyAspectInfo].transitive_interfaces for dep in ctx.attr.deps if RosidlPyAspectInfo in dep],
     ).to_list()
+    all_dep_labels = {entry.label: [str(dep_label) for dep_label in entry.py_info.dep_labels] for entry in all_entries}
     items = [(entry.label, entry) for entry in all_entries if entry.label not in foreign]
-    dep_labels = {label: [str(dep_label) for dep_label in entry.py_info.dep_labels] for label, entry in items}
+    dep_labels = {label: all_dep_labels[label] for label, _ in items}
     direct_packages = {dep[RosInterfaceInfo].package: True for dep in ctx.attr.deps}
     primary_package = ctx.attr.deps[0][RosInterfaceInfo].package if len(direct_packages) == 1 else ""
     ws_prefix = ctx.label.workspace_root.removeprefix("external/") if ctx.label.workspace_root else "_main"
@@ -998,16 +1000,32 @@ def _py_ros_library_rule_impl(ctx):
             continue
         pkg_name = entry.package_name
         is_canonical = ctx.label.name == "py" and pkg_name == primary_package
-        pkg_shared = shared_packages.get(pkg_name, {})
-        package_inputs = [pkg_shared[name] for name in ("rosidl_generator_c", "rosidl_typesupport_c") if name in pkg_shared]
+        package_inputs = [
+            kinds[name]
+            for shared_entry in shared.transitive_packages.to_list()
+            for kinds in [dict(shared_entry.kinds)]
+            for name in ("rosidl_generator_c", "rosidl_typesupport_c")
+            if name in kinds
+        ]
         nested = []
-        for dep_label in dep_labels[label]:
-            if dep_label in modules:
-                nested.append(modules[dep_label])
-            elif dep_label in foreign:
-                nested.append(foreign[dep_label])
-            else:
-                fail("{}: {} nests {}, whose package is not in `dependencies`".format(ctx.label, label, dep_label))
+        seen_nested = {}
+        todo_nested = list(dep_labels[label])
+        for _ in range(len(all_dep_labels) + 1):
+            if not todo_nested:
+                break
+            next_todo = []
+            for dep_label in todo_nested:
+                if dep_label in seen_nested:
+                    continue
+                seen_nested[dep_label] = True
+                if dep_label in modules:
+                    nested.append(modules[dep_label])
+                elif dep_label in foreign:
+                    nested.append(foreign[dep_label])
+                else:
+                    fail("{}: {} nests {}, whose package is not in `dependencies`".format(ctx.label, label, dep_label))
+                next_todo.extend(all_dep_labels.get(dep_label, []))
+            todo_nested = next_todo
         if is_canonical:
             output_dir = info.module_package
             if ctx.label.package and output_dir.startswith(ctx.label.package + "/"):
@@ -1024,7 +1042,7 @@ def _py_ros_library_rule_impl(ctx):
             name = link_name,
             static_libraries = [info.static_library],
             linker_inputs = package_inputs + nested + runtime_inputs,
-            output_name = (output_dir + "/" if output_dir else "") + info.module_name + ".so",
+            output_name = (output_dir + "/" if output_dir else "") + info.module_name + py_ext,
             allow_undefined_symbols = True,
             symlink_dir = _target_symlink_dir(ctx, pkg_name, is_canonical),
         )

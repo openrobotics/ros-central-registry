@@ -67,6 +67,31 @@ SOURCE_ROSDEP_OS: Dict[str, Tuple[str, str]] = {
     "ubuntu-resolute": ("ubuntu", "resolute"),
 }
 
+# The key whose proxy also carries the protobuf toolchains: generated C++ has to
+# match the libprotobuf it links, so each source that locks a `protoc` (see
+# lock_system) gets a toolchain using that protoc and the source's runtime.
+PROTO_TOOLCHAIN_KEY = "protobuf-dev"
+PROTO_TOOLCHAIN_RUNTIME = "protobuf"
+# What the generated Python imports: the python3-protobuf proxy.
+PROTO_TOOLCHAIN_PY_RUNTIME = "@rosdep-python3-protobuf//:protobuf_python"
+
+# The well-known types and descriptor protos: a distribution's libprotobuf
+# already holds their C++, so the toolchain must not generate it again.
+PROTO_RUNTIME_PROTOS = (
+    "any_proto",
+    "api_proto",
+    "compiler_plugin_proto",
+    "descriptor_proto",
+    "duration_proto",
+    "empty_proto",
+    "field_mask_proto",
+    "source_context_proto",
+    "struct_proto",
+    "timestamp_proto",
+    "type_proto",
+    "wrappers_proto",
+)
+
 # Proxies managed by hand (do not overwrite automatically).
 HAND_MANAGED_PROXIES = {
     "gtest",
@@ -275,6 +300,10 @@ def load_lock(path: Path) -> Dict[str, Any]:
 def _is_base_system(pkg: str) -> bool:
     if pkg in ("python3", "python3-dev", "python3-devel", "sh", "filesystem", "setup"):
         return True
+    if pkg.startswith("openssl") and pkg[len("openssl"):][:1].isdigit():
+        # A compatibility package beside the base one (openssl3-libs on a
+        # Fedora whose own OpenSSL is newer): the root filesystem lacks it.
+        return False
     return any(pkg == p or pkg.startswith(p) for p in _BASE_SYSTEM_PREFIXES)
 
 
@@ -535,8 +564,12 @@ def render_python_source_build(
     raw_roots = list(src_cfg.get("packages") or [])
     first_arch = next(iter((lock.get("packages") or {}).values()), {})
     roots = [_resolve_root_name(lock, r, first_arch) for r in raw_roots]
-    closure = dependency_closure(lock, roots)
+    closure, arch_only = dependency_closure_by_arch(lock, roots)
     py_pkgs = sorted(set(roots) | {p for p in closure if _is_python_pkg(p)})
+    # Libraries only one architecture's packages need (libquadmath, for
+    # libgfortran on x86_64).
+    arch_data_pkgs = {cpu: [p for p in pkgs if _is_shared_lib_pkg(p)] for cpu, pkgs in arch_only.items()}
+    arch_data_pkgs = {cpu: pkgs for cpu, pkgs in arch_data_pkgs.items() if pkgs}
     data_pkgs = sorted(
         {p for p in closure if p not in py_pkgs and _is_shared_lib_pkg(p)}
         | set(src_cfg.get("extra_data_pkgs") or [])
@@ -554,11 +587,21 @@ def render_python_source_build(
     for p in py_pkgs:
         lines.append(f'        "@rosdep_{ident}//{p}:files",')
     lines.append("    ],")
-    if data_pkgs:
+    if data_pkgs or arch_data_pkgs:
         lines.append("    data = [")
         for p in data_pkgs:
             lines.append(f'        "@rosdep_{ident}//{p}:libs",')
-        lines.append("    ],")
+        if arch_data_pkgs:
+            lines.append("    ] + select({")
+            for cpu, pkgs in sorted(arch_data_pkgs.items()):
+                lines.append(f'        "{cpu}": [')
+                for p in pkgs:
+                    lines.append(f'            "@rosdep_{ident}//{p}:libs",')
+                lines.append("        ],")
+            lines.append('        "//conditions:default": [],')
+            lines.append("    }),")
+        else:
+            lines.append("    ],")
     lines.append("    runtime_packages = [")
     for p in roots:
         lines.append(f'        "{p}",')
@@ -608,7 +651,10 @@ def render_cc_source_build(
     dev_pkgs = [_resolve_root_name(lock, r, first_arch) for r in (src_cfg.get("dev") or [])]
     explicit_runtime = [_resolve_root_name(lock, r, first_arch) for r in (src_cfg.get("runtime") or [])]
     closure, arch_only = dependency_closure_by_arch(lock, dev_pkgs + explicit_runtime)
-    hdr_pkgs = sorted(set(dev_pkgs) | {p for p in closure if _is_dev_pkg(p)})
+    # Not the C library's own headers (libc6-dev, glibc-devel): the toolchain's
+    # sysroot provides those, and a second copy in a library's module map makes
+    # <ctype.h> belong to that library under layering_check.
+    hdr_pkgs = sorted(set(dev_pkgs) | {p for p in closure if _is_dev_pkg(p) and not _is_base_system(p)})
     if explicit_runtime:
         runtime_pkgs = sorted(
             set(explicit_runtime)
@@ -669,6 +715,7 @@ def render_cc_source_build(
             ])
             continue
 
+        # Attributes in buildifier's order: name, hdrs, the rest by name, deps.
         libs = list(tcfg.get("libraries") or [])
         t_includes = tcfg.get("includes") or includes
         t_defines = list(tcfg.get("defines") or []) + list(defines or [])
@@ -678,29 +725,30 @@ def render_cc_source_build(
             "rosdep_system_library(",
             f'    name = "{name}",',
         ])
+        lines.append("    hdrs = [")
+        for p in hdr_pkgs:
+            lines.append(f'        "@rosdep_{ident}//{p}:hdrs",')
+        lines.append("    ],")
         if t_defines:
             lines.append("    defines = [")
             for d in t_defines:
                 lines.append(f'        "{d}",')
             lines.append("    ],")
-        if t_deps:
-            lines.append("    deps = [")
-            for d in t_deps:
-                lines.append(f'        "{d}",')
-            lines.append("    ],")
-        lines.append("    hdrs = [")
-        for p in hdr_pkgs:
-            lines.append(f'        "@rosdep_{ident}//{p}:hdrs",')
-        lines.append("    ],")
         if t_includes:
             lines.append("    includes = [")
-            for inc in t_includes:
+            for inc in sorted(t_includes):
                 lines.append(f'        "{inc}",')
             lines.append("    ],")
         if libs:
             lines.append("    libraries = [")
             for lib in libs:
                 lines.append(f'        "{lib}",')
+            lines.append("    ],")
+        prefixes = list(tcfg.get("library_prefixes") or [])
+        if prefixes:
+            lines.append("    library_prefixes = [")
+            for prefix in prefixes:
+                lines.append(f'        "{prefix}",')
             lines.append("    ],")
         if libs and runtime_pkgs:
             lines.append("    runtime_packages = [")
@@ -721,11 +769,64 @@ def render_cc_source_build(
                 lines.append("    }),")
             else:
                 lines.append("    ],")
+        lines.append(f'    target_compatible_with = ["@rosdep//:{source}"],')
+        if t_deps:
+            lines.append("    deps = [")
+            for d in t_deps:
+                lines.append(f'        "{d}",')
+            lines.append("    ],")
+        lines.append(")")
+
+    return "\n".join(lines) + "\n"
+
+
+def render_proto_toolchains(sources: Iterable[str]) -> str:
+    """toolchains/BUILD.bazel of the protobuf proxy: a protoc, a C++ and a Python toolchain per source."""
+    lines = [
+        COPYRIGHT.rstrip("\n"),
+        "",
+        "# Generated by //tools/dev:split_rosdep_os. The workspace registers these ahead",
+        "# of protobuf's own from-source toolchains, which stay in use for `bcr`.",
+        "",
+        'load("@protobuf//bazel/toolchains:proto_lang_toolchain.bzl", "proto_lang_toolchain")',
+        'load("@protobuf//bazel/toolchains:proto_toolchain.bzl", "proto_toolchain")',
+        "",
+        'package(default_visibility = ["//visibility:public"])',
+    ]
+    for source in sorted(sources):
+        ident = source_ident(source)
         lines.extend([
+            "",
+            "proto_toolchain(",
+            f'    name = "protoc_{ident}",',
+            f'    proto_compiler = "@rosdep_{ident}//:protoc",',
             f'    target_compatible_with = ["@rosdep//:{source}"],',
             ")",
+            "",
+            "proto_lang_toolchain(",
+            f'    name = "cc_{ident}",',
+            "    # Already in the distribution's libprotobuf.",
+            "    blacklisted_protos = [",
+        ] + [f'        "@protobuf//:{p}",' for p in PROTO_RUNTIME_PROTOS] + [
+            "    ],",
+            '    command_line = "--cpp_out=$(OUT)",',
+            f'    runtime = "//:{PROTO_TOOLCHAIN_RUNTIME}",',
+            f'    target_compatible_with = ["@rosdep//:{source}"],',
+            '    toolchain_type = "@protobuf//bazel/private:cc_toolchain_type",',
+            ")",
+            "",
+            "proto_lang_toolchain(",
+            f'    name = "py_{ident}",',
+            "    # Already in the distribution's python3-protobuf.",
+            "    blacklisted_protos = [",
+        ] + [f'        "@protobuf//:{p}",' for p in PROTO_RUNTIME_PROTOS] + [
+            "    ],",
+            '    command_line = "--python_out=%s",',
+            f'    runtime = "{PROTO_TOOLCHAIN_PY_RUNTIME}",',
+            f'    target_compatible_with = ["@rosdep//:{source}"],',
+            '    toolchain_type = "@protobuf//bazel/private:python_toolchain_type",',
+            ")",
         ])
-
     return "\n".join(lines) + "\n"
 
 
@@ -838,9 +939,10 @@ def write_proxies(
                 src_cfg = sources_cfg.get(source, {"incompatible": True})
                 sdir = pdir / source
                 sdir.mkdir(parents=True, exist_ok=True)
-                (sdir / "BUILD.bazel").write_text(
-                    render_python_source_build(source, target_names, src_cfg, locks[source])
-                )
+                rendered = render_python_source_build(source, target_names, src_cfg, locks[source])
+                (sdir / "BUILD.bazel").write_text(rendered)
+                if "@platforms//" in rendered:
+                    needs_platforms = True
                 if src_cfg.get("incompatible"):
                     needs_platforms = True
                     needs_rules_python = True
@@ -873,6 +975,15 @@ def write_proxies(
             root_build.write_text(render_root_build(key, target_names))
         else:
             raise ValueError(f"Unknown proxy kind {kind!r} for {key!r}")
+
+        if key == PROTO_TOOLCHAIN_KEY:
+            with_protoc = [s for s in SOURCES if locks[s].get("protoc")]
+            toolchains = pdir / "toolchains" / "BUILD.bazel"
+            if with_protoc:
+                toolchains.parent.mkdir(exist_ok=True)
+                toolchains.write_text(render_proto_toolchains(with_protoc))
+            elif toolchains.exists():
+                toolchains.unlink()
 
         update_module_bazel(
             pdir / "MODULE.bazel",

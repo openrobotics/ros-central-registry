@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:32 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ rclcpp/test/rclcpp/test_time_source.cpp       | 12 +++++++++++
+ .../test_subscription_topic_statistics.cpp    | 21 +++++++++++++++++++
+ .../include/rclcpp_lifecycle/transition.hpp   |  1 -
+ 3 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/rclcpp/test/rclcpp/test_time_source.cpp b/rclcpp/test/rclcpp/test_time_source.cpp
+index 379d776405c51243f7712f228c630211e6aceb5f..fd863dbda187e33c7746156c65b336586a97e370 100644
+--- a/rclcpp/test/rclcpp/test_time_source.cpp
++++ b/rclcpp/test/rclcpp/test_time_source.cpp
+@@ -135,6 +135,18 @@ void trigger_clock_changes(
+ {
+   auto clock_pub = node->create_publisher<rosgraph_msgs::msg::Clock>("clock", 10);
+ 
++  // Some RMWs (e.g. rmw_connextdds) match a new publisher with local subscriptions
++  // asynchronously, so a message published straight away can be dropped. When a /clock
++  // subscription is expected to exist, wait for it to match before publishing.
++  if (expect_time_update) {
++    const auto match_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
++    while (clock_pub->get_subscription_count() == 0 &&
++      std::chrono::steady_clock::now() < match_deadline)
++    {
++      std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++  }
++
+   for (int i = 0; i < 5; ++i) {
+     if (!rclcpp::ok()) {
+       break;  // Break for ctrl-c
+diff --git a/rclcpp/test/rclcpp/topic_statistics/test_subscription_topic_statistics.cpp b/rclcpp/test/rclcpp/topic_statistics/test_subscription_topic_statistics.cpp
+index 439fc685e3e3f1554b354e8e256bc42383335f25..54bba23186007ad03c29f3408df4554875b23267 100644
+--- a/rclcpp/test/rclcpp/topic_statistics/test_subscription_topic_statistics.cpp
++++ b/rclcpp/test/rclcpp/topic_statistics/test_subscription_topic_statistics.cpp
+@@ -31,6 +31,7 @@
+ #include "rclcpp/qos.hpp"
+ #include "rclcpp/rclcpp.hpp"
+ #include "rclcpp/subscription_options.hpp"
++#include "rmw/rmw.h"
+ 
+ #include "rclcpp/topic_statistics/subscription_topic_statistics.hpp"
+ 
+@@ -153,6 +154,11 @@ private:
+     rmw_message_info_t rmw_message_info = rmw_get_zero_initialized_message_info();
+ 
+     auto now = this->now();
++    // The subscription stamps receipt with std::chrono::system_clock, which
++    // libc++ truncates to microseconds. Truncate the source stamp the same way
++    // so the observed message age can never come out a fraction of a
++    // microsecond short of message_age_offset_.
++    now = rclcpp::Time(now.nanoseconds() - now.nanoseconds() % 1000, now.get_clock_type());
+     auto elapsed_time = now - start_time_;
+     if (elapsed_time < transition_duration_) {
+       // Apply only to the topic statistics in the first half
+@@ -229,6 +235,18 @@ protected:
+   }
+ };
+ 
++// rmw_connextdds reports zero source timestamps on Windows (see rcl's
++// test/CMakeLists.txt, which disables its timestamp checks there), so no
++// message age can be observed with it.
++static bool rmw_timestamps_supported()
++{
++#ifdef _WIN32
++  return std::string(rmw_get_implementation_identifier()).find("rmw_connextdds") != 0;
++#else
++  return true;
++#endif
++}
++
+ /**
+  * Check if a received statistics message observed data and contains some calculation
+  * \param message_to_check
+@@ -358,6 +376,9 @@ TEST_F(TestSubscriptionTopicStatisticsFixture, test_receive_stats_for_message_no
+ 
+   // Check the collected statistics for message period.
+   for (const auto & msg : received_messages) {
++    if (msg.metrics_source == kMessageAgeSourceLabel && !rmw_timestamps_supported()) {
++      continue;
++    }
+     check_if_statistic_message_is_populated(msg);
+   }
+ }
+diff --git a/rclcpp_lifecycle/include/rclcpp_lifecycle/transition.hpp b/rclcpp_lifecycle/include/rclcpp_lifecycle/transition.hpp
+index 4093579e04ee36d6bde2af43b49115966b3afefe..9bd428ac1a1532de7737f7607a413496127443bd 100644
+--- a/rclcpp_lifecycle/include/rclcpp_lifecycle/transition.hpp
++++ b/rclcpp_lifecycle/include/rclcpp_lifecycle/transition.hpp
+@@ -35,7 +35,6 @@ namespace rclcpp_lifecycle
+ class Transition
+ {
+ public:
+-  RCLCPP_LIFECYCLE_PUBLIC
+   Transition() = delete;
+ 
+   /// Transition constructor.

@@ -49,7 +49,7 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from tools.dev import workspace_templates as ci
 from tools.dev import recipes_lib as rl
@@ -59,6 +59,16 @@ SRC_DIR = "src"
 ROSDEP_DIR = Path("distros") / "rosdep"
 WORKSPACE_MODULE_NAME = "rcr-dev-workspace"
 OVERRIDES_FILE = "overrides.MODULE.bazel"
+# Written by //tools/dev:vendor_shims: the shim modules that answer for BCR
+# libraries inside the vendored modules (Gazebo, ...), and the pins and
+# MODULE.bazel patches that point those modules at them.
+SHIMS_DIR = "shims"
+VENDORED_DIR = "vendored"
+VENDORED_OVERRIDES_FILE = "vendored.MODULE.bazel"
+SHIM_PREFIX = "rosdep-shim-"
+# The proxy whose toolchains/ package holds the per-source protobuf toolchains
+# (written by //tools/dev:split_rosdep_os).
+PROTO_TOOLCHAIN_PROXY = "rosdep-protobuf-dev"
 # The RCR module that still provides the ament, Python and Rust rules.
 INFRA_MODULES = ()
 
@@ -236,7 +246,8 @@ use_repo(pip, "rosdep_pip")
 
 
 def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versions: Dict[str, str],
-                  overrides: bool, requirements: bool = False) -> str:
+                  overrides: bool, requirements: bool = False, vendored: bool = False,
+                  proto_toolchains: bool = False) -> str:
     """
     MODULE.bazel for the workspace. `packages` and `proxies` map module name to
     its path relative to the workspace root.
@@ -247,6 +258,13 @@ def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versi
             "## KNOWN-GOOD THIRD-PARTY VERSIONS (copied from distros/<distro>/overrides.MODULE.bazel)",
             "",
             f'include("//:{OVERRIDES_FILE}")',
+            "",
+        ]
+    if vendored:
+        lines += [
+            "## VENDORED MODULES, POINTED AT THE ROSDEP PROXIES (copied from distros/rosdep/vendored/)",
+            "",
+            f'include("//:{VENDORED_OVERRIDES_FILE}")',
             "",
         ]
     lines += ["## RCR INFRASTRUCTURE (rules not yet moved out of the registry)", ""]
@@ -260,6 +278,16 @@ def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versi
                 f'bazel_dep(name = "{name}")',
                 f'local_path_override(module_name = "{name}", path = "{modules[name]}")',
             ]
+    if proto_toolchains:
+        # Ahead of protobuf's own from-source toolchains, which match any
+        # platform: a system dependency source generates and links protobuf C++
+        # with its own protoc and libprotobuf.
+        lines += [
+            "",
+            "## PROTOBUF TOOLCHAINS FOR THE SYSTEM DEPENDENCY SOURCES",
+            "",
+            f'register_toolchains("@{PROTO_TOOLCHAIN_PROXY}//toolchains:all")',
+        ]
     text = "\n".join(lines) + "\n" + ci.render_module_toolchains()
     return text + ROSDEP_PIP if requirements else text
 
@@ -341,6 +369,10 @@ def render_dep_source_configs(sources: List[str], host: str = "x86_64", containe
             lines += [
                 f"common:{config} --platforms={platform_label}",
                 f"common:{config} --experimental_platform_in_output_dir",
+                # The source's proto toolchain runs the protoc release of its
+                # own libprotobuf, which protobuf otherwise rejects for not
+                # being the Bazel module's release.
+                f"common:{config} --@protobuf//bazel/flags:allow_nonstandard_protoc",
             ]
             if cpu == host or source in containers:
                 lines.append(f"common:{config} --extra_execution_platforms=//platforms:linux,{platform_label}")
@@ -660,12 +692,19 @@ def main() -> None:
     proxies = {d.name: os.path.relpath(d, workspace)
                for d in sorted([rosdep_dir / "rosdep"] + list(rosdep_dir.glob("rosdep-*")))
                if (d / "MODULE.bazel").exists()}
+    real_proxies = dict(proxies)
+    proxies.update({SHIM_PREFIX + d.name: os.path.relpath(d, workspace)
+                    for d in sorted((rosdep_dir / SHIMS_DIR).glob("*")) if (d / "MODULE.bazel").exists()})
+    vendored_src = rosdep_dir / VENDORED_DIR
+    has_vendored = (vendored_src / OVERRIDES_FILE).exists()
+    has_proto_toolchains = (rosdep_dir / PROTO_TOOLCHAIN_PROXY / "toolchains" / "BUILD.bazel").exists()
     infra = {name: latest_version(repo_root / "modules", name) for name in INFRA_MODULES}
 
     overrides_src = distro_dir / OVERRIDES_FILE
     has_overrides = overrides_src.exists()
-    missing = unpinned_proxy_deps({name: workspace / path for name, path in proxies.items()},
-                                  overrides_src.read_text() if has_overrides else "")
+    pins_text = (overrides_src.read_text() if has_overrides else "") + (
+        (vendored_src / OVERRIDES_FILE).read_text() if has_vendored else "")
+    missing = unpinned_proxy_deps({name: workspace / path for name, path in real_proxies.items()}, pins_text)
     if missing:
         sys.exit("error: these rosdep proxies depend on libraries without a version, and "
                  f"{overrides_src.relative_to(repo_root)} doesn't pin them with single_version_override "
@@ -677,8 +716,13 @@ def main() -> None:
     has_requirements = requirements_src.exists()
     if has_requirements:
         write_if_changed(workspace / "requirements.txt", requirements_src.read_text())
-    write_if_changed(workspace / "MODULE.bazel", render_module(packages, proxies, infra, has_overrides,
-                                                               has_requirements))
+    if has_vendored:
+        write_if_changed(workspace / VENDORED_OVERRIDES_FILE, (vendored_src / OVERRIDES_FILE).read_text())
+        for f in sorted(vendored_src.iterdir()):
+            if f.name != OVERRIDES_FILE:
+                write_if_changed(workspace / VENDORED_DIR / f.name, f.read_text())
+    write_if_changed(workspace / "MODULE.bazel", render_module(
+        packages, proxies, infra, has_overrides, has_requirements, has_vendored, has_proto_toolchains))
     write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root,
                                                             dep_sources(rosdep_dir), container_sources(rosdep_dir)))
     write_if_changed(workspace / ".bazelignore", render_bazelignore())

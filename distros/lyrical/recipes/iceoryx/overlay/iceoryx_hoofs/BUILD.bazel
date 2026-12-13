@@ -31,6 +31,14 @@ license(
     license_text = "LICENSE",
 )
 
+# Windows with the MinGW (GNU-driver) clang toolchain, as opposed to MSVC. A
+# strict specialization of @platforms//os:windows, so selects may list both.
+config_setting(
+    name = "windows_mingw",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {"@bazel_tools//tools/cpp:compiler": "clang"},
+)
+
 ### LIBRARIES
 
 cc_library(
@@ -192,6 +200,13 @@ cc_library(
             "platform/unix/include/iceoryx_hoofs/platform/wait.hpp",
         ],
     }),
+    # iceoryx takes the address of clock_gettime (posixCall), which makes
+    # winpthreads' inline wrapper collide with the copy in libpthread.a;
+    # winpthreads lets that wrapper be made file-local instead.
+    defines = select({
+        ":windows_mingw": ["WINPTHREAD_CLOCK_DECL=static"],
+        "//conditions:default": [],
+    }),
     includes = select({
         "@platforms//os:linux": ["platform/linux/include"],
         "@platforms//os:macos": ["platform/mac/include"],
@@ -202,6 +217,11 @@ cc_library(
         "@platforms//os:linux": [
             "-lpthread",
             "-lrt",
+        ],
+        ":windows_mingw": [
+            "-ladvapi32",
+            "-lpthread",
+            "-lws2_32",
         ],
         "//conditions:default": [],
     }),
@@ -402,6 +422,7 @@ cc_library(
             "-lpthread",
             "-lrt",
         ],
+        ":windows_mingw": ["-lpthread"],
         "//conditions:default": [],
     }),
     deps = [":iceoryx_platform_library"],

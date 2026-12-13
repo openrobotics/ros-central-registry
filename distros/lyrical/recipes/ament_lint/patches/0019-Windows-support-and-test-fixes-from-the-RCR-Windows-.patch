@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:20 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ ament_mypy/ament_mypy/main.py      | 41 +++++++++++++++++++++++++++++-
+ ament_xmllint/test/test_xmllint.py |  6 +++--
+ 2 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/ament_mypy/ament_mypy/main.py b/ament_mypy/ament_mypy/main.py
+index f8d08a56b536d2aa736e9b096f974925b1abbf3c..aadc1b213a9c430099061d4b966a623afbf57567 100755
+--- a/ament_mypy/ament_mypy/main.py
++++ b/ament_mypy/ament_mypy/main.py
+@@ -182,11 +182,50 @@ def _generate_mypy_report(paths: List[str],
+             mypy_argv.append('--disable-error-code=str-unpack')
+     except Exception:
+         pass
++
++    short_typeshed = _windows_short_typeshed_dir()
++    if short_typeshed is not None:
++        mypy_argv.append('--custom-typeshed-dir')
++        mypy_argv.append(short_typeshed)
++
+     mypy_argv += paths
+-    res = mypy.api.run(mypy_argv)
++    try:
++        res = mypy.api.run(mypy_argv)
++    finally:
++        if short_typeshed is not None:
++            import shutil
++            shutil.rmtree(short_typeshed, ignore_errors=True)
+     return res
+ 
+ 
++def _windows_short_typeshed_dir() -> Optional[str]:
++    """Return a short-path copy of mypy's bundled typeshed, or None.
++
++    On Windows, Bazel materializes a py_test's runfiles as real copies (not
++    symlinks), so mypy's bundled typeshed lives far below the 260-character
++    MAX_PATH limit. Windows then only exposes those files through the
++    extended-length ``\\\\?\\`` path prefix, but mypy records its typeshed
++    directory without that prefix. Its "is this file part of typeshed?" check
++    therefore fails and every stdlib stub is reported as a user module that
++    "shadows library module ..." (e.g. ``sys``), failing the check with
++    spurious errors. Copying typeshed to a short temporary path keeps every
++    path under MAX_PATH, so no prefixing happens and mypy recognizes its own
++    typeshed again. Only needed on Windows; other platforms return None and
++    use mypy's typeshed in place.
++    """
++    if os.name != 'nt':
++        return None
++    import mypy
++    bundled = os.path.join(os.path.dirname(mypy.__file__), 'typeshed')
++    if not os.path.isdir(bundled):
++        return None
++    import shutil
++    import tempfile
++    short_dir = tempfile.mkdtemp(prefix='ament_mypy_ts_')
++    shutil.copytree(bundled, short_dir, dirs_exist_ok=True)
++    return short_dir
++
++
+ def _get_xunit_content(errors: List[Match[str]],
+                        testname: str,
+                        filenames: List[str],
+diff --git a/ament_xmllint/test/test_xmllint.py b/ament_xmllint/test/test_xmllint.py
+index 8e8740f5e31a17b919ef52f9f672d33f1a200238..117ffc0fd79727fa7bed4c20ebf4add43a7f8b2c 100644
+--- a/ament_xmllint/test/test_xmllint.py
++++ b/ament_xmllint/test/test_xmllint.py
+@@ -14,6 +14,7 @@
+ 
+ import os
+ import sys
++import tempfile
+ 
+ from ament_xmllint.main import main
+ import pytest
+@@ -25,7 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+ @pytest.mark.linter
+ @pytest.mark.xmllint
+ def test_xmllint():
+-    with open('/tmp/dummy.xml', 'w') as f:
++    dummy = os.path.join(tempfile.gettempdir(), 'dummy.xml')
++    with open(dummy, 'w') as f:
+         f.write('<?xml version="1.0"?><root></root>')
+-    rc = main(argv=['/tmp/dummy.xml'])
++    rc = main(argv=[dummy])
+     assert rc == 0, 'Found errors'

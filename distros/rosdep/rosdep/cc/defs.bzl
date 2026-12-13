@@ -35,19 +35,39 @@ CollectedCcSharedLibraryInfo = provider(
     doc = "The CcSharedLibraryInfo of a cc_shared_library and of every shared library it links against.",
     fields = {
         "cc_shared_library_info": "depset of CcSharedLibraryInfo.",
+        "dynamic_only": "depset of LibraryToLink: shared libraries these link that aren't a dynamic_dep (see _dynamic_only).",
         "runfiles": "depset of File: the shared libraries' runfiles.",
     },
 )
 
+def _dynamic_only(rule_attr):
+    """
+    The shared libraries a cc_shared_library links through its `deps` rather
+    than its `dynamic_deps`: a system library (rosdep_system_library) or a
+    cc_dynamic_facade, which offer no objects, only a shared library. The
+    library records them as needed, so whatever links it has to link them too.
+    """
+    libraries = []
+    for dep in getattr(rule_attr, "deps", []):
+        if CcInfo not in dep:
+            continue
+        for linker_input in dep[CcInfo].linking_context.linker_inputs.to_list():
+            for library in linker_input.libraries:
+                if library.dynamic_library and not library.static_library and not library.pic_static_library:
+                    libraries.append(library)
+    return libraries
+
 def _collect_aspect_impl(target, ctx):
     direct = [target[CcSharedLibraryInfo]] if CcSharedLibraryInfo in target else []
     deps = [d for d in getattr(ctx.rule.attr, "dynamic_deps", []) if CollectedCcSharedLibraryInfo in d]
+    dynamic_only = _dynamic_only(ctx.rule.attr) if CcSharedLibraryInfo in target else []
     direct_runfiles = []
     if CcSharedLibraryInfo in target and DefaultInfo in target and target[DefaultInfo].default_runfiles:
         direct_runfiles.append(target[DefaultInfo].default_runfiles.files)
     return [CollectedCcSharedLibraryInfo(
         cc_shared_library_info = depset(direct, transitive = [d[CollectedCcSharedLibraryInfo].cc_shared_library_info for d in deps]),
         runfiles = depset(transitive = direct_runfiles + [d[CollectedCcSharedLibraryInfo].runfiles for d in deps]),
+        dynamic_only = depset(dynamic_only, transitive = [d[CollectedCcSharedLibraryInfo].dynamic_only for d in deps]),
     )]
 
 _collect_aspect = aspect(
@@ -61,10 +81,12 @@ def _collect_transitive_dynamic_deps_impl(ctx):
     dynamic_deps = [] if static else ctx.attr.dynamic_deps
     infos = []
     runfiles = []
+    dynamic_only = []
     for dep in dynamic_deps:
         if CollectedCcSharedLibraryInfo in dep:
             infos.append(dep[CollectedCcSharedLibraryInfo].cc_shared_library_info)
             runfiles.append(dep[CollectedCcSharedLibraryInfo].runfiles)
+            dynamic_only.append(dep[CollectedCcSharedLibraryInfo].dynamic_only)
         elif CcSharedLibraryInfo in dep:
             infos.append(depset([dep[CcSharedLibraryInfo]]))
             if DefaultInfo in dep and dep[DefaultInfo].default_runfiles:
@@ -95,6 +117,12 @@ def _collect_transitive_dynamic_deps_impl(ctx):
         if getattr(entry, "linker_input", None):
             libraries += entry.linker_input.libraries
             shared_files += [lib.dynamic_library for lib in entry.linker_input.libraries if lib.dynamic_library]
+    seen = {lib.dynamic_library.path: True for lib in libraries if lib.dynamic_library}
+    for library in depset(transitive = dynamic_only).to_list():
+        if library.dynamic_library.path not in seen:
+            seen[library.dynamic_library.path] = True
+            libraries.append(library)
+            shared_files.append(library.dynamic_library)
 
     # Libraries some shared libraries need at link time without exporting
     # them (e.g. a plugin's host), linked --as-needed.
@@ -177,4 +205,37 @@ OS package installs them at (e.g. Eigen under `eigen3/`).""",
         "prefix": attr.string(doc = "Only keep headers whose repository-relative path starts with this prefix."),
         "extensions": attr.string_list(doc = "Only keep headers with one of these file extensions (e.g. ['.hpp'])."),
     },
+)
+
+def _cc_dynamic_facade_impl(ctx):
+    library = ctx.attr.library[CcInfo]
+    if CcSharedLibraryInfo not in ctx.attr.shared:
+        # Nothing to link (a header-only system library).
+        return [DefaultInfo(), library]
+    shared = ctx.attr.shared[CcSharedLibraryInfo]
+    linker_inputs = [shared.linker_input] + [dep.linker_input for dep in shared.dynamic_deps.to_list()]
+    return [
+        DefaultInfo(runfiles = ctx.attr.shared[DefaultInfo].default_runfiles),
+        CcInfo(
+            compilation_context = library.compilation_context,
+            linking_context = cc_common.create_linking_context(linker_inputs = depset(linker_inputs)),
+        ),
+    ]
+
+cc_dynamic_facade = rule(
+    implementation = _cc_dynamic_facade_impl,
+    doc = """A library's headers with a shared library to link, instead of its objects.
+
+A rosdep proxy offers a library twice: a cc_library facade to compile against
+(`foo_library`) and one shared library to link (`foo`), which a package names
+in `deps` and `dynamic_deps`. Code that only has `deps` (a vendored BCR
+module's own BUILD files) would link the library's objects into every shared
+library it builds. This target gives it the headers of `library` and links
+`shared`, so the library still exists once per process, as it does when a
+distribution provides it.""",
+    attrs = {
+        "library": attr.label(mandatory = True, providers = [CcInfo], doc = "The cc_library facade: its headers and defines."),
+        "shared": attr.label(mandatory = True, doc = "The shared library to link (a cc_shared_library, or a system library)."),
+    },
+    provides = [CcInfo],
 )

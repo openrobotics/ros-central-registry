@@ -303,5 +303,48 @@ class PythonTest(unittest.TestCase):
         self.assertEqual(lock_system.render_pip_in(["orjson", "Flask", "orjson"]), "Flask\norjson\n")
 
 
+
+class ProtocTest(unittest.TestCase):
+    def test_protoc_release(self):
+        self.assertEqual(lock_system.protoc_release("3.21.12-15ubuntu1.1"), "21.12")
+        self.assertEqual(lock_system.protoc_release("3.19.6-20.fc44"), "3.19.6")
+        self.assertEqual(lock_system.protoc_release("6.33.5-7.fc45"), "33.5")
+        self.assertEqual(lock_system.protoc_release("1:3.21.12-1"), "21.12")
+
+    def test_lock_protoc(self):
+        fetched = []
+
+        def fetch(url):
+            fetched.append(url)
+            return b"zip"
+
+        lock = lock_system.lock_protoc("3.21.12-11+deb13u1", fetch)
+        self.assertEqual(lock["version"], "21.12")
+        self.assertEqual(sorted(lock["archives"]), ["aarch64", "x86_64"])
+        self.assertTrue(lock["archives"]["aarch64"]["url"].endswith("/v21.12/protoc-21.12-linux-aarch_64.zip"))
+        self.assertEqual(lock["archives"]["x86_64"]["sha256"], hashlib.sha256(b"zip").hexdigest())
+        self.assertEqual(len(fetched), 2)
+
+
+class RpmRequirementTest(unittest.TestCase):
+    def test_plain_and_rpmlib(self):
+        self.assertEqual(lock_system._parse_rpm_requirement("python3-iniconfig"), "python3-iniconfig")
+        self.assertEqual(lock_system._parse_rpm_requirement("libfoo.so.1()(64bit)"), "libfoo.so.1()(64bit)")
+        self.assertIsNone(lock_system._parse_rpm_requirement("rpmlib(CompressedFileNames)"))
+
+    def test_version_range(self):
+        self.assertEqual(
+            lock_system._parse_rpm_requirement("(python3.14dist(pluggy) < 2~~ with python3.14dist(pluggy) >= 1.5)"),
+            "python3.14dist(pluggy)")
+        self.assertEqual(lock_system._parse_rpm_requirement("(foo >= 1 with foo < 2 with foo != 1.5)"), None)
+        self.assertEqual(lock_system._parse_rpm_requirement("(foo >= 1 with foo < 2)"), "foo")
+
+    def test_other_rich_dependencies_are_skipped(self):
+        self.assertIsNone(lock_system._parse_rpm_requirement("(foo if bar)"))
+        self.assertIsNone(lock_system._parse_rpm_requirement("(foo or bar)"))
+        self.assertIsNone(lock_system._parse_rpm_requirement("(foo >= 1 with bar < 2)"))
+        self.assertIsNone(lock_system._parse_rpm_requirement("((foo with bar) or baz)"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,46 @@ class SplitRosdepOsTest(unittest.TestCase):
             ["libfoo1", "python3-bar", "python3-foo"],
         )
 
+    def test_cc_proxy_leaves_the_c_library_headers_to_the_toolchain(self):
+        lock = {
+            "packages": {
+                "amd64": {
+                    "libfoo-dev": {"depends": ["libfoo1", "libbar-dev", "libc6-dev"]},
+                    "libbar-dev": {"depends": []},
+                    "libfoo1": {"depends": ["libc6"]},
+                    "libc6-dev": {"depends": []},
+                    "libc6": {"depends": []},
+                },
+            }
+        }
+        text = sro.render_cc_source_build(
+            "ubuntu-resolute", {"foo": {"libraries": ["foo"]}}, {"dev": ["libfoo-dev"]}, lock)
+        self.assertIn('"@rosdep_ubuntu_resolute//libfoo-dev:hdrs"', text)
+        self.assertIn('"@rosdep_ubuntu_resolute//libbar-dev:hdrs"', text)
+        self.assertNotIn("libc6-dev", text)
+
+    def test_python_proxy_selects_architecture_only_libraries(self):
+        lock = {
+            "packages": {
+                "x86_64": {
+                    "python3-foo": {"depends": ["libgfortran"]},
+                    "libgfortran": {"depends": ["libquadmath"]},
+                    "libquadmath": {"depends": []},
+                },
+                "aarch64": {
+                    "python3-foo": {"depends": ["libgfortran"]},
+                    "libgfortran": {"depends": []},
+                },
+            }
+        }
+        text = sro.render_python_source_build("fedora-44", ["foo"], {"packages": ["python3-foo"]}, lock)
+        self.assertIn('"@rosdep_fedora_44//libgfortran:libs",\n    ] + select({', text)
+        self.assertIn('"@platforms//cpu:x86_64": [\n            "@rosdep_fedora_44//libquadmath:libs",', text)
+
+    def test_compatibility_openssl_is_not_base_system(self):
+        self.assertTrue(sro._is_base_system("openssl-libs"))
+        self.assertFalse(sro._is_base_system("openssl3-libs"))
+
     def test_sync_platform_yaml_preserves_comments(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "ubuntu-resolute.yaml"
@@ -131,6 +171,16 @@ class SplitRosdepOsTest(unittest.TestCase):
             self.assertIn("@rosdep_pip_rhel_10//pytest", (py_dir / "rhel-10" / "BUILD.bazel").read_text())
             self.assertIn("rosdep_system_library", (cc_dir / "ubuntu-resolute" / "BUILD.bazel").read_text())
             self.assertIn('libraries = [\n        "yaml",\n    ]', (cc_dir / "ubuntu-resolute" / "BUILD.bazel").read_text())
+
+    def test_render_proto_toolchains(self):
+        text = sro.render_proto_toolchains(["ubuntu-resolute", "fedora-45"])
+        self.assertIn('name = "protoc_ubuntu_resolute"', text)
+        self.assertIn('proto_compiler = "@rosdep_fedora_45//:protoc"', text)
+        self.assertIn('target_compatible_with = ["@rosdep//:fedora-45"]', text)
+        # C++ and Python, for each source.
+        self.assertEqual(text.count("proto_lang_toolchain("), 4)
+        self.assertIn('name = "py_fedora_45"', text)
+        self.assertIn('runtime = "@rosdep-python3-protobuf//:protobuf_python"', text)
 
 
 if __name__ == "__main__":

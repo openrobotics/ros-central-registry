@@ -1,0 +1,41 @@
+--- a/tools/gz_msgs_generate.bzl
++++ b/tools/gz_msgs_generate.bzl
+@@ -258,6 +258,8 @@
+         **kwargs
+     )
+ 
++_PROTO_TOOLCHAIN_TYPE = "@rules_proto//proto:toolchain_type"
++
+ def _gz_proto_library_impl(ctx):
+     """
+     Implementation of the gz_proto_library rule
+@@ -299,12 +301,19 @@
+     hh_files = declare_out_files(out_protos, ctx, "{}.pb.h")
+     out_files = cc_files + hh_files
+ 
++    # The protoc of the registered proto toolchain, where there is one: it is
++    # the release that matches the libprotobuf this code compiles against.
++    protoc = ctx.executable._protoc
++    toolchain = ctx.toolchains[_PROTO_TOOLCHAIN_TYPE]
++    if toolchain:
++        protoc = toolchain.proto.proto_compiler
++
+     ctx.actions.run(
+         inputs = in_protos,
+         outputs = out_files,
+         arguments = arguments,
+-        executable = ctx.executable._protoc,
+-        tools = [ctx.executable._protoc, ctx.executable._gz_gen_bin],
++        executable = protoc,
++        tools = [protoc, ctx.executable._gz_gen_bin],
+     )
+ 
+     compilation_context = cc_common.create_compilation_context(
+@@ -336,6 +345,7 @@
+         ),
+     },
+     implementation = _gz_proto_library_impl,
++    toolchains = [config_common.toolchain_type(_PROTO_TOOLCHAIN_TYPE, mandatory = False)],
+ )
+ 
+ def gz_proto_library(
