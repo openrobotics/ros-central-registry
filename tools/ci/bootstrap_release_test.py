@@ -12,13 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import difflib
 import json
 import shutil
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
-from tools.ci import bootstrap_release
+from tools.ci import bootstrap_release, rosdistro_lib
 
 
 class TestFindExistingRelease(unittest.TestCase):
@@ -178,6 +180,137 @@ class TestSelectTags(unittest.TestCase):
 
     def test_only_latest_on_empty_is_empty(self):
         self.assertEqual(bootstrap_release.select_tags([], only_latest=True), [])
+
+
+class TestRestrictToRoots(unittest.TestCase):
+
+    DEPS = {
+        "rclcpp": {"rcl", "rosidl_runtime_cpp"},
+        "rcl": {"rmw"},
+        "rmw": set(),
+        "rosidl_runtime_cpp": set(),
+        "nav2_core": {"rclcpp"},
+        "ros": {"rclcpp", "rcl", "rmw", "rosidl_runtime_cpp", "nav2_core"},
+        "rosdistro": set(),
+    }
+
+    def _packages(self):
+        return {name: object() for name in self.DEPS}
+
+    def test_closure_follows_dependencies(self):
+        self.assertEqual(
+            bootstrap_release.dependency_closure({"rcl"}, self.DEPS), {"rcl", "rmw"})
+
+    def test_closure_drops_unknown_roots(self):
+        self.assertEqual(
+            bootstrap_release.dependency_closure({"rmw", "not_a_package"}, self.DEPS), {"rmw"})
+
+    def test_keeps_closure_plus_ros_and_rosdistro(self):
+        packages, deps = bootstrap_release.restrict_to_roots(self._packages(), self.DEPS, {"rclcpp"})
+        self.assertEqual(
+            set(packages), {"rclcpp", "rcl", "rmw", "rosidl_runtime_cpp", "ros", "rosdistro"})
+        self.assertEqual(set(deps), set(packages))
+
+    def test_umbrella_depends_on_exactly_the_closure(self):
+        _, deps = bootstrap_release.restrict_to_roots(self._packages(), self.DEPS, {"rclcpp"})
+        self.assertEqual(deps["ros"], {"rclcpp", "rcl", "rmw", "rosidl_runtime_cpp"})
+
+    def test_dependencies_stay_inside_the_subset(self):
+        _, deps = bootstrap_release.restrict_to_roots(self._packages(), self.DEPS, {"rcl"})
+        self.assertNotIn("nav2_core", set().union(*deps.values()))
+        self.assertEqual(deps["rcl"], {"rmw"})
+
+
+class TestPrefixPackageVersions(unittest.TestCase):
+
+    def test_prefixes_bare_versions_only(self):
+        packages = {
+            "rclcpp": rosdistro_lib.PackageSource(version="28.1.23-1", url="u", default_strip_prefix="p"),
+            "ros_core": rosdistro_lib.PackageSource(version="jazzy.2026-11-16", url="u", default_strip_prefix="p"),
+        }
+        result = bootstrap_release.prefix_package_versions(packages, "jazzy")
+        self.assertEqual(result["rclcpp"].version, "jazzy.28.1.23-1")
+        self.assertEqual(result["rclcpp"].url, "u")
+        self.assertEqual(result["ros_core"].version, "jazzy.2026-11-16")
+        self.assertEqual(packages["rclcpp"].version, "28.1.23-1")
+
+
+class TestDropFailingPatches(unittest.TestCase):
+
+    SOURCE = {"a.txt": "one\ntwo\nthree\n", "b.txt": "alpha\nbeta\ngamma\n"}
+    OVERLAY = {"c.txt": "red\ngreen\nblue\n"}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        source_dir = self.tmp / "pkg-1.0"
+        source_dir.mkdir()
+        for name, content in self.SOURCE.items():
+            (source_dir / name).write_text(content)
+        self.archive = self.tmp / "pkg.tar.gz"
+        with tarfile.open(self.archive, "w:gz") as tar:
+            tar.add(source_dir, arcname="pkg-1.0")
+        self.module_dir = self.tmp / "module"
+        (self.module_dir / "overlay").mkdir(parents=True)
+        for name, content in self.OVERLAY.items():
+            (self.module_dir / "overlay" / name).write_text(content)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _write_patches(self, patches):
+        """patches maps a patch name to (target file, old content, new content)."""
+        (self.module_dir / "patches").mkdir()
+        for name, (target, old, new) in patches.items():
+            diff = difflib.unified_diff(
+                old.splitlines(keepends=True), new.splitlines(keepends=True), f"a/{target}", f"b/{target}"
+            )
+            (self.module_dir / "patches" / name).write_text("".join(diff))
+        source = {"strip_prefix": "pkg-1.0", "patches": {name: "sha" for name in patches}, "patch_strip": 1}
+        (self.module_dir / "source.json").write_text(json.dumps(source))
+
+    def test_keeps_patches_that_apply_to_source_or_overlay(self):
+        self._write_patches({
+            "a.patch": ("a.txt", "one\ntwo\nthree\n", "one\nTWO\nthree\n"),
+            "c.patch": ("c.txt", "red\ngreen\nblue\n", "red\nGREEN\nblue\n"),
+        })
+        self.assertEqual(bootstrap_release.drop_failing_patches(self.module_dir, self.archive), [])
+        self.assertEqual(sorted(p.name for p in (self.module_dir / "patches").iterdir()), ["a.patch", "c.patch"])
+
+    def test_drops_stale_context_and_missing_files(self):
+        self._write_patches({
+            "a.patch": ("a.txt", "one\ntwo\nthree\n", "one\nTWO\nthree\n"),
+            "b.patch": ("b.txt", "alpha\nBETA\ngamma\n", "alpha\nbeta2\ngamma\n"),
+            "d.patch": ("d.txt", "x\n", "y\n"),
+        })
+        self.assertEqual(
+            bootstrap_release.drop_failing_patches(self.module_dir, self.archive), ["b.patch", "d.patch"]
+        )
+        self.assertEqual([p.name for p in (self.module_dir / "patches").iterdir()], ["a.patch"])
+
+    def test_keeps_patches_that_need_fuzz(self):
+        (self.module_dir / "patches").mkdir()
+        (self.module_dir / "patches" / "a.patch").write_text(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n stale\n-two\n+TWO\n three\n"
+        )
+        source = {"strip_prefix": "pkg-1.0", "patches": {"a.patch": "sha"}, "patch_strip": 1}
+        (self.module_dir / "source.json").write_text(json.dumps(source))
+        self.assertEqual(bootstrap_release.drop_failing_patches(self.module_dir, self.archive), [])
+
+    def test_applies_patches_in_order(self):
+        self._write_patches({
+            "1.patch": ("a.txt", "one\ntwo\nthree\n", "one\nTWO\nthree\n"),
+            "2.patch": ("a.txt", "one\nTWO\nthree\n", "one\nTWO\nTHREE\n"),
+        })
+        self.assertEqual(bootstrap_release.drop_failing_patches(self.module_dir, self.archive), [])
+
+    def test_removes_the_patches_directory_once_empty(self):
+        self._write_patches({"b.patch": ("b.txt", "alpha\nBETA\ngamma\n", "alpha\nbeta2\ngamma\n")})
+        self.assertEqual(bootstrap_release.drop_failing_patches(self.module_dir, self.archive), ["b.patch"])
+        self.assertFalse((self.module_dir / "patches").exists())
+
+    def test_no_patches_is_a_no_op(self):
+        (self.module_dir / "source.json").write_text(json.dumps({"strip_prefix": "pkg-1.0"}))
+        self.assertEqual(bootstrap_release.drop_failing_patches(self.module_dir, self.archive), [])
 
 
 class TestRenderStubModuleDotBazel(unittest.TestCase):

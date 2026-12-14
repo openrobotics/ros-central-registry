@@ -34,8 +34,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -449,6 +451,55 @@ def download_archive(url: str, cache_path: Path) -> Path:
     return cache_path
 
 
+def archive_cache_path(cache_dir: Path, pkg_name: str, pkg_source: rosdistro_lib.PackageSource) -> Path:
+    return cache_dir / f"{pkg_name}-{pkg_source.version}.tar.gz"
+
+
+def apply_patch_strictly(patch: Path, source_root: Path, strip: int) -> bool:
+    """
+    Applies patch to source_root if every hunk applies, with the default
+    fuzz of 2 that Bazel's own patch implementation also accepts, and
+    leaves source_root untouched otherwise. Returns whether it applied.
+    """
+    command = ["patch", f"-p{strip}", "--batch", "--no-backup-if-mismatch", "-i", str(patch.resolve())]
+    for extra in (["--dry-run"], []):
+        result = subprocess.run(command + extra, cwd=source_root, capture_output=True, text=True)
+        if result.returncode != 0:
+            return False
+    return True
+
+
+def drop_failing_patches(module_dir: Path, archive: Path) -> List[str]:
+    """
+    Deletes from module_dir/patches every patch that doesn't apply to the
+    archive's source with module_dir's overlay on top, trying them in
+    source.json order and applying each one that fits, as Bazel does.
+    Returns the deleted patch names, sorted. Leaves source.json's hashes
+    stale; regenerate them afterwards.
+    """
+    source = json.loads((module_dir / "source.json").read_text())
+    patches = list(source.get("patches", {}))
+    if not patches:
+        return []
+    strip = source.get("patch_strip", 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(archive, "r:*") as tar:
+            tar.extractall(tmp, filter="data")
+        source_root = Path(tmp) / source.get("strip_prefix", "")
+        overlay_dir = module_dir / "overlay"
+        if overlay_dir.exists():
+            shutil.copytree(overlay_dir, source_root, dirs_exist_ok=True)
+        failing = [
+            name for name in patches
+            if not apply_patch_strictly(module_dir / "patches" / name, source_root, strip)
+        ]
+    for name in failing:
+        (module_dir / "patches" / name).unlink()
+    if not any((module_dir / "patches").iterdir()):
+        (module_dir / "patches").rmdir()
+    return sorted(failing)
+
+
 def compute_source_json(pkg_name: str, pkg_source: rosdistro_lib.PackageSource, cache_dir: Path) -> dict:
     """
     Download the archive (cached) and compute its integrity hash plus the
@@ -458,8 +509,7 @@ def compute_source_json(pkg_name: str, pkg_source: rosdistro_lib.PackageSource, 
     multi-package mono-repo tarballs, e.g. the hardcoded rosidl_typesupport_protobuf
     extras, where each package lives in its own subdirectory).
     """
-    cache_path = cache_dir / f"{pkg_name}-{pkg_source.version}.tar.gz"
-    archive = download_archive(pkg_source.url, cache_path)
+    archive = download_archive(pkg_source.url, archive_cache_path(cache_dir, pkg_name, pkg_source))
     integrity = bzlmod_lib.calculate_integrity_hash_for_file(archive)
 
     strip_prefix = pkg_source.default_strip_prefix
@@ -641,10 +691,69 @@ def already_bootstrapped_dates(modules_dir: Path, distro: str) -> Set[str]:
     return result
 
 
-def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str, dry_run: bool) -> None:
+def prefix_package_versions(
+    packages: Dict[str, rosdistro_lib.PackageSource], distro: str
+) -> Dict[str, rosdistro_lib.PackageSource]:
+    """
+    Returns packages with every version prefixed by "<distro>.", except
+    the date-versioned ones that already start with it.
+    """
+    return {
+        name: src if src.version.startswith(f"{distro}.")
+        else dataclasses.replace(src, version=f"{distro}.{src.version}")
+        for name, src in packages.items()
+    }
+
+
+def dependency_closure(roots: Set[str], deps: Dict[str, Set[str]]) -> Set[str]:
+    """
+    Returns the roots that are keys of deps, plus everything they depend
+    on transitively. Roots unknown to deps are dropped.
+    """
+    seen: Set[str] = set()
+    stack = [root for root in roots if root in deps]
+    while stack:
+        name = stack.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        stack.extend(dep for dep in deps[name] if dep not in seen)
+    return seen
+
+
+def restrict_to_roots(
+    packages: Dict[str, rosdistro_lib.PackageSource],
+    deps: Dict[str, Set[str]],
+    roots: Set[str],
+) -> Tuple[Dict[str, rosdistro_lib.PackageSource], Dict[str, Set[str]]]:
+    """
+    Narrows a release to the dependency closure of roots, keeping the
+    "ros" umbrella (which then depends on exactly that closure) and
+    "rosdistro".
+    """
+    closure = dependency_closure(roots, deps) - {"ros", "rosdistro"}
+    keep = closure | {"ros", "rosdistro"}
+    kept_packages = {name: src for name, src in packages.items() if name in keep}
+    kept_deps = {name: deps[name] & keep for name in kept_packages}
+    kept_deps["ros"] = set(closure)
+    return kept_packages, kept_deps
+
+
+def bootstrap_one_tag(
+    modules_dir: Path,
+    cache_dir: Path,
+    distro: str,
+    date: str,
+    dry_run: bool,
+    roots: Optional[Set[str]] = None,
+    prefix_versions: bool = False,
+    drop_patches: bool = False,
+) -> None:
     print(f"Bootstrapping {distro}/{date}...")
     distribution = rosdistro_lib.fetch_distribution_yaml(distro, date)
     packages = rosdistro_lib.resolve_packages(distribution, distro, date)
+    if prefix_versions:
+        packages = prefix_package_versions(packages, distro)
 
     ros_url = f"https://github.com/ros/rosdistro/archive/refs/tags/{distro}/{date}.tar.gz"
     ros_strip_prefix = rosdistro_lib.compute_default_strip_prefix("rosdistro", f"{distro}/{date}")
@@ -685,6 +794,13 @@ def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str
             d for d in raw_deps
             if d in packages and d not in rosdistro_lib.FORBIDDEN_DEPS and d != pkg_name
         }
+
+    if roots is not None:
+        unknown = sorted(roots - set(packages))
+        if unknown:
+            print(f"  ! roots not in {distro}/{date}, skipped: {unknown}", file=sys.stderr)
+        packages, filtered_deps = restrict_to_roots(packages, filtered_deps, roots)
+        print(f"  Restricted to the closure of {len(roots)} root(s): {len(packages)} packages.")
 
     # Phase 2: decide, per package, whether this exact upstream version was
     # already bootstrapped in a prior run (reuse it) or is genuinely new
@@ -728,6 +844,7 @@ def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str
 
     # Phase 3: create 0.0.0 stubs + migrate to .rcr.0, for every package
     # that actually needs it.
+    dropped_patches: Dict[str, List[str]] = {}
     for pkg_name in fresh:
         pkg_source = packages[pkg_name]
         pkg_dir = modules_dir / pkg_name
@@ -754,7 +871,7 @@ def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str
 
         # Migrate: carry forward this package's own most recent patch set
         # (from any prior upstream version) onto the new .rcr.0 version.
-        old_patched_version = find_candidate_patch_version(pkg_dir)
+        old_patched_version = find_candidate_patch_version(pkg_dir, bzlmod_lib.get_version_distro(new_version))
         new_dir = pkg_dir / new_version
         new_dir.mkdir(parents=True, exist_ok=True)
         (new_dir / "MODULE.bazel").write_text(
@@ -770,7 +887,20 @@ def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str
                     shutil.copytree(src, new_dir / subdir)
             bzlmod_lib.regenerate_integrity_hashes(new_dir)
             print(f"    migrated patches/overlay from {pkg_name}@{old_patched_version}")
+            if drop_patches:
+                archive = archive_cache_path(cache_dir, pkg_name, pkg_source)
+                dropped = drop_failing_patches(new_dir, archive)
+                if dropped:
+                    bzlmod_lib.regenerate_integrity_hashes(new_dir)
+                    dropped_patches[pkg_name] = dropped
+                    print(f"    dropped {len(dropped)} patch(es) that no longer apply: {dropped}")
         write_metadata_json_if_missing(pkg_dir, pkg_source.url, new_version)
+
+    if dropped_patches:
+        print(f"  Dropped patches to port by hand ({sum(map(len, dropped_patches.values()))} "
+              f"in {len(dropped_patches)} packages):")
+        for pkg_name, dropped in sorted(dropped_patches.items()):
+            print(f"    {pkg_name}: {', '.join(dropped)}")
 
     print(f"Done with {distro}/{date}.")
 
@@ -799,11 +929,41 @@ def main():
         "--only-latest", action="store_true",
         help="Bootstrap only the newest new tag, skipping any intermediate tags",
     )
+    parser.add_argument(
+        "--date",
+        help="Bootstrap this tag date (e.g. 2026-11-16) instead of scanning for new tags",
+    )
+    parser.add_argument(
+        "--packages-file", type=Path,
+        help="Bootstrap only the dependency closure of the packages listed in this file, one per line",
+    )
+    parser.add_argument(
+        "--prefix-versions", action="store_true",
+        help="Prefix every package version with the distro (jazzy.28.1.23-1.rcr.0), so this distro "
+             "shares no module with another distro that ships the same upstream version",
+    )
+    parser.add_argument(
+        "--drop-failing-patches", action="store_true",
+        help="Drop each carried-forward patch that no longer applies to the new upstream source, and list "
+             "the dropped patches, so every new module fetches and the patches can be ported with "
+             "vendor_modules and create_patch",
+    )
     args = parser.parse_args()
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
     modules_dir = repo_root / "modules"
     cache_dir = repo_root / ".cache"
+    roots = None
+    if args.packages_file is not None:
+        packages_file = args.packages_file if args.packages_file.is_absolute() else repo_root / args.packages_file
+        roots = set(packages_file.read_text().split())
+
+    if args.date:
+        bootstrap_one_tag(
+            modules_dir, cache_dir, args.distro, args.date, args.dry_run, roots, args.prefix_versions,
+            args.drop_failing_patches,
+        )
+        return
 
     bootstrapped = already_bootstrapped_dates(modules_dir, args.distro)
     new_dates = rosdistro_lib.list_new_tags(args.distro, bootstrapped)
@@ -817,7 +977,10 @@ def main():
     else:
         print(f"Found {len(new_dates)} new tag(s) to bootstrap: {new_dates}")
     for date in selected:
-        bootstrap_one_tag(modules_dir, cache_dir, args.distro, date, args.dry_run)
+        bootstrap_one_tag(
+            modules_dir, cache_dir, args.distro, date, args.dry_run, roots, args.prefix_versions,
+            args.drop_failing_patches,
+        )
 
 
 if __name__ == "__main__":
