@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: nav2_bringup: launch__tb3_simulation_launch__py.patch
+
+Imported from modules/nav2_bringup/1.5.2-2.rcr.0/patches/launch__tb3_simulation_launch__py.patch.
+---
+ nav2_bringup/launch/tb3_simulation_launch.py | 26 ++++++++++++++------
+ 1 file changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/nav2_bringup/launch/tb3_simulation_launch.py b/nav2_bringup/launch/tb3_simulation_launch.py
+index 597cb158a05ab3b1dfa98b2327070824c5d9bdba..9e1af353396b128a4d0edd26af47456999c227ab 100644
+--- a/nav2_bringup/launch/tb3_simulation_launch.py
++++ b/nav2_bringup/launch/tb3_simulation_launch.py
+@@ -22,7 +22,7 @@ from launch import LaunchDescription
+ from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
+                             OpaqueFunction, RegisterEventHandler)
+ from launch.conditions import IfCondition
+-from launch.event_handlers import OnShutdown
++from launch.event_handlers import OnProcessExit, OnShutdown
+ from launch.launch_description_sources import PythonLaunchDescriptionSource
+ from launch.substitutions import LaunchConfiguration, PythonExpression
+ from launch_ros.actions import Node
+@@ -219,15 +219,19 @@ def generate_launch_description() -> LaunchDescription:
+     world_sdf = tempfile.mktemp(prefix='nav2_', suffix='.sdf')
+     world_sdf_xacro = ExecuteProcess(
+         cmd=['xacro', '-o', world_sdf, ['headless:=', headless], world])
+-    gazebo_server = ExecuteProcess(
+-        cmd=['gz', 'sim', '-r', '-s', world_sdf],
+-        output='screen',
+-        condition=IfCondition(use_simulator)
++    gazebo_server = IncludeLaunchDescription(
++        PythonLaunchDescriptionSource(
++            os.path.join(get_package_share_directory('ros_gz_sim'),
++                         'launch',
++                         'gz_sim.launch.py')
++        ),
++        condition=IfCondition(use_simulator),
++        launch_arguments={'gz_args': ['-r -s ', world_sdf]}.items(),
+     )
+ 
+     remove_temp_sdf_file = RegisterEventHandler(event_handler=OnShutdown(
+         on_shutdown=[
+-            OpaqueFunction(function=lambda _: os.remove(world_sdf))
++            OpaqueFunction(function=lambda _: os.remove(world_sdf) if os.path.exists(world_sdf) else None)
+         ]))
+ 
+     gazebo_client = IncludeLaunchDescription(
+@@ -241,6 +245,13 @@ def generate_launch_description() -> LaunchDescription:
+         launch_arguments={'gz_args': ['-v4 -g ']}.items(),
+     )
+ 
++    start_gazebo_after_xacro = RegisterEventHandler(
++        event_handler=OnProcessExit(
++            target_action=world_sdf_xacro,
++            on_exit=[gazebo_server, gazebo_client],
++        )
++    )
++
+     gz_robot = IncludeLaunchDescription(
+         PythonLaunchDescriptionSource(
+             os.path.join(sim_dir, 'launch', 'spawn_tb3.launch.py')),
+@@ -282,8 +293,7 @@ def generate_launch_description() -> LaunchDescription:
+     ld.add_action(world_sdf_xacro)
+     ld.add_action(remove_temp_sdf_file)
+     ld.add_action(gz_robot)
+-    ld.add_action(gazebo_server)
+-    ld.add_action(gazebo_client)
++    ld.add_action(start_gazebo_after_xacro)
+ 
+     # Add the actions to launch all of the navigation nodes
+     ld.add_action(start_robot_state_publisher_cmd)

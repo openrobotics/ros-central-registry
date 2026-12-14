@@ -519,6 +519,14 @@ build:ci --local_resources=cpu=HOST_CPUS
 # important if you want to prevent destructive interference between tests.
 test --sandbox_default_allow_network=false
 
+# Run a quarter as many tests at once as the host has cores. Bazel counts one
+# core per test, but a launch test starts several processes (nodes, component
+# containers, a launch service), so a test per core oversubscribes the host
+# several times over and timing-sensitive tests miss their windows: on 64
+# cores, 18 of 56 launch-heavy tests failed at 64 at a time and none at 16, in
+# the same wall time, and the whole desktop_full suite takes as long either way.
+test --local_test_jobs=HOST_CPUS*.25
+
 # Every test's nodes run on this host, so restrict DDS discovery to localhost.
 # Both rmw_fastrtps_cpp and rmw_cyclonedds_cpp implement this by disabling
 # multicast and using unicast peer discovery against 127.0.0.1 (rmw_zenoh_cpp

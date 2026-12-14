@@ -212,6 +212,8 @@ def sync_repo(repo_dir: Path, name: str, pin: str, recipe_dir: Path, branch: str
         report.detail = (f"{result.failed} does not apply; `git am` is in progress in {repo_dir}: "
                          f"fix it and run `git am --continue`, then save_recipes.\n{result.detail}")
         return report
+    if (repo_dir / ".gitmodules").is_file():
+        rl.git(repo_dir, "submodule", "update", "--init", "--recursive", check=False)
     rl.write_state(repo_dir, pin, recipe_dir)
     report.action = "applied" if (result.overlay_files or result.applied) else "pinned"
     return report

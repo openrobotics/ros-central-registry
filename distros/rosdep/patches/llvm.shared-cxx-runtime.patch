@@ -2,17 +2,19 @@ diff --git a/runtimes/cxxstdlib/BUILD.bazel b/runtimes/cxxstdlib/BUILD.bazel
 index 0e9734d..07e3079 100644
 --- a/runtimes/cxxstdlib/BUILD.bazel
 +++ b/runtimes/cxxstdlib/BUILD.bazel
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,11 @@
  load("@bazel_lib//:bzl_library.bzl", "bzl_library")
 +load("@bazel_lib//lib:copy_file.bzl", "copy_file")
  load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
++load("@rules_cc//cc:cc_library.bzl", "cc_library")
++load("//toolchain/runtimes:cc_runtime_shared_library.bzl", "cc_runtime_stage0_shared_library")
  load("@bazel_skylib//lib:selects.bzl", "selects")
  load("//runtimes:module_map.bzl", "include_path")
 +load(":cc_runtimes_toolchain.bzl", "cc_runtimes_toolchain", "cc_shared_runtime")
  
  package(default_visibility = ["//visibility:public"])
  
-@@ -176,6 +178,106 @@ genrule(
+@@ -176,6 +180,132 @@ genrule(
      cmd = "echo 'libstdc++ is currently supported only for Linux targets; Windows/MinGW libstdc++ is intentionally unsupported.' >&2; exit 1",
  )
  
@@ -81,6 +83,29 @@ index 0e9734d..07e3079 100644
 +    allow_symlink = True,
 +)
 +
++# Likewise for the unwinder on libstdc++ targets: the distro's libstdc++.so.6
++# already depends on libgcc_s.so.1, so statically linking LLVM's libunwind.a
++# into shared libraries mixes two unwinders on the same _Unwind_Context and
++# segfaults when exceptions unwind across libstdc++.so.6. Generate a tiny ELF
++# interface stub with SONAME=libgcc_s.so.1 from libunwind.shared so links
++# record DT_NEEDED: libgcc_s.so.1 without shipping anything.
++cc_library(
++    name = "libgcc_s_stub",
++    srcs = ["libgcc_s_stub.c"],
++    copts = ["-fno-builtin"],
++)
++
++cc_runtime_stage0_shared_library(
++    name = "libgcc_s_system_interface",
++    additional_linker_inputs = ["libgcc_s.map"],
++    shared_lib_name = "libgcc_s_system.so",
++    user_link_flags = [
++        "-Wl,--version-script=$(location libgcc_s.map)",
++        "-Wl,-soname,libgcc_s.so.1",
++    ],
++    deps = [":libgcc_s_stub"],
++)
++
 +cc_shared_runtime(
 +    name = "cxx_runtime",
 +    shared_libraries = select({
@@ -105,7 +130,10 @@ index 0e9734d..07e3079 100644
 +    }),
 +    system_libraries = select({
 +        ":libstdcxx_linux_static_link": [],
-+        ":libstdcxx_linux": [":libstdcxx_system_interface"],
++        ":libstdcxx_linux": [
++            ":libstdcxx_system_interface",
++            ":libgcc_s_system_interface",
++        ],
 +        "//conditions:default": [],
 +    }),
 +    tags = ["LINKABLE_MORE_THAN_ONCE"],
@@ -119,7 +147,7 @@ index 0e9734d..07e3079 100644
  filegroup(
      name = "static_runtime_lib",
      srcs = select({
-@@ -200,15 +302,22 @@ filegroup(
+@@ -200,15 +330,22 @@ filegroup(
  filegroup(
      name = "static_stdlib_runtime_lib",
      srcs = select({
@@ -149,7 +177,7 @@ new file mode 100644
 index 0000000..f90adbe
 --- /dev/null
 +++ b/runtimes/cxxstdlib/cc_runtimes_toolchain.bzl
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,109 @@
 +"""A @bazel_tools//tools/cpp:cc_runtimes_toolchain_type implementation.
 +
 +rules_cc consults this (optional) toolchain in every cc rule and links the
@@ -202,16 +230,15 @@ index 0000000..f90adbe
 +        # Exec-configuration tools (e.g. genrule tools that get copied out of
 +        # bazel-out/... into the working directory before running) link the
 +        # static archives so they are self-contained and do not depend on
-+        # $ORIGIN-relative _solib paths.
-+        libraries = [
-+            cc_common.create_library_to_link(
-+                actions = ctx.actions,
-+                feature_configuration = feature_configuration,
-+                cc_toolchain = cc_toolchain,
-+                static_library = f,
-+            )
-+            for f in ctx.files.static_libraries
-+        ]
++        # $ORIGIN-relative _solib paths. Pass them as user_link_flags +
++        # additional_inputs rather than static_library entries so that
++        # cc_shared_library targets built in exec config (e.g. rclpy tools) do
++        # not trip rules_cc's duplicate-static-library check.
++        linker_input = cc_common.create_linker_input(
++            owner = ctx.label,
++            user_link_flags = [f.path for f in ctx.files.static_libraries],
++            additional_inputs = depset(ctx.files.static_libraries),
++        )
 +        files = ctx.files.static_libraries
 +    else:
 +        libraries = [
@@ -234,11 +261,11 @@ index 0000000..f90adbe
 +            )
 +            for f in ctx.files.system_libraries
 +        ]
++        linker_input = cc_common.create_linker_input(
++            owner = ctx.label,
++            libraries = depset(libraries),
++        )
 +        files = ctx.files.shared_libraries
-+    linker_input = cc_common.create_linker_input(
-+        owner = ctx.label,
-+        libraries = depset(libraries),
-+    )
 +    return [
 +        DefaultInfo(files = depset(files)),
 +        CcInfo(linking_context = cc_common.create_linking_context(
@@ -281,3 +308,415 @@ index ecbaa1b..6816c55 100644
 +    toolchain = "//runtimes/cxxstdlib:cc_runtimes",
 +    toolchain_type = "@bazel_tools//tools/cpp:cc_runtimes_toolchain_type",
 +)
+diff --git a/runtimes/cxxstdlib/libgcc_s_stub.c b/runtimes/cxxstdlib/libgcc_s_stub.c
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/runtimes/cxxstdlib/libgcc_s_stub.c
+@@ -0,0 +1,178 @@
++/* Interface stub for system libgcc_s.so.1 on Linux libstdc++ targets. */
++void __divhc3(void) {}
++void __eqhf2(void) {}
++void __extendhfdf2(void) {}
++void __extendhfsf2(void) {}
++void __extendhftf2(void) {}
++void __extendhfxf2(void) {}
++void __fixhfti(void) {}
++void __fixunshfti(void) {}
++void __floattihf(void) {}
++void __floatuntihf(void) {}
++void __mulhc3(void) {}
++void __nehf2(void) {}
++void __truncdfhf2(void) {}
++void __truncsfhf2(void) {}
++void __trunctfhf2(void) {}
++void __truncxfhf2(void) {}
++void __extendbfsf2(void) {}
++void __floattibf(void) {}
++void __floatuntibf(void) {}
++void __truncdfbf2(void) {}
++void __trunchfbf2(void) {}
++void __truncsfbf2(void) {}
++void __trunctfbf2(void) {}
++void __truncxfbf2(void) {}
++void __divmodbitint4(void) {}
++void __fixdfbitint(void) {}
++void __fixsfbitint(void) {}
++void __fixtfbitint(void) {}
++void __fixxfbitint(void) {}
++void __floatbitintbf(void) {}
++void __floatbitintdf(void) {}
++void __floatbitinthf(void) {}
++void __floatbitintsf(void) {}
++void __floatbitinttf(void) {}
++void __floatbitintxf(void) {}
++void __gcc_nested_func_ptr_created(void) {}
++void __gcc_nested_func_ptr_deleted(void) {}
++void __hardcfr_check(void) {}
++void __mulbitint3(void) {}
++void __strub_enter(void) {}
++void __strub_leave(void) {}
++void __strub_update(void) {}
++void _Unwind_DeleteException(void) {}
++void _Unwind_Find_FDE(void) {}
++void _Unwind_ForcedUnwind(void) {}
++void _Unwind_GetDataRelBase(void) {}
++void _Unwind_GetGR(void) {}
++void _Unwind_GetIP(void) {}
++void _Unwind_GetLanguageSpecificData(void) {}
++void _Unwind_GetRegionStart(void) {}
++void _Unwind_GetTextRelBase(void) {}
++void _Unwind_RaiseException(void) {}
++void _Unwind_Resume(void) {}
++void _Unwind_SetGR(void) {}
++void _Unwind_SetIP(void) {}
++void __absvdi2(void) {}
++void __absvsi2(void) {}
++void __addvdi3(void) {}
++void __addvsi3(void) {}
++void __ashlti3(void) {}
++void __ashrti3(void) {}
++void __clear_cache(void) {}
++void __cmpti2(void) {}
++void __deregister_frame(void) {}
++void __deregister_frame_info(void) {}
++void __deregister_frame_info_bases(void) {}
++void __divti3(void) {}
++void __extendsfdf2(void) {}
++void __ffsdi2(void) {}
++void __ffsti2(void) {}
++void __fixdfti(void) {}
++void __fixsfti(void) {}
++void __fixunsdfdi(void) {}
++void __fixunsdfti(void) {}
++void __fixunssfdi(void) {}
++void __fixunssfti(void) {}
++void __fixunsxfdi(void) {}
++void __fixunsxfti(void) {}
++void __fixxfti(void) {}
++void __floattidf(void) {}
++void __floattisf(void) {}
++void __floattixf(void) {}
++void __lshrti3(void) {}
++void __modti3(void) {}
++void __multi3(void) {}
++void __mulvdi3(void) {}
++void __mulvsi3(void) {}
++void __negti2(void) {}
++void __negvdi2(void) {}
++void __negvsi2(void) {}
++void __netf2(void) {}
++void __register_frame(void) {}
++void __register_frame_info(void) {}
++void __register_frame_info_bases(void) {}
++void __register_frame_info_table(void) {}
++void __register_frame_info_table_bases(void) {}
++void __register_frame_table(void) {}
++void __subvdi3(void) {}
++void __subvsi3(void) {}
++void __truncdfsf2(void) {}
++void __ucmpti2(void) {}
++void __udivmodti4(void) {}
++void __udivti3(void) {}
++void __umodti3(void) {}
++void _Unwind_Backtrace(void) {}
++void _Unwind_FindEnclosingFunction(void) {}
++void _Unwind_GetCFA(void) {}
++void _Unwind_Resume_or_Rethrow(void) {}
++void __gcc_personality_v0(void) {}
++void __clzdi2(void) {}
++void __clzti2(void) {}
++void __ctzdi2(void) {}
++void __ctzti2(void) {}
++void __paritydi2(void) {}
++void __parityti2(void) {}
++void __popcountdi2(void) {}
++void __popcountti2(void) {}
++void __enable_execute_stack(void) {}
++void __absvti2(void) {}
++void __addvti3(void) {}
++void __mulvti3(void) {}
++void __negvti2(void) {}
++void __subvti3(void) {}
++void __divdc3(void) {}
++void __divsc3(void) {}
++void __divxc3(void) {}
++void __muldc3(void) {}
++void __mulsc3(void) {}
++void __multc3(void) {}
++void __mulxc3(void) {}
++void __powidf2(void) {}
++void __powisf2(void) {}
++void __powixf2(void) {}
++void _Unwind_GetIPInfo(void) {}
++void __floatuntidf(void) {}
++void __floatuntisf(void) {}
++void __floatuntixf(void) {}
++void __addtf3(void) {}
++void __bswapdi2(void) {}
++void __bswapsi2(void) {}
++void __divtc3(void) {}
++void __divtf3(void) {}
++void __emutls_get_address(void) {}
++void __emutls_register_common(void) {}
++void __eqtf2(void) {}
++void __extenddftf2(void) {}
++void __extendsftf2(void) {}
++void __extendxftf2(void) {}
++void __fixtfdi(void) {}
++void __fixtfsi(void) {}
++void __fixtfti(void) {}
++void __fixunstfdi(void) {}
++void __fixunstfsi(void) {}
++void __fixunstfti(void) {}
++void __floatditf(void) {}
++void __floatsitf(void) {}
++void __floattitf(void) {}
++void __floatunditf(void) {}
++void __floatunsitf(void) {}
++void __floatuntitf(void) {}
++void __getf2(void) {}
++void __gttf2(void) {}
++void __letf2(void) {}
++void __lttf2(void) {}
++void __multf3(void) {}
++void __negtf2(void) {}
++void __powitf2(void) {}
++void __subtf3(void) {}
++void __trunctfdf2(void) {}
++void __trunctfsf2(void) {}
++void __trunctfxf2(void) {}
++void __unordtf2(void) {}
++void __clrsbdi2(void) {}
++void __clrsbti2(void) {}
++void __cpu_indicator_init(void) {}
++int __cpu_model = 0;
++void __divmodti4(void) {}
+diff --git a/runtimes/cxxstdlib/libgcc_s.map b/runtimes/cxxstdlib/libgcc_s.map
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/runtimes/cxxstdlib/libgcc_s.map
+@@ -0,0 +1,222 @@
++GCC_12.0.0 {
++  global:
++    __divhc3;
++    __eqhf2;
++    __extendhfdf2;
++    __extendhfsf2;
++    __extendhftf2;
++    __extendhfxf2;
++    __fixhfti;
++    __fixunshfti;
++    __floattihf;
++    __floatuntihf;
++    __mulhc3;
++    __nehf2;
++    __truncdfhf2;
++    __truncsfhf2;
++    __trunctfhf2;
++    __truncxfhf2;
++};
++GCC_13.0.0 {
++  global:
++    __extendbfsf2;
++    __floattibf;
++    __floatuntibf;
++    __truncdfbf2;
++    __trunchfbf2;
++    __truncsfbf2;
++    __trunctfbf2;
++    __truncxfbf2;
++};
++GCC_14.0.0 {
++  global:
++    __divmodbitint4;
++    __fixdfbitint;
++    __fixsfbitint;
++    __fixtfbitint;
++    __fixxfbitint;
++    __floatbitintbf;
++    __floatbitintdf;
++    __floatbitinthf;
++    __floatbitintsf;
++    __floatbitinttf;
++    __floatbitintxf;
++    __gcc_nested_func_ptr_created;
++    __gcc_nested_func_ptr_deleted;
++    __hardcfr_check;
++    __mulbitint3;
++    __strub_enter;
++    __strub_leave;
++    __strub_update;
++};
++GCC_3.0 {
++  global:
++    _Unwind_DeleteException;
++    _Unwind_Find_FDE;
++    _Unwind_ForcedUnwind;
++    _Unwind_GetDataRelBase;
++    _Unwind_GetGR;
++    _Unwind_GetIP;
++    _Unwind_GetLanguageSpecificData;
++    _Unwind_GetRegionStart;
++    _Unwind_GetTextRelBase;
++    _Unwind_RaiseException;
++    _Unwind_Resume;
++    _Unwind_SetGR;
++    _Unwind_SetIP;
++    __absvdi2;
++    __absvsi2;
++    __addvdi3;
++    __addvsi3;
++    __ashlti3;
++    __ashrti3;
++    __clear_cache;
++    __cmpti2;
++    __deregister_frame;
++    __deregister_frame_info;
++    __deregister_frame_info_bases;
++    __divti3;
++    __extendsfdf2;
++    __ffsdi2;
++    __ffsti2;
++    __fixdfti;
++    __fixsfti;
++    __fixunsdfdi;
++    __fixunsdfti;
++    __fixunssfdi;
++    __fixunssfti;
++    __fixunsxfdi;
++    __fixunsxfti;
++    __fixxfti;
++    __floattidf;
++    __floattisf;
++    __floattixf;
++    __lshrti3;
++    __modti3;
++    __multi3;
++    __mulvdi3;
++    __mulvsi3;
++    __negti2;
++    __negvdi2;
++    __negvsi2;
++    __netf2;
++    __register_frame;
++    __register_frame_info;
++    __register_frame_info_bases;
++    __register_frame_info_table;
++    __register_frame_info_table_bases;
++    __register_frame_table;
++    __subvdi3;
++    __subvsi3;
++    __truncdfsf2;
++    __ucmpti2;
++    __udivmodti4;
++    __udivti3;
++    __umodti3;
++};
++GCC_3.3 {
++  global:
++    _Unwind_Backtrace;
++    _Unwind_FindEnclosingFunction;
++    _Unwind_GetCFA;
++    _Unwind_Resume_or_Rethrow;
++};
++GCC_3.3.1 {
++  global:
++    __gcc_personality_v0;
++};
++GCC_3.4 {
++  global:
++    __clzdi2;
++    __clzti2;
++    __ctzdi2;
++    __ctzti2;
++    __paritydi2;
++    __parityti2;
++    __popcountdi2;
++    __popcountti2;
++};
++GCC_3.4.2 {
++  global:
++    __enable_execute_stack;
++};
++GCC_3.4.4 {
++  global:
++    __absvti2;
++    __addvti3;
++    __mulvti3;
++    __negvti2;
++    __subvti3;
++};
++GCC_4.0.0 {
++  global:
++    __divdc3;
++    __divsc3;
++    __divxc3;
++    __muldc3;
++    __mulsc3;
++    __multc3;
++    __mulxc3;
++    __powidf2;
++    __powisf2;
++    __powixf2;
++};
++GCC_4.2.0 {
++  global:
++    _Unwind_GetIPInfo;
++    __floatuntidf;
++    __floatuntisf;
++    __floatuntixf;
++};
++GCC_4.3.0 {
++  global:
++    __addtf3;
++    __bswapdi2;
++    __bswapsi2;
++    __divtc3;
++    __divtf3;
++    __emutls_get_address;
++    __emutls_register_common;
++    __eqtf2;
++    __extenddftf2;
++    __extendsftf2;
++    __extendxftf2;
++    __fixtfdi;
++    __fixtfsi;
++    __fixtfti;
++    __fixunstfdi;
++    __fixunstfsi;
++    __fixunstfti;
++    __floatditf;
++    __floatsitf;
++    __floattitf;
++    __floatunditf;
++    __floatunsitf;
++    __floatuntitf;
++    __getf2;
++    __gttf2;
++    __letf2;
++    __lttf2;
++    __multf3;
++    __negtf2;
++    __powitf2;
++    __subtf3;
++    __trunctfdf2;
++    __trunctfsf2;
++    __trunctfxf2;
++    __unordtf2;
++};
++GCC_4.7.0 {
++  global:
++    __clrsbdi2;
++    __clrsbti2;
++};
++GCC_4.8.0 {
++  global:
++    __cpu_indicator_init;
++    __cpu_model;
++};
++GCC_7.0.0 {
++  global:
++    __divmodti4;
++};

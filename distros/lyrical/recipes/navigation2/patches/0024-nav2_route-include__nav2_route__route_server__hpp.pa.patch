@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: nav2_route: include__nav2_route__route_server__hpp.patch
+
+Imported from modules/nav2_route/1.5.2-2.rcr.0/patches/include__nav2_route__route_server__hpp.patch.
+---
+ .../include/nav2_route/route_server.hpp       | 31 +++++++++++++++++--
+ 1 file changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/nav2_route/include/nav2_route/route_server.hpp b/nav2_route/include/nav2_route/route_server.hpp
+index 2c9dda9024439f19e058f1e200e3a1f72d100ced..ed40651eb262b666851bce71a3c421244555862c 100644
+--- a/nav2_route/include/nav2_route/route_server.hpp
++++ b/nav2_route/include/nav2_route/route_server.hpp
+@@ -161,7 +161,27 @@ protected:
+    * @return if the request is valid
+    */
+   template<typename ActionT>
+-  bool isRequestValid(typename nav2::SimpleActionServer<ActionT>::SharedPtr & action_server);
++  bool isRequestValid(typename nav2::SimpleActionServer<ActionT>::SharedPtr & action_server)
++  {
++    if (!action_server || !action_server->is_server_active()) {
++      RCLCPP_DEBUG(get_logger(), "Action server unavailable or inactive. Stopping.");
++      return false;
++    }
++
++    if (action_server->is_cancel_requested()) {
++      RCLCPP_INFO(get_logger(), "Goal was canceled. Canceling route planning action.");
++      action_server->terminate_all();
++      return false;
++    }
++
++    if (graph_.empty()) {
++      RCLCPP_INFO(get_logger(), "No graph set! Aborting request.");
++      action_server->terminate_current();
++      return false;
++    }
++
++    return true;
++  }
+ 
+   /**
+    * @brief Populate result for compute route action
+@@ -212,7 +232,14 @@ protected:
+    * @param exception Exception message
+    */
+   template<typename GoalT>
+-  void exceptionWarning(const std::shared_ptr<const GoalT> goal, const std::exception & ex);
++  void exceptionWarning(const std::shared_ptr<const GoalT> goal, const std::exception & ex)
++  {
++    RCLCPP_WARN(
++      get_logger(),
++      "Route server failed on request: Start: [(%0.2f, %0.2f) / %i] Goal: [(%0.2f, %0.2f) / %i]:"
++      " \"%s\"", goal->start.pose.position.x, goal->start.pose.position.y, goal->start_id,
++      goal->goal.pose.position.x, goal->goal.pose.position.y, goal->goal_id, ex.what());
++  }
+ 
+   typename ComputeRouteServer::SharedPtr compute_route_server_;
+   typename ComputeAndTrackRouteServer::SharedPtr compute_and_track_route_server_;

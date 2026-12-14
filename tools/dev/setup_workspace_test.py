@@ -62,6 +62,8 @@ class TestRender(unittest.TestCase):
         self.assertIn("common:ros_base --target_pattern_file=ros-ros_base.txt", text)
         self.assertIn("src\n", sw.render_bazelignore())
         self.assertNotIn("--platforms=@rosdep", text)
+        # Launch tests start several processes each: fewer tests at once than cores.
+        self.assertIn("test --local_test_jobs=HOST_CPUS*.25", text)
 
     def test_bazelrc_has_a_config_per_dependency_source(self):
         text = sw.render_bazelrc("lyrical", ["ros_core"], "/tmp", Path("/repo"), ["ubuntu-resolute"])

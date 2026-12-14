@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: fkie_message_filters: src__publisher_subscriber_base__cpp.patch
+
+Imported from modules/fkie_message_filters/3.4.0-1.rcr.0/patches/src__publisher_subscriber_base__cpp.patch.
+---
+ .../src/publisher_subscriber_base.cpp         | 32 +++++++++++++------
+ 1 file changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/fkie_message_filters/src/publisher_subscriber_base.cpp b/fkie_message_filters/src/publisher_subscriber_base.cpp
+index 90b88314eafd96d7161652835baf4940d3b16602..0d693ea28d94e66ed151e60f8b1c280655b14f70 100644
+--- a/fkie_message_filters/src/publisher_subscriber_base.cpp
++++ b/fkie_message_filters/src/publisher_subscriber_base.cpp
+@@ -36,16 +36,32 @@ FKIE_MF_BEGIN_ABI_NAMESPACE
+ class PublisherBase::Monitor
+ {
+ public:
+-    ~Monitor() {}
++    ~Monitor()
++    {
++        shutdown_flag_.store(true);
++        node_graph_interface_->notify_graph_change();
++        if (thread_.joinable())
++            thread_.join();
++    }
+ 
+     void detach(PublisherBase* publisher)
+     {
+-        std::lock_guard<std::mutex> lock{mutex_};
+-        publishers_.erase(publisher);
+-        if (publishers_.empty())
++        bool empty = false;
++        {
++            std::lock_guard<std::mutex> lock{mutex_};
++            publishers_.erase(publisher);
++            empty = publishers_.empty();
++            if (empty)
++            {
++                shutdown_flag_.store(true);
++                node_graph_interface_->notify_graph_change();
++            }
++        }
++        if (empty)
+         {
+-            shutdown_flag_.store(true);
+-            node_graph_interface_->notify_graph_change();
++            std::lock_guard<std::mutex> lock{singleton_mutex_};
++            if (singleton_.get() == this)
++                singleton_.reset();
+         }
+     }
+ 
+@@ -59,7 +75,7 @@ public:
+     instance(const rclcpp::node_interfaces::NodeGraphInterface::SharedPtr& node_graph_interface)
+     {
+         std::lock_guard<std::mutex> lock{singleton_mutex_};
+-        if (!singleton_)
++        if (!singleton_ || singleton_->shutdown_flag_.load())
+             singleton_ = std::shared_ptr<Monitor>(new Monitor(node_graph_interface));
+         return singleton_;
+     }
+@@ -69,7 +85,6 @@ private:
+         : node_graph_interface_(node_graph_interface), graph_event_(node_graph_interface_->get_graph_event()),
+           shutdown_flag_(false), thread_(std::bind(&Monitor::run, this))
+     {
+-        thread_.detach();
+     }
+ 
+     void run()
+@@ -87,7 +102,6 @@ private:
+                 }
+             }
+         }
+-        singleton_.reset();
+     }
+ 
+     rclcpp::node_interfaces::NodeGraphInterface::SharedPtr node_graph_interface_;

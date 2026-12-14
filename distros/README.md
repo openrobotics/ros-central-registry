@@ -1030,6 +1030,33 @@ why, so it can be revisited.
     packages, four of them RMW implementations, because `@rmw_implementation//:rmw` defaults to
     `dynamic`; pinning one drops the rest. Root filesystems also had absolute symlinks pointing
     into the extracted tree (the ELF interpreter link in distroless); they are made absolute again.
+33. **Test concurrency (`test --local_test_jobs=HOST_CPUS*.25`).** Bazel defaults to running one
+    test per host CPU core, but each ROS launch test spawns multiple processes (nodes, component
+    containers, launch service), oversubscribing the host several times over and causing
+    timing-sensitive tests (`test_launch_ros`, `test_tf2`, `diagnostic_aggregator`,
+    `pendulum_control`) to miss discovery/startup windows. On a 64-core host, 18 of 56 launch-heavy
+    tests failed at 64 concurrent tests (338s) vs 0 of 56 (168/168 runs) at 16 (358s); the full
+    `desktop_full` suite took the same wall time (~1076s vs ~1063s) and went from 17 failures to
+    zero without retries. `setup_workspace` now writes `test --local_test_jobs=HOST_CPUS*.25` into
+    the workspace `.bazelrc`.
+34. **OS unwinder (`libgcc_s.so.1`), exec-config `cxx_runtime`, and git submodules.** Exercising
+    `system_tests` (`--config=ci`) and `rosdistro.repos` surfaced three toolchain/workspace bugs:
+    - On `libstdcxx` OS builds, `cxx_runtime` only linked `libstdcxx_system.so`, leaving LLVM's
+      static `libunwind.a` linked into every `.so` (e.g. `_rclpy_pybind11.so`). When `libfastdds.so`
+      threw a C++ exception during UDP port probing, LLVM's `_Unwind_Resume` called `libstdc++.so.6`'s
+      `__gxx_personality_v0`, mixing LLVM `libunwind` and the system `libgcc_s.so.1` on the same
+      `_Unwind_Context` and segfaulting. Added `libgcc_s_system_interface` (a versioned
+      `cc_runtime_stage0_shared_library` with `SONAME=libgcc_s.so.1`) to `system_libraries` for
+      `:libstdcxx_linux` in `distros/rosdep/patches/llvm.shared-cxx-runtime.patch` so OS binaries
+      share the distro's single `libgcc_s.so.1` unwinder.
+    - When `test_security` built `sros2` (and therefore `rclpy` / `rcl` / `rcl_action`) in `exec`
+      configuration, `cc_shared_runtime`'s static-library entries tripped `rules_cc`'s
+      duplicate-static-library check across `cc_shared_library` targets. Passing the static archives
+      via `user_link_flags` + `additional_inputs` in `is_tool_configuration()` resolves this.
+    - 37 Bazel-packaged repositories in `rosdistro.repos` (e.g. `ompl`, `nao_lola`, `coal`, `mrpt3`,
+      `nanoeigenpy`, `webots_ros2`) rely on git submodules that bloom/gbp flattened into release
+      tarballs; `setup_workspace.py` now runs `git submodule update --init --recursive` when a
+      repository contains `.gitmodules`.
 
 ## Decisions taken for the first version
 
@@ -1229,24 +1256,34 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   (such as `rcr-nightly/tools/extra_modules/`).
 - **lyrical `desktop_full`, all six dependency sources.** Zero `rosdistro`, zero `@pip_ros`:
   `check_recipes` 142 of 142, `check_deps` 0 violations. One pass from one state of the tree
-  (2026-12-13, Windows changes included, x86_64 host), `bazel test --config=<source>
-  --config=desktop_full --flaky_test_attempts=3`; every target built on every source:
+  (2026-12-14, Windows changes, shared C++ runtime, `:ament_runtime`, `//closure:talker`, and
+  `--local_test_jobs=HOST_CPUS*.25` included, x86_64 host), `bazel test --config=<source>
+  --config=desktop_full --cache_test_results=no` (single attempt, no retries); every target built
+  and every executed test passed on every source:
 
-  | Source | Tests passed | Failed | Passed on a retry | Skipped |
+  | Source | Tests passed | Failed | Skipped | Wall time |
   |---|---|---|---|---|
-  | `bcr` | 1285 | 0 | 0 | 23 |
-  | `ubuntu-resolute` | 1281 | 0 | 1 | 27 |
-  | `debian-trixie` | 1281 | 0 | 1 | 27 |
-  | `fedora-44` | 1281 | 0 | 1 | 27 |
-  | `rhel-10` | 1281 | 0 | 2 | 27 |
-  | `fedora-45` | 1279 | 2 | 1 | 27 |
+  | `bcr` (glibc 2.34 + libc++) | 1286 | 0 | 23 | 1076s |
+  | `ubuntu-resolute` | 1281 | 0 | 28 | 1021s |
+  | `debian-trixie` | 1281 | 0 | 28 | 1009s |
+  | `fedora-44` | 1281 | 0 | 28 | 980s |
+  | `fedora-45` | 1281 | 0 | 28 | 1009s |
+  | `rhel-10` | 1281 | 0 | 28 | 957s |
 
-  The two `fedora-45` failures (`@test_launch_ros//:actions__test_composable_node_container`,
-  `@test_tf2//:buffer_client_tester_launch_py`) failed three times in the full run and pass 3 of 3
-  run on their own. Launch-based tests fail under full-build load on every source, a different
-  few each run (`test_launch_ros`, `test_tf2`, `diagnostic_aggregator`, `rclcpp` executors);
-  `@teleop_twist_joy//test:test_no_enable_joy_launch_test` has an upstream race (the node
-  publishes one message, which the test can miss) and hangs now and then.
+  (`bcr` runs 5 more tests than OS sources: `//closure:talker` plus 4 source-only tests.)
+- **lyrical `--config=ci`, all six dependency sources.** Imported `rosidl_dds`
+  (`rosidl_generator_dds_idl`) and `system_tests` (`test_cli`, `test_cli_remapping`,
+  `test_communication`, `test_quality_of_service`, `test_rclcpp`, `test_rosidl_buffer`,
+  `test_security`). Full `bcr --config=ci` passes **1279/1279** (23 skipped); all 8 `ci.repos`
+  packages pass **80/80** across all six sources (`bcr`, `ubuntu-resolute`, `debian-trixie`,
+  `fedora-44`, `fedora-45`, `rhel-10`).
+- **lyrical `--config=rosdistro` (in progress).** Codified full `@rosdistro` dissolution (loads,
+  fixed labels, `requirement()` → `@rosdep-python3-*`, `MODULE.bazel` cleanup, `:ament_runtime`) in
+  `import_recipes.py` and imported all 500 remaining RCR-backed repositories from `rosdistro.repos`
+  (644 recipes total, 1,800 packages with Bazel files, 241 rosdep proxies, `check_deps` 0
+  violations). First `bcr` build of `--config=rosdistro` built **20,705 of 27,526 targets**
+  (23,893 analyzed); remaining ~260 packages are primarily upstream header/source list drift from
+  older `modules/` tags plus ~20 remaining third-party proxies.
 - **Not built on `fedora-45` and `rhel-10`:** `gz_physics_vendor`, `gz_sim_vendor`, `ros_gz_sim`,
   `ros_gz_sim_demos` and a few targets of `gz_fuel_tools_vendor`, `ros_gz` and `simulation` (about
   187 targets, no tests), `incompatible` because the distributions don't package `fcl` (decision 24).

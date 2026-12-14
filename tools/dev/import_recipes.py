@@ -52,6 +52,89 @@ from tools.dev.setup_workspace import DEFAULT_WORKSPACE, SRC_DIR
 
 _ROSDISTRO_CC = re.compile(r'"@rosdistro//cc:([^"]+)"')
 _BAZEL_DEP_LINE = re.compile(r'(?m)^bazel_dep\(name = "([^"]+)"')
+_MODULE_NAME_RE = re.compile(r'(?ms)^module\([^)]*?name\s*=\s*"([^"]+)"')
+_LOAD_RE = re.compile(r'(?ms)^load\(\s*"(@rosdistro//[^"]+\.bzl)"\s*,([^)]*)\)\n')
+_REQUIREMENT_RE = re.compile(r'\brequirement\("([^"]+)"\)')
+_PIP_LOAD_RE = re.compile(r'(?m)^load\("@pip_ros//:requirements\.bzl",\s*"requirement"\)\n')
+_ROSDISTRO_AMENT_PKG_LINE = re.compile(r'(?m)^[ \t]*"@rosdistro//:ament_package",\n')
+_ROSDISTRO_DEP_LINE = re.compile(r'(?m)^bazel_dep\(name = "rosdistro"[^\n]*\)\n')
+_PIP_EXT_BLOCK = re.compile(
+    r'(?ms)^pip_ros\s*=\s*use_extension\("@rosdistro//python:defs\.bzl",\s*"pip_ros"\)\n'
+    r'(?:use_repo\(\s*pip_ros\b[^)]*\)\n)?'
+)
+
+# Symbols dissolved out of @rosdistro//*.bzl -> (new .bzl label, module name).
+_SYMBOL_HOME: Dict[str, Tuple[str, str]] = {
+    "ament_index": ("@ament_cmake_core//:defs.bzl", "ament_cmake_core"),
+    "ament_package": ("@ament_cmake_core//:defs.bzl", "ament_cmake_core"),
+    "ament_underlay": ("@ament_cmake_core//:defs.bzl", "ament_cmake_core"),
+    "register_ament_files": ("@ament_cmake_core//:defs.bzl", "ament_cmake_core"),
+    "register_ament_resource": ("@ament_cmake_core//:defs.bzl", "ament_cmake_core"),
+    "AmentCMakeExportsInfo": ("@ament_cmake_core//:defs.bzl", "ament_cmake_core"),
+    "ros_local_defines": ("@ament_cmake_ros_core//:defs.bzl", "ament_cmake_ros_core"),
+    "ros_exports_header": ("@ament_cmake_ros_core//:defs.bzl", "ament_cmake_ros_core"),
+    "collect_transitive_dynamic_deps": ("@rosdep//cc:defs.bzl", "rosdep"),
+    "cc_public_headers": ("@rosdep//cc:defs.bzl", "rosdep"),
+    "py_pytest": ("@ament_cmake_pytest//:defs.bzl", "ament_cmake_pytest"),
+    "generate_version_h": ("@ament_cmake_gen_version_h//:defs.bzl", "ament_cmake_gen_version_h"),
+    "generate_ros_version_defines": ("@ament_cmake_gen_version_h//:defs.bzl", "ament_cmake_gen_version_h"),
+    "ros_version_header": ("@ament_cmake_gen_version_h//:defs.bzl", "ament_cmake_gen_version_h"),
+    "ros_jrl_headers": ("@rosdep-jrl-cmakemodules//:defs.bzl", "rosdep-jrl-cmakemodules"),
+}
+
+# Fixed @rosdistro target labels that moved to their owning ROS/rosdep module.
+_FIXED_LABELS: Dict[str, Tuple[str, str]] = {
+    "@rosdistro//cc:bazel_test_helper": ("@ament_cmake_gtest//:bazel_test_helper", "ament_cmake_gtest"),
+    "@rosdistro//cc:googletest": ("@ament_cmake_gtest//:googletest", "ament_cmake_gtest"),
+    "@rosdistro//cc:boringssl_crypto_library": ("@rosdep-openssl//:boringssl_crypto_library", "rosdep-openssl"),
+    "@rosdistro//cc:boringssl_ssl_library": ("@rosdep-openssl//:boringssl_ssl_library", "rosdep-openssl"),
+    "@rosdistro//cc:openssl_crypto_library": ("@rosdep-openssl//:openssl_crypto_library", "rosdep-openssl"),
+    "@rosdistro//cc:openssl_ssl_library": ("@rosdep-openssl//:openssl_ssl_library", "rosdep-openssl"),
+    "@rosdistro//cc:OgreMain": ("@rviz_ogre_vendor//:OgreMain", "rviz_ogre_vendor"),
+    "@rosdistro//cc:OgreMain_library": ("@rviz_ogre_vendor//:OgreMain_library", "rviz_ogre_vendor"),
+    "@rosdistro//cc:OgreOverlay": ("@rviz_ogre_vendor//:OgreOverlay", "rviz_ogre_vendor"),
+    "@rosdistro//cc:OgreOverlay_library": ("@rviz_ogre_vendor//:OgreOverlay_library", "rviz_ogre_vendor"),
+    "@rosdistro//cc:mcap": ("@mcap_vendor//:mcap", "mcap_vendor"),
+    "@rosdistro//cc:mcap_library": ("@mcap_vendor//:mcap_library", "mcap_vendor"),
+    "@rosdistro//cc:opencv_contrib_ximgproc": ("@rosdep-libopencv-dev//:opencv_contrib_ximgproc", "rosdep-libopencv-dev"),
+    "@rosdistro//cc:opencv_contrib_ximgproc_library": ("@rosdep-libopencv-dev//:opencv_contrib_ximgproc_library", "rosdep-libopencv-dev"),
+    "@rosdistro//cc:avahi": ("@rosdep-libiio-dev//:avahi", "rosdep-libiio-dev"),
+    "@rosdistro//cc:avahi_library": ("@rosdep-libiio-dev//:avahi_library", "rosdep-libiio-dev"),
+    "@rosdistro//cc:glu": ("@rosdep-wxwidgets//:glu", "rosdep-wxwidgets"),
+    "@rosdistro//cc:glu_library": ("@rosdep-wxwidgets//:glu_library", "rosdep-wxwidgets"),
+    "@rosdistro//cc:poco_foundation": ("@rosdep-libgstreamer-plugins-base1.0-dev//:poco_foundation", "rosdep-libgstreamer-plugins-base1.0-dev"),
+    "@rosdistro//cc:poco_foundation_shared": ("@rosdep-libgstreamer-plugins-base1.0-dev//:poco_foundation_shared", "rosdep-libgstreamer-plugins-base1.0-dev"),
+    "@rosdistro//cc:qhull_r_shared": ("@rosdep-libpcl-all-dev//:qhull_r_shared", "rosdep-libpcl-all-dev"),
+    "@rosdistro//cc:libuuid": ("@rosdep-uuid//:libuuid", "rosdep-uuid"),
+    "@rosdistro//cc:libuuid_library": ("@rosdep-uuid//:libuuid_library", "rosdep-uuid"),
+    "@rosdistro//cc:flatc": ("@rosdep-libflatbuffers-dev//:flatc", "rosdep-libflatbuffers-dev"),
+    "@rosdistro//cc:absl_memory": ("@rosdep-abseil-cpp//:absl_memory", "rosdep-abseil-cpp"),
+    "@rosdistro//cc:absl_optional": ("@rosdep-abseil-cpp//:absl_optional", "rosdep-abseil-cpp"),
+    "@rosdistro//cc:absl_strings": ("@rosdep-abseil-cpp//:absl_strings", "rosdep-abseil-cpp"),
+    "@rosdistro//cc:absl_synchronization": ("@rosdep-abseil-cpp//:absl_synchronization", "rosdep-abseil-cpp"),
+    "@rosdistro//cc:ffmpeg_avcodec": ("@rosdep-ffmpeg//:ffmpeg_avcodec", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_avcodec_shared": ("@rosdep-ffmpeg//:ffmpeg_avcodec_shared", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_avformat": ("@rosdep-ffmpeg//:ffmpeg_avformat", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_avformat_shared": ("@rosdep-ffmpeg//:ffmpeg_avformat_shared", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_avutil": ("@rosdep-ffmpeg//:ffmpeg_avutil", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_avutil_shared": ("@rosdep-ffmpeg//:ffmpeg_avutil_shared", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_swresample": ("@rosdep-ffmpeg//:ffmpeg_swresample", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_swresample_shared": ("@rosdep-ffmpeg//:ffmpeg_swresample_shared", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_swscale": ("@rosdep-ffmpeg//:ffmpeg_swscale", "rosdep-ffmpeg"),
+    "@rosdistro//cc:ffmpeg_swscale_shared": ("@rosdep-ffmpeg//:ffmpeg_swscale_shared", "rosdep-ffmpeg"),
+    "@rosdistro//:rmw": ("@rmw_implementation//:rmw", "rmw_implementation"),
+    "@rosdistro//:tracing_enabled_linux": ("@tracetools//:tracing_enabled_linux", "tracetools"),
+    "@rosdistro//:install_prefix": ("@ros_workspace//:install_prefix", "ros_workspace"),
+    "@rosdistro//:dynamic_mode_off": ("@rosdep//:static_linkage", "rosdep"),
+}
+
+# Runtime attributes moved off ament_package onto :ament_runtime (ament_index).
+_RUNTIME_TARGET_ATTRS = ("executables", "programs", "libraries", "sonames", "components", "lib_data")
+_RUNTIME_RESOURCE_ATTRS = ("data", "data_strip_prefix", "data_strip_prefixes",
+                           "plugins", "plugin_category", "plugin_categories")
+_RUNTIME_SHARED_ATTRS = ("export_name", "package_xml")
+_AMENT_BLOCK_RE = re.compile(r"^(ament_index|ament_package)\(\n(.*?)^\)\n", re.M | re.S)
+_ATTR_START_RE = re.compile(r"^    ([a-z_]+) = ", re.M)
 
 
 @dataclass
@@ -75,18 +158,170 @@ class RepoImport:
     packages: List[PackageImport] = field(default_factory=list)
 
 
-def relabel(text: str, owner: Dict[str, str]) -> Tuple[str, Set[str], Set[str]]:
+def _norm_pip(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def load_pip_owners(rosdep_dir: Path) -> Dict[str, Tuple[str, str]]:
     """
-    Relabel `@rosdistro//cc:X` to `@rosdep-<key>//:X`. Returns the new text,
-    the proxies used and the targets with no owner (left as they are).
+    Scan distros/rosdep/rosdep-python3-*/BUILD.bazel for `alias(name = "...")`.
+    Returns normalized_pip_name -> (proxy_module, target_name).
+    """
+    out: Dict[str, Tuple[str, str]] = {}
+    if not rosdep_dir.is_dir():
+        return out
+    alias_re = re.compile(r'(?ms)^alias\(\s*name = "([^"]+)"')
+    for proxy in sorted(rosdep_dir.glob("rosdep-python3-*")):
+        build = proxy / "BUILD.bazel"
+        if not build.is_file():
+            continue
+        for target in alias_re.findall(build.read_text(errors="replace")):
+            out.setdefault(_norm_pip(target), (proxy.name, target))
+    return out
+
+
+def relabel_loads(text: str) -> Tuple[str, Set[str]]:
+    """
+    Dissolve `load("@rosdistro//...bzl", ...)` into the owning ROS/rosdep
+    modules. Unmapped symbols remain on their original load.
+    """
+    deps: Set[str] = set()
+    # Parse both `"sym"` and `alias = "sym"` items inside a load().
+    item_re = re.compile(r'(?:([A-Za-z_]\w*)\s*=\s*)?"([^"]+)"')
+
+    def sub(m: re.Match) -> str:
+        orig_bzl, args_body = m.group(1), m.group(2)
+        grouped: Dict[str, List[str]] = {}
+        kept: List[str] = []
+        for alias, sym in item_re.findall(args_body):
+            rendered = f'{alias} = "{sym}"' if alias else f'"{sym}"'
+            home = _SYMBOL_HOME.get(sym)
+            if home is None:
+                kept.append(rendered)
+            else:
+                new_bzl, mod = home
+                grouped.setdefault(new_bzl, []).append(rendered)
+                deps.add(mod)
+        lines = [f'load("{bzl}", {", ".join(syms)})\n' for bzl, syms in sorted(grouped.items())]
+        if kept:
+            lines.append(f'load("{orig_bzl}", {", ".join(kept)})\n')
+        return "".join(lines)
+
+    return _LOAD_RE.sub(sub, text), deps
+
+
+def relabel_requirements(text: str, pip_owners: Dict[str, Tuple[str, str]]) -> Tuple[str, Set[str], Set[str]]:
+    """Replace `requirement("pkg")` with `"@rosdep-python3-*//:target"`."""
+    deps: Set[str] = set()
+    unowned: Set[str] = set()
+
+    def sub(m: re.Match) -> str:
+        pkg = m.group(1)
+        hit = pip_owners.get(_norm_pip(pkg))
+        if hit is None:
+            unowned.add(f"pip:{pkg}")
+            return m.group(0)
+        proxy, target = hit
+        deps.add(proxy)
+        return f'"@{proxy}//:{target}"'
+
+    out = _REQUIREMENT_RE.sub(sub, text)
+    if not _REQUIREMENT_RE.search(out):
+        out = _PIP_LOAD_RE.sub("", out)
+    return out, deps, unowned
+
+
+def _split_attrs(body: str) -> Tuple[str, List[Tuple[str, str]]]:
+    starts = [(m.start(), m.group(1)) for m in _ATTR_START_RE.finditer(body)]
+    attrs = [(name, body[pos:(starts[i + 1][0] if i + 1 < len(starts) else len(body))])
+             for i, (pos, name) in enumerate(starts)]
+    lead = body[:starts[0][0]] if starts else body
+    return lead, attrs
+
+
+def _add_dep_attr(attrs: List[Tuple[str, str]], label: str) -> List[Tuple[str, str]] | None:
+    out = list(attrs)
+    for i, (n, t) in enumerate(out):
+        if n != "deps":
+            continue
+        if f'"{label}"' in t:
+            return out
+        m = re.match(r"    deps = \[\n", t)
+        if m:
+            out[i] = (n, t[:m.end()] + f'        "{label}",\n' + t[m.end():])
+            return out
+        m2 = re.fullmatch(r"    deps = (.*),\n", t, re.S)
+        if m2:
+            out[i] = (n, f'    deps = ["{label}"] + {m2.group(1)},\n')
+            return out
+        return None
+    return out + [("deps", f'    deps = ["{label}"],\n')]
+
+
+def migrate_ament_runtime(text: str) -> Tuple[str, Set[str]]:
+    """
+    Move runtime attributes off `ament_package` onto an `ament_index` target
+    named `:ament_runtime` that `ament_package` depends on, matching check_deps.
+    """
+    blocks = list(_AMENT_BLOCK_RE.finditer(text))
+    packages = [b for b in blocks if b.group(1) == "ament_package"]
+    indexes = [b for b in blocks if b.group(1) == "ament_index"]
+    if len(packages) != 1:
+        return text, set()
+    pkg = packages[0]
+    plead, pattrs = _split_attrs(pkg.group(2))
+    moving = [(n, t) for n, t in pattrs if n in _RUNTIME_TARGET_ATTRS or n in _RUNTIME_RESOURCE_ATTRS]
+    if not moving or any(re.search(r'^    name = "ament_runtime",$', b.group(2), re.M) for b in indexes):
+        return text, set()
+
+    deps_str = dict(pattrs).get("deps", "")
+    runtime: List[Tuple[str, str]] = ([("name", '    name = "ament_runtime",\n')]
+                                      + [(n, t) for n, t in pattrs if n in _RUNTIME_SHARED_ATTRS] + moving)
+    if '":ament_index"' in deps_str:
+        runtime_with_idx = _add_dep_attr(runtime, ":ament_index")
+        if runtime_with_idx is not None:
+            runtime = runtime_with_idx
+    new_runtime = "ament_index(\n" + "".join(t for _, t in runtime) + ")\n"
+
+    kept = [(n, t) for n, t in pattrs if n not in _RUNTIME_TARGET_ATTRS and n not in _RUNTIME_RESOURCE_ATTRS]
+    kept_with_rt = _add_dep_attr(kept, ":ament_runtime")
+    if kept_with_rt is None:
+        return text, set()
+    kept = [(n, t.replace('        ":ament_index",\n', "") if n == "deps" else t) for n, t in kept_with_rt]
+    new_pkg = f"ament_package(\n{plead}" + "".join(t for _, t in kept) + ")\n"
+    out = text[:pkg.start()] + new_runtime + "\n" + new_pkg + text[pkg.end():]
+
+    # Ensure `ament_index` is loaded from @ament_cmake_core//:defs.bzl.
+    loads = [m for m in re.finditer(r"^load\((.*?)\)\n", out, re.M | re.S)
+             if '"ament_package"' in m.group(1) or '"ament_index"' in m.group(1)]
+    if loads and not any('"ament_index"' in m.group(1) for m in loads):
+        m = loads[0]
+        out = out[:m.start()] + m.group(0).replace('"ament_package"', '"ament_index", "ament_package"', 1) + out[m.end():]
+    return out, {"ament_cmake_core"}
+
+
+def relabel(text: str, owner: Dict[str, str],
+            pip_owners: Dict[str, Tuple[str, str]] | None = None) -> Tuple[str, Set[str], Set[str]]:
+    """
+    Dissolve `@rosdistro` references into their owning ROS modules and
+    `@rosdep-*` proxies. Returns (new text, modules/proxies used, unowned targets).
     """
     used: Set[str] = set()
     unowned: Set[str] = set()
 
+    text, load_deps = relabel_loads(text)
+    used |= load_deps
+    text = _ROSDISTRO_AMENT_PKG_LINE.sub("", text)
+
+    for old, (new, mod) in _FIXED_LABELS.items():
+        if f'"{old}"' in text:
+            text = text.replace(f'"{old}"', f'"{new}"')
+            used.add(mod)
+
     def sub(m: re.Match) -> str:
         target = m.group(1)
         if target.endswith(".bzl"):
-            return m.group(0)  # rules stay in rosdistro
+            return m.group(0)
         key = owner.get(target)
         if key is None:
             unowned.add(target)
@@ -94,12 +329,24 @@ def relabel(text: str, owner: Dict[str, str]) -> Tuple[str, Set[str], Set[str]]:
         used.add(gr.proxy_name(key))
         return f'"@{gr.proxy_name(key)}//:{target}"'
 
-    return _ROSDISTRO_CC.sub(sub, text), used, unowned
+    text = _ROSDISTRO_CC.sub(sub, text)
+    if pip_owners is not None:
+        text, pip_deps, pip_unowned = relabel_requirements(text, pip_owners)
+        used |= pip_deps
+        unowned |= pip_unowned
+    return text, used, unowned
 
 
 def add_proxy_deps(module_text: str, proxies: Set[str]) -> str:
-    """Add a bazel_dep for each proxy MODULE.bazel doesn't depend on yet."""
-    have = set(_BAZEL_DEP_LINE.findall(module_text))
+    """
+    Drop `rosdistro` and its `pip_ros` extension from MODULE.bazel, and add a
+    `bazel_dep` for each proxy/module MODULE.bazel doesn't depend on yet.
+    """
+    module_text = _ROSDISTRO_DEP_LINE.sub("", module_text)
+    module_text = _PIP_EXT_BLOCK.sub("", module_text)
+    self_match = _MODULE_NAME_RE.search(module_text)
+    self_name = self_match.group(1) if self_match else ""
+    have = set(_BAZEL_DEP_LINE.findall(module_text)) | ({self_name} if self_name else set())
     missing = sorted(p for p in proxies if p not in have)
     if not missing:
         return module_text
@@ -126,7 +373,9 @@ def patch_order(module_dir: Path) -> Tuple[List[str], int]:
 
 
 def stage_package(repo_dir: Path, pkg: str, path: str, module_dir: Path, owner: Dict[str, str],
-                  upstream: Set[str]) -> Tuple[PackageImport, Dict[str, bytes], Dict[str, bytes]]:
+                  upstream: Set[str],
+                  pip_owners: Dict[str, Tuple[str, str]] | None = None
+                  ) -> Tuple[PackageImport, Dict[str, bytes], Dict[str, bytes]]:
     """
     Work out what one package adds. Returns (report, new files, replaced
     upstream files), both keyed by path relative to the repository root.
@@ -138,7 +387,10 @@ def stage_package(repo_dir: Path, pkg: str, path: str, module_dir: Path, owner: 
     for rel, src in module_files(module_dir).items():
         data = src.read_bytes()
         if src.suffix in (".bazel", ".bzl") or src.name in ("BUILD", "MODULE.bazel"):
-            text, used, missing = relabel(data.decode(), owner)
+            text, used, missing = relabel(data.decode(), owner, pip_owners)
+            if src.name in ("BUILD", "BUILD.bazel"):
+                text, rt_deps = migrate_ament_runtime(text)
+                used |= rt_deps
             proxies |= used
             unowned |= missing
             data = text.encode()
@@ -164,7 +416,8 @@ def write_files(repo_dir: Path, files: Dict[str, bytes]) -> None:
 
 
 def import_repo(repo_dir: Path, recipe_dir: Path, pin: str, branch: str, modules_dir: Path,
-                latest: Dict[str, str], owner: Dict[str, str], force: bool) -> RepoImport:
+                latest: Dict[str, str], owner: Dict[str, str], force: bool,
+                pip_owners: Dict[str, Tuple[str, str]] | None = None) -> RepoImport:
     report = RepoImport(name=repo_dir.name)
     if recipe_dir.exists() and not force:
         report.action, report.detail = "skipped", "already has a recipe (use --force to re-import)"
@@ -186,7 +439,7 @@ def import_repo(repo_dir: Path, recipe_dir: Path, pin: str, branch: str, modules
     all_new: Dict[str, bytes] = {}
     for pkg, path in sorted(packages.items()):
         module_dir = modules_dir / pkg / latest[pkg]
-        rep, new, replaced = stage_package(repo_dir, pkg, path, module_dir, owner, upstream)
+        rep, new, replaced = stage_package(repo_dir, pkg, path, module_dir, owner, upstream, pip_owners)
         staged.append((pkg, path, module_dir, rep, replaced))
         all_new.update(new)
         report.packages.append(rep)
@@ -249,7 +502,9 @@ def main() -> None:
     pins = rl.distro_pins(distro_dir)
     src = (repo_root / args.workspace / SRC_DIR).resolve()
     latest = gr.latest_modules(modules_dir)
-    owner = gr.owners(gr.load_keys(repo_root / gr.ROSDEP_DIR / gr.KEYS_FILE))
+    rosdep_dir = repo_root / gr.ROSDEP_DIR
+    owner = gr.owners(gr.load_keys(rosdep_dir / gr.KEYS_FILE))
+    pip_owners = load_pip_owners(rosdep_dir)
     branch = rl.branch_name(args.distro)
 
     names = args.repo or sorted(p.name for p in src.iterdir() if (p / ".git").exists())
@@ -260,7 +515,7 @@ def main() -> None:
             continue
         try:
             reports.append(import_repo(src / name, distro_dir / "recipes" / name, str(pins[name]["version"]),
-                                       branch, modules_dir, latest, owner, args.force))
+                                       branch, modules_dir, latest, owner, args.force, pip_owners))
         except rl.RecipeError as e:
             reports.append(RepoImport(name, "failed", str(e)))
 

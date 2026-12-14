@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: qml6_ros2_plugin: test__communication__cpp.patch
+
+Imported from modules/qml6_ros2_plugin/4.26.42-3.rcr.2/patches/test__communication__cpp.patch.
+---
+ test/communication.cpp | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/test/communication.cpp b/test/communication.cpp
+index c7e35f85fb81ab761385d27385818c02f44dc057..e68edc3b714186be689e73093cebc6dd6620ca0f 100644
+--- a/test/communication.cpp
++++ b/test/communication.cpp
+@@ -62,6 +62,15 @@ void waitFor( std::chrono::milliseconds timeout )
+   waitFor( []() { return false; }, timeout );
+ }
+ 
++// The publish loops below pace themselves with sleep_for(10ms). macOS timers
++// are coalesced and such a sleep routinely takes 13-15 ms, so the achieved
++// rate is ~70-80 Hz rather than ~100 Hz; scale the expectations accordingly.
++#if defined(__APPLE__)
++constexpr double kExpectedRateScale = 0.65;
++#else
++constexpr double kExpectedRateScale = 1.0;
++#endif
++
+ TEST( Communication, publisher )
+ {
+   Ros2QmlSingletonWrapper wrapper;
+@@ -408,7 +417,10 @@ TEST( Communication, subscriptionTelemetry )
+   }
+ 
+   ASSERT_TRUE( waitFor(
+-      [&]() { return subscriber->frequency() > 90.0f && subscriber->bandwidth() > 350.0f; }, 3s ) )
++      [&]() {
++        return subscriber->frequency() > 90.0f * kExpectedRateScale &&
++               subscriber->bandwidth() > 350.0f * kExpectedRateScale;
++      }, 3s ) )
+       << "Telemetry did not rise as expected. Frequency: " << subscriber->frequency()
+       << ", bandwidth: " << subscriber->bandwidth();
+ 

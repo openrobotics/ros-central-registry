@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: ros2_medkit_gateway: src__default_script_provider__cpp.patch
+
+Imported from modules/ros2_medkit_gateway/0.6.0-1.rcr.0/patches/src__default_script_provider__cpp.patch.
+---
+ .../src/default_script_provider.cpp               | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/ros2_medkit_gateway/src/default_script_provider.cpp b/src/ros2_medkit_gateway/src/default_script_provider.cpp
+index ff29d3b50096b4702eae41c72518ab24ce924776..e7b75feec3f5ea9b4bc0e41275d7393fce68574a 100644
+--- a/src/ros2_medkit_gateway/src/default_script_provider.cpp
++++ b/src/ros2_medkit_gateway/src/default_script_provider.cpp
+@@ -433,7 +433,18 @@ DefaultScriptProvider::start_execution(const std::string & entity_id, const std:
+   int stderr_pipe[2];
+   int stdin_pipe[2] = {-1, -1};
+ 
+-  if (pipe2(stdout_pipe, O_CLOEXEC) != 0 || pipe2(stderr_pipe, O_CLOEXEC) != 0) {
++  auto make_pipe = [](int fds[2]) -> int {
++#if defined(__APPLE__)
++    if (pipe(fds) != 0) return -1;
++    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
++    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
++    return 0;
++#else
++    return pipe2(fds, O_CLOEXEC);
++#endif
++  };
++
++  if (make_pipe(stdout_pipe) != 0 || make_pipe(stderr_pipe) != 0) {
+     {
+       std::lock_guard<std::mutex> lock(exec_mutex_);
+       active_execution_count_--;  // Release reserved slot
+@@ -442,7 +453,7 @@ DefaultScriptProvider::start_execution(const std::string & entity_id, const std:
+   }
+ 
+   if (pass_stdin_json) {
+-    if (pipe2(stdin_pipe, O_CLOEXEC) != 0) {
++    if (make_pipe(stdin_pipe) != 0) {
+       close(stdout_pipe[0]);
+       close(stdout_pipe[1]);
+       close(stderr_pipe[0]);
