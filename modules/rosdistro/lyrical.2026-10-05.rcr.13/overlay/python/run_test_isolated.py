@@ -132,8 +132,9 @@ def main(argv):
         # so Bazel does not copy it next to the program: it lives in the
         # runtime's root directory, which is PYTHONHOME.
         python_home = os.environ.get("PYTHONHOME")
-        if python_home and os.path.isdir(python_home):
+        if python_home:
             python_home = os.path.abspath(python_home)
+        if python_home and os.path.isdir(python_home):
             os.environ["PYTHONHOME"] = python_home
             os.environ["PATH"] = python_home + os.pathsep + os.environ.get("PATH", "")
         # Bazel's test encyclopedia gives tests HOME=$TEST_TMPDIR, but native
@@ -198,6 +199,15 @@ def main(argv):
         value = os.environ.get(var)
         if value:
             os.environ[var] = os.pathsep.join(os.path.abspath(p) if p else p for p in value.split(os.pathsep))
+    # Programs that embed Python get PYTHONHOME pointed at the hermetic
+    # runtime relative to the interpreter (e.g. "<python>/bin/python3/../..",
+    # see rclpy's test_python_allocator). CPython does not normalize it, and
+    # a path through a regular file does not resolve, so normalize it here.
+    python_home = os.environ.get("PYTHONHOME")
+    if python_home:
+        python_home = os.path.abspath(python_home)
+        if os.path.isdir(python_home):
+            os.environ["PYTHONHOME"] = python_home
     os.execvp(argv[0], argv)
 
 

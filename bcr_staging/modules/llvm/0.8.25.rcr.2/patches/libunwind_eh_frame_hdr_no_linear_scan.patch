@@ -1,0 +1,54 @@
+diff --git a/extensions/llvm.bzl b/extensions/llvm.bzl
+--- a/extensions/llvm.bzl
++++ b/extensions/llvm.bzl
+@@ -48,6 +48,7 @@
+     "//3rd_party/llvm-project/21.x/patches:llvm-bazel-windows-arm64-config.patch",
+     "//3rd_party/llvm-project/21.x/patches:llvm-compression-defines.patch",
+     "//3rd_party/llvm-project/21.x/patches:libcxx-mingw-classic-ctype-table.patch",
++    "//3rd_party/llvm-project/21.x/patches:libunwind-eh-frame-hdr-no-linear-scan.patch",
+ ] + _BEFORE_23_SOURCE_PATCHES + _DEFAULT_SOURCE_PATCHES
+ 
+ _LLVM_22_SOURCE_PATCHES = [
+diff --git a/3rd_party/llvm-project/21.x/patches/libunwind-eh-frame-hdr-no-linear-scan.patch b/3rd_party/llvm-project/21.x/patches/libunwind-eh-frame-hdr-no-linear-scan.patch
+new file mode 100644
+--- /dev/null
++++ b/3rd_party/llvm-project/21.x/patches/libunwind-eh-frame-hdr-no-linear-scan.patch
+@@ -0,0 +1,38 @@
++diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
++--- a/libunwind/src/UnwindCursor.hpp
+++++ b/libunwind/src/UnwindCursor.hpp
++@@ -1697,11 +1697,25 @@
++                                     sects.dwarf_section + fdeSectionOffsetHint,
++                                     &fdeInfo, &cieInfo);
++   }
+++  // Whether the object has an .eh_frame_hdr binary-search table. Such a
+++  // table lists every FDE in .eh_frame, so a miss means pc has no unwind
+++  // info and the linear scan below must not run: .eh_frame_hdr does not
+++  // record the size of .eh_frame, so the scan relies on a zero terminator
+++  // that not every linker emits (e.g. glibc's ld.so has none), and would
+++  // otherwise parse whatever follows .eh_frame as CIEs/FDEs and crash.
+++  bool haveIndexTable = false;
++ #if defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
++   if (!foundFDE && (sects.dwarf_index_section != 0)) {
++     foundFDE = EHHeaderParser<A>::findFDE(
++         _addressSpace, pc, sects.dwarf_index_section,
++         (uint32_t)sects.dwarf_index_section_length, &fdeInfo, &cieInfo);
+++    typename EHHeaderParser<A>::EHHeaderInfo hdrInfo;
+++    haveIndexTable =
+++        EHHeaderParser<A>::decodeEHHdr(
+++            _addressSpace, sects.dwarf_index_section,
+++            sects.dwarf_index_section + sects.dwarf_index_section_length,
+++            hdrInfo) &&
+++        hdrInfo.fde_count != 0;
++   }
++ #endif
++   if (!foundFDE) {
++@@ -1715,7 +1729,7 @@
++       foundInCache = foundFDE;
++     }
++   }
++-  if (!foundFDE) {
+++  if (!foundFDE && !haveIndexTable) {
++     // Still not found, do full scan of __eh_frame section.
++     foundFDE = CFI_Parser<A>::findFDE(_addressSpace, pc, sects.dwarf_section,
++                                       sects.dwarf_section_length, 0,
