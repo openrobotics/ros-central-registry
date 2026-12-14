@@ -220,17 +220,25 @@ def ament_index_symlinks(ctx):
     # A library in lib/ may be dlopen()ed through that path (e.g. as a
     # component or plugin), in which case its RUNPATH (relative to where Bazel
     # built it) does not resolve; make its shared-library dependencies
-    # available next to it, as an install tree would.
-    for target in ctx.attr.libraries:
-        if CcSharedLibraryInfo not in target:
-            continue
-        for dep in target[CcSharedLibraryInfo].dynamic_deps.to_list():
-            for library in dep.linker_input.libraries:
-                dynamic_library = library.resolved_symlink_dynamic_library or library.dynamic_library
-                if dynamic_library and "lib/" + dynamic_library.basename not in symlinks:
-                    symlinks["lib/" + dynamic_library.basename] = dynamic_library
+    # available next to it, as an install tree would. The same holds for an
+    # executable run from bin/ wherever runfiles are copies rather than
+    # symlinks (e.g. under remote execution): its RUNPATH does not resolve
+    # from there either, so its shared libraries must be found in lib/.
+    for target in ctx.attr.libraries + ctx.attr.executables:
+        if CcSharedLibraryInfo in target:
+            for dep in target[CcSharedLibraryInfo].dynamic_deps.to_list():
+                for library in dep.linker_input.libraries:
+                    dynamic_library = library.resolved_symlink_dynamic_library or library.dynamic_library
+                    if dynamic_library and "lib/" + dynamic_library.basename not in symlinks:
+                        symlinks["lib/" + dynamic_library.basename] = dynamic_library
         if DefaultInfo in target and target[DefaultInfo].default_runfiles:
+            is_executable = target in ctx.attr.executables
             for file in target[DefaultInfo].default_runfiles.files.to_list():
+                # For executables, only take the C++ shared libraries Bazel
+                # links against (under _solib_*), not e.g. Python extension
+                # modules that happen to be in their runfiles.
+                if is_executable and "/_solib_" not in "/" + file.short_path:
+                    continue
                 if _is_shared_library(file.basename) and "lib/" + file.basename not in symlinks:
                     symlinks["lib/" + file.basename] = file
 
