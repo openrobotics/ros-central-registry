@@ -391,6 +391,8 @@ ament_package(
 ```
 > [!IMPORTANT]
 > Internal targets within the package (such as tests or helper binaries) must **never** depend on `:ament_package`. They should depend on `:ament_index` (via `data`) or on direct library targets.
+>
+> More generally, an `ament_package` may only ever be referenced from the `deps` of another `ament_package` -- never from an `ament_index`, a library, a binary, a test or a launch target, in this package or any other (an `ament_index` lists its dependencies' `:ament_index` targets instead, and never `@rosdistro//:ament_package`). Referencing one anywhere else pulls that package's whole transitive install bundle, including any GPL/LGPL code, into the target. Every package must declare its own `:ament_index` for dependents to use, carrying the same runtime attributes (`executables`, `libraries`, `data`, `lib_data`, `components`, `plugins`, ...) as its `ament_package`. If the package's own binaries or tests list the index in their `data`, putting those binaries in `:ament_index` would form a cycle: give in-package targets a minimal `:ament_index_local` instead and keep `:ament_index` complete for downstream packages. Generated workspaces enforce this at build time with `@rosdistro//ament:ament_package_check.bzl%ament_package_check_aspect`, which fails analysis and names the offending target and attribute.
 
 
 ---

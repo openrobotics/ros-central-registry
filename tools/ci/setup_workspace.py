@@ -276,7 +276,7 @@ common --noexperimental_collect_system_network_usage
 # Just a small amount of compiler optimization leads to signficantly faster
 # simulation speeds. Do not remove this unless you absolutely need to.
 build --@llvm//config:fastbuild_optimization_mode=O1
-
+{ament_package_check}
 # Download outputs of requested top-level targets (and their runfiles, such as
 # shared libraries needed at runtime), without pulling down intermediate .o/.a
 # files whose downstream link actions are already remote cache hits. CI
@@ -647,12 +647,35 @@ def windows_run_under(python: str, script: str) -> str:
     return f"test:windows \"--run_under='{python}' -E '{script}'\""
 
 
+AMENT_PACKAGE_CHECK_BZL = "ament/ament_package_check.bzl"
+
+AMENT_PACKAGE_CHECK_FLAGS = """
+# Fail the build if any target references an ament_package other than through
+# another ament_package's `deps`: doing so drags that package's whole transitive
+# install bundle (and any GPL/LGPL code in it) into the target. See
+# @rosdistro//ament:ament_package_check.bzl.
+build --aspects=@rosdistro//{bzl}%ament_package_check_aspect
+""".format(bzl=AMENT_PACKAGE_CHECK_BZL.replace("/", ":", 1))
+
+
+def ament_package_check_flags(rosdistro_overlay_dir: Path) -> str:
+    """
+    The .bazelrc block enabling the ament_package usage check, or "" when the
+    rosdistro version the workspace resolves (whose overlay/ is given) doesn't
+    ship the aspect yet -- older releases must keep working.
+    """
+    if (rosdistro_overlay_dir / AMENT_PACKAGE_CHECK_BZL).is_file():
+        return AMENT_PACKAGE_CHECK_FLAGS
+    return ""
+
+
 def render_bazelrc(
     distro: str,
     variants: str,
     tmpdir: str,
     remote_cache_write: bool = False,
     windows_run_under: str = "",
+    ament_package_check: str = "",
 ) -> str:
     """
     Fill in BAZELRC_TEMPLATE. remote_cache_write gates the two flags that
@@ -660,6 +683,8 @@ def render_bazelrc(
     --google_default_credentials) -- see --remote-cache-write's help text.
     windows_run_under is the line produced
     by windows_run_under() (empty when not generating on a Windows host).
+    ament_package_check is the block produced by ament_package_check_flags()
+    (empty when the resolved rosdistro predates the check).
     """
     cache_write_config = (
         "common:ci --remote_upload_local_results=true\n"
@@ -671,6 +696,7 @@ def render_bazelrc(
         tmpdir=tmpdir,
         cache_write_config=cache_write_config,
         windows_run_under=windows_run_under,
+        ament_package_check=ament_package_check,
     )
 
 
@@ -1255,15 +1281,16 @@ register_toolchains(
         f"common:{variant_name} --target_pattern_file=ros-{variant_name}.txt"
         for variant_name in VARIANTS
     )
+    rosdistro_version = overrides.get("rosdistro", packages.get("rosdistro"))
+    rosdistro_overlay_dir = modules_dir / "rosdistro" / rosdistro_version / "overlay"
     run_under_windows = ""
     if os.name == "nt":
         # The interpreter running this script (the hermetic rules_python one;
         # _base_executable sees through a venv) and rosdistro's wrapper from
         # the rosdistro version this workspace resolves.
-        rosdistro_version = overrides.get("rosdistro", packages.get("rosdistro"))
         run_under_windows = windows_run_under(
             getattr(sys, "_base_executable", sys.executable),
-            str(modules_dir / "rosdistro" / rosdistro_version / "overlay" / "python" / "run_test_isolated.py"),
+            str(rosdistro_overlay_dir / "python" / "run_test_isolated.py"),
         )
         # Runfiles trees (common:windows --enable_runfiles) are file copies
         # unless Bazel may create symlinks, and copies are not refreshed when
@@ -1278,6 +1305,7 @@ register_toolchains(
                 tmpdir,
                 args.remote_cache_write,
                 windows_run_under=run_under_windows,
+                ament_package_check=ament_package_check_flags(rosdistro_overlay_dir),
             )
         )
 

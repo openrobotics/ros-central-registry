@@ -1,0 +1,64 @@
+--- a/launch_testing/pytest/hooks.py
++++ b/launch_testing/pytest/hooks.py
+@@ -13,7 +13,10 @@
+ # limitations under the License.
+ 
+ import copy
++import os
+ import pathlib
++import shutil
++import sys
+ from unittest import TestCase
+ 
+ from _pytest._code.code import ReprFileLocation
+@@ -22,6 +25,28 @@
+ 
+ from ..loader import LoadTestsFromPythonModule
+ from ..test_runner import LaunchTestRunner
++
++
++def _join_python_path(entries):
++    """
++    Join sys.path-style entries for PYTHONPATH.
++
++    Windows caps a single environment variable at 32767 characters, which the
++    absolute runfiles paths of a large Bazel test easily exceed; fall back to
++    paths relative to the current directory there (child processes started
++    by launch inherit it).
++    """
++    entries = [p for p in entries if p]
++    joined = os.pathsep.join(entries)
++    if os.name == 'nt' and len(joined) >= 32767:
++        relative = []
++        for p in entries:
++            try:
++                relative.append(os.path.relpath(p))
++            except ValueError:  # different drive
++                relative.append(p)
++        joined = os.pathsep.join(relative)
++    return joined
+ 
+ 
+ def _pytest_version_ge(major, minor=0, patch=0):
+@@ -294,3 +319,21 @@
+         'markers',
+         'launch_test: mark a generate_test_description function as a launch test entrypoint'
+     )
++    if 'TEST_SRCDIR' in os.environ:
++        os.environ['PYTHONPATH'] = _join_python_path(sys.path)
++        if shutil.which('ros2') is None:
++            bin_dir = os.path.join(
++                os.environ.get('TEST_TMPDIR', '/tmp'), 'ros2_bin'
++            )
++            os.makedirs(bin_dir, exist_ok=True)
++            ros2_bin = os.path.join(bin_dir, 'ros2')
++            with open(ros2_bin, 'w') as f:
++                f.write(
++                    '#!/bin/sh\n'
++                    f'exec "{sys.executable}" -c '
++                    '"import sys; from ros2cli.cli import main; sys.exit(main())" "$@"\n'
++                )
++            os.chmod(ros2_bin, 0o755)
++            os.environ['PATH'] = (
++                bin_dir + os.pathsep + os.environ.get('PATH', '')
++            )
