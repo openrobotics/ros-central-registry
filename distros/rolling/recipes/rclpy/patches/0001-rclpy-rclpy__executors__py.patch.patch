@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclpy: rclpy__executors__py.patch
+
+Imported from modules/rclpy/10.0.11-1.rcr.0/patches/rclpy__executors__py.patch.
+---
+ rclpy/rclpy/executors.py | 24 ++++++++++++++++--------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/rclpy/rclpy/executors.py b/rclpy/rclpy/executors.py
+index abc6bff1c5c146e0ea9c621b5e02415b5987ed55..756fc6d04743a1936b0b9555f4dd11667b54112c 100644
+--- a/rclpy/rclpy/executors.py
++++ b/rclpy/rclpy/executors.py
+@@ -984,14 +984,22 @@ class Executor(ContextManager['Executor']):
+ 
+                 context_stack.enter_context(self._context.handle)
+ 
+-                wait_set = _rclpy.WaitSet(
+-                    entity_count.num_subscriptions,
+-                    entity_count.num_guard_conditions,
+-                    entity_count.num_timers,
+-                    entity_count.num_clients,
+-                    entity_count.num_services,
+-                    entity_count.num_events,
+-                    self._context.handle)
++                try:
++                    wait_set = _rclpy.WaitSet(
++                        entity_count.num_subscriptions,
++                        entity_count.num_guard_conditions,
++                        entity_count.num_timers,
++                        entity_count.num_clients,
++                        entity_count.num_services,
++                        entity_count.num_events,
++                        self._context.handle)
++                except _rclpy.RCLError:
++                    # The context can be shut down (e.g. by the SIGINT handler)
++                    # between the context.ok() check above and here; report
++                    # that as the external shutdown it is.
++                    if not self._context.ok():
++                        raise ExternalShutdownException()
++                    raise
+ 
+                 wait_set.clear_entities()
+                 for sub_handle in sub_handles:

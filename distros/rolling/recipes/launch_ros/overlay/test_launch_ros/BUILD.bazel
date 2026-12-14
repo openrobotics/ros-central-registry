@@ -1,0 +1,85 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@ament_cmake_core//:defs.bzl", "ament_index")
+load("@ament_cmake_pytest//:defs.bzl", "py_pytest")
+load("//:libexec.bzl", "libexec_layout")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["package.xml"])
+
+# The nodes the tests launch by package/executable name.
+ament_index(
+    name = "ament_index",
+    package_xml = "package.xml",
+    deps = [
+        "@composition//:ament_index",
+        "@demo_nodes_py//:ament_index",
+        "@launch_ros//:ament_index",
+        "@lifecycle//:ament_index",
+        "@rclcpp_components//:ament_index",
+    ],
+)
+
+# Lay out launched executables under lib/<pkg>/ as launch_ros expects.
+libexec_layout(
+    name = "libexec",
+    executables = {
+        "@demo_nodes_py//:listener_qos": "demo_nodes_py",
+        "@demo_nodes_py//:talker_qos": "demo_nodes_py",
+        "@lifecycle//:lifecycle_talker": "lifecycle",
+        "@lifecycle//:lifecycle_listener": "lifecycle",
+        "@lifecycle//:lifecycle_service_client": "lifecycle",
+        "@rclcpp_components//:component_container": "rclcpp_components",
+        "@rclcpp_components//:component_container_event": "rclcpp_components",
+        "@rclcpp_components//:component_container_isolated": "rclcpp_components",
+        "@rclcpp_components//:component_container_mt": "rclcpp_components",
+    },
+)
+
+PYTHON_DEPS = [
+    "@builtin_interfaces//:py",
+    "@composition_interfaces//:py",
+    "@launch//:launch",
+    "@launch_ros//:launch_ros",
+    "@launch_xml//:launch_xml",
+    "@launch_yaml//:launch_yaml",
+    "@lifecycle_msgs//:py",
+    "@rclpy//:rclpy",
+    "@rmw_test_fixture_implementation//:rmw_test_fixture_implementation_py",
+    "@rosdep-python3-osrf-pycommon//:osrf_pycommon",
+    "@rosdep-python3-yaml//:pyyaml",
+    "@rosgraph_msgs//:py",
+]
+
+TEST_DATA = [
+    "conftest.py",
+    "pytest.ini",
+    ":ament_index",
+    ":libexec",
+] + glob(["test/**/*.yaml"])
+
+# ament_add_pytest_test over test/ (the linter tests are skipped: ament_lint is covered by
+# the launch_ros module itself): one target per test file.
+[
+    py_pytest(
+        name = src.removeprefix("test/test_launch_ros/").removesuffix(".py").replace("/", "__"),
+        timeout = "moderate",
+        srcs = [src],
+        data = TEST_DATA,
+        deps = PYTHON_DEPS,
+    )
+    for src in glob(["test/test_launch_ros/**/test_*.py"])
+]

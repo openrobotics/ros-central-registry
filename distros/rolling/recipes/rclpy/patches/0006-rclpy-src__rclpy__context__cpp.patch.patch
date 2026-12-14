@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclpy: src__rclpy__context__cpp.patch
+
+Imported from modules/rclpy/10.0.11-1.rcr.0/patches/src__rclpy__context__cpp.patch.
+---
+ rclpy/src/rclpy/context.cpp | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/rclpy/src/rclpy/context.cpp b/rclpy/src/rclpy/context.cpp
+index e6b7166fc52b6d1a4c3c738281b2c184bcdbd0f3..7625395de616c112c7abf6abc358753fcc53f584 100644
+--- a/rclpy/src/rclpy/context.cpp
++++ b/rclpy/src/rclpy/context.cpp
+@@ -62,7 +62,10 @@ Context::Context(py::list pyargs, size_t domain_id)
+         rcl_ret_t ret;
+         if (rcl_context_is_valid(context)) {
+           // shutdown first, if still valid
+-          ret = rcl_shutdown(context);
++          {
++            py::gil_scoped_release gil_release;
++            ret = rcl_shutdown(context);
++          }
+           if (RCL_RET_OK != ret) {
+             // Warning should use line number of the current stack frame
+             int stack_level = 1;
+@@ -73,7 +76,10 @@ Context::Context(py::list pyargs, size_t domain_id)
+             rcl_reset_error();
+           }
+         }
+-        ret = rcl_context_fini(context);
++        {
++          py::gil_scoped_release gil_release;
++          ret = rcl_context_fini(context);
++        }
+         if (RCL_RET_OK != ret) {
+           // Warning should use line number of the current stack frame
+           int stack_level = 1;
+@@ -157,7 +163,11 @@ Context::shutdown()
+   auto iter = std::find(g_contexts.begin(), g_contexts.end(), rcl_context_.get());
+   if (iter != g_contexts.end()) {
+     g_contexts.erase(iter);
+-    rcl_ret_t ret = rcl_shutdown(rcl_context_.get());
++    rcl_ret_t ret;
++    {
++      py::gil_scoped_release gil_release;
++      ret = rcl_shutdown(rcl_context_.get());
++    }
+     if (RCL_RET_OK != ret) {
+       throw RCLError("failed to shutdown");
+     }

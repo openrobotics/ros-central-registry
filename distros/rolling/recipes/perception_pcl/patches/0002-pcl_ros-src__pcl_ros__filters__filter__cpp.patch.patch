@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: pcl_ros: src__pcl_ros__filters__filter__cpp.patch
+
+Imported from modules/pcl_ros/2.10.0-1.rcr.1/patches/src__pcl_ros__filters__filter__cpp.patch.
+---
+ pcl_ros/src/pcl_ros/filters/filter.cpp | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/pcl_ros/src/pcl_ros/filters/filter.cpp b/pcl_ros/src/pcl_ros/filters/filter.cpp
+index feddb9c49a8f4192625a2849f9f92839160158b6..6125a8a5bcebdad83e147da790b22bc589dfc99b 100644
+--- a/pcl_ros/src/pcl_ros/filters/filter.cpp
++++ b/pcl_ros/src/pcl_ros/filters/filter.cpp
+@@ -193,8 +193,12 @@ void
+ pcl_ros::Filter::createPublishers()
+ {
+   auto pub_options = rclcpp::PublisherOptions();
+-  pub_options.event_callbacks.matched_callback = [this](rclcpp::MatchedInfo & /*info*/) {
+-      if (pub_output_->get_subscription_count() == 0) {
++  pub_options.event_callbacks.matched_callback = [this](rclcpp::MatchedInfo & info) {
++      // Use the event's own match count: get_subscription_count() reads the
++      // graph cache, which can lag behind this event and report 0 even though
++      // a subscription just matched -- that would unsubscribe us and, with no
++      // further matched events, never subscribe again.
++      if (info.current_count == 0) {
+         unsubscribe();
+       } else {
+         if (use_indices_) {
+@@ -202,7 +206,7 @@ pcl_ros::Filter::createPublishers()
+             subscribe();
+           }
+         } else {
+-          if (!sub_input_) {
++          if (!sub_input_ && !sub_input_filter_.getSubscriber()) {
+             subscribe();
+           }
+         }

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:44 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ BUILD.bazel        | 11 +++++++++--
+ test/test_xacro.py | 12 ++++++++----
+ 2 files changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 1ab391e66f3c1b3b0170fcfd8863016e2fd6973a..30037ab6261a5a34663e98b504b17487f0a88d28 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -12,8 +12,8 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-load("@bazel_skylib//rules:write_file.bzl", "write_file")
+ load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
++load("@bazel_skylib//rules:write_file.bzl", "write_file")
+ load("@rules_license//rules:license.bzl", "license")
+ load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+@@ -67,8 +67,8 @@ py_library(
+     visibility = ["//visibility:public"],
+     deps = [
+         "@ament_index_python",
+-        "@rules_python//python/runfiles",
+         "@rosdep-python3-yaml//:pyyaml",
++        "@rules_python//python/runfiles",
+     ],
+ )
+ 
+@@ -111,6 +111,13 @@ py_test(
+     name = "pytest",
+     srcs = ["test/test_xacro.py"],
+     data = [":test_data"],
++    # xacro reads and writes files with the locale's default encoding, which
++    # on Windows is not UTF-8 (the test data is); Python's UTF-8 mode (the
++    # default from Python 3.15 on, PEP 686) gives the intended behavior.
++    env = select({
++        "@platforms//os:windows": {"PYTHONUTF8": "1"},
++        "//conditions:default": {},
++    }),
+     main = "test/test_xacro.py",
+     deps = [
+         ":xacro_main",
+diff --git a/test/test_xacro.py b/test/test_xacro.py
+index 3b929a488b17a925a04ea50dd245cb36cf33743c..f83700433df7d60a211def5362f06a2bae8b5552 100644
+--- a/test/test_xacro.py
++++ b/test/test_xacro.py
+@@ -75,6 +75,10 @@ try:
+         XACRO_EXECUTABLE = r.Rlocation("_main/xacro_main")
+     if not XACRO_EXECUTABLE or not os.path.exists(XACRO_EXECUTABLE):
+         XACRO_EXECUTABLE = r.Rlocation("xacro+/xacro_main")
++    # On Windows the py_binary is a launcher (xacro_main.exe) next to its
++    # bootstrap script (xacro_main), which CreateProcess() cannot run.
++    if os.name == 'nt' and XACRO_EXECUTABLE and os.path.exists(XACRO_EXECUTABLE + '.exe'):
++        XACRO_EXECUTABLE += '.exe'
+     BAZEL_TEST = True
+ except ImportError:
+     XACRO_EXECUTABLE = 'xacro'
+@@ -1190,7 +1194,7 @@ $(arg ${name}_arg)</a>''', cli=['foo_arg:=test']), '<a>test</a>')
+         self.assertRaises(xml.parsers.expat.ExpatError, self.quick_xacro,
+         '''<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+            <xacro:include filename="broken.xacro"/></a>''')
+-        self.assertEqual(xacro.filestack, [None, './broken.xacro'])
++        self.assertEqual(xacro.filestack, [None, os.path.join('.', 'broken.xacro')])
+ 
+     def test_broken_input_doesnt_create_empty_output_file(self):
+         # run xacro on broken input file to make sure we don't create an
+@@ -1416,7 +1420,7 @@ $(arg ${name}_arg)</a>''', cli=['foo_arg:=test']), '<a>test</a>')
+             expected = '''when instantiating macro: inner ({file})
+ instantiated from: outer ({file})
+ in file: string
+-'''.format(file="./raise.xacro")
++'''.format(file=os.path.join('.', 'raise.xacro'))
+             self.assertEqual(output, expected)
+ 
+     def test_xml_namespace_lifting(self):
+@@ -1460,9 +1464,9 @@ in file: string
+         with capture_stderr(self.quick_xacro, src) as (result, output):
+             self.assert_matches(result, res)
+             self.assertTrue(output == '''when instantiating macro: scope (???)
+-in file: ./location.xacro
++in file: {file}
+ included from: string
+-''')
++'''.format(file=os.path.join('.', 'location.xacro')))
+ 
+     def test_redefine_global_symbol(self):
+         src = '''<a xmlns:xacro="http://www.ros.org/wiki/xacro">

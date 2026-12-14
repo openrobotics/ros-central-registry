@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:32 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ rclpy/rclpy/impl/implementation_singleton.py | 14 +++++++++-----
+ rclpy/src/rclpy/node.cpp                     |  4 ++++
+ rclpy/src/rclpy/signal_handler.cpp           |  5 +++--
+ rclpy/test/test_events_executor.py           |  5 +++++
+ 4 files changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/rclpy/rclpy/impl/implementation_singleton.py b/rclpy/rclpy/impl/implementation_singleton.py
+index b28bd565027fab5273b50a3d073df9a2f3446fc1..24cfe3dacf12a64ce8d78cd0403677c04d223d7a 100644
+--- a/rclpy/rclpy/impl/implementation_singleton.py
++++ b/rclpy/rclpy/impl/implementation_singleton.py
+@@ -33,9 +33,13 @@ from rpyutils import import_c_library
+ 
+ package = 'rclpy'
+ 
+-_original_dlopen_flags = sys.getdlopenflags()
+-try:
+-    sys.setdlopenflags(os.RTLD_GLOBAL | os.RTLD_LAZY)
++if hasattr(sys, 'getdlopenflags'):
++    _original_dlopen_flags = sys.getdlopenflags()
++    try:
++        sys.setdlopenflags(os.RTLD_GLOBAL | os.RTLD_LAZY)
++        rclpy_implementation = import_c_library('._rclpy_pybind11', package)
++    finally:
++        sys.setdlopenflags(_original_dlopen_flags)
++else:
++    # Windows has no dlopen flags; DLLs are always resolved individually.
+     rclpy_implementation = import_c_library('._rclpy_pybind11', package)
+-finally:
+-    sys.setdlopenflags(_original_dlopen_flags)
+diff --git a/rclpy/src/rclpy/node.cpp b/rclpy/src/rclpy/node.cpp
+index 2bdc71e6f4597e7ae684ab22e1df564cd2a999e8..3fe41f17cf0079cb903799b3de503e3e1773ce30 100644
+--- a/rclpy/src/rclpy/node.cpp
++++ b/rclpy/src/rclpy/node.cpp
+@@ -490,6 +490,10 @@ Node::Node(
+     {
+       rcl_ret_t ret;
+       {
++        // Release the GIL before taking the logging guard: rclpy's logging path holds
++        // the GIL and then takes the guard, so taking them in the opposite order here
++        // could deadlock against a concurrent log call.
++        py::gil_scoped_release gil_release;
+         rclpy::LoggingGuard scoped_logging_guard;
+         if (rcl_logging_rosout_enabled() && enable_rosout) {
+           ret = rcl_logging_rosout_fini_publisher_for_node(node);
+diff --git a/rclpy/src/rclpy/signal_handler.cpp b/rclpy/src/rclpy/signal_handler.cpp
+index a8ea8be7c405ce2e6e682208fedd150c0f294ce3..8e0417927df5f83a6046fd93315bd5d0c319639b 100644
+--- a/rclpy/src/rclpy/signal_handler.cpp
++++ b/rclpy/src/rclpy/signal_handler.cpp
+@@ -184,7 +184,7 @@ CleanupdeferredSignalHandler cleanup_deferred_signal_handler;
+ 
+ }  // namespace
+ 
+-#if __APPLE__ || _POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE
++#if !defined(_WIN32) && (__APPLE__ || _POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE)
+ 
+ #define SIGNAL_HANDLER_T struct sigaction
+ 
+@@ -250,7 +250,8 @@ install_signal_handler(int signum, SIGNAL_HANDLER_T handler)
+ #else
+ 
+ #ifdef _WIN32
+-#define SIGNAL_HANDLER_T _crt_signal_t
++// MinGW-w64 does not provide MSVC's _crt_signal_t typedef.
++using SIGNAL_HANDLER_T = void (*)(int);
+ #else
+ #define SIGNAL_HANDLER_T sig_t
+ #endif  // _WIN32
+diff --git a/rclpy/test/test_events_executor.py b/rclpy/test/test_events_executor.py
+index 32dd4c57e9dce1691106ed6cf5e8ae547a9136c1..e72a51daf8717cffa83318396f97307befffd119 100644
+--- a/rclpy/test/test_events_executor.py
++++ b/rclpy/test/test_events_executor.py
+@@ -33,6 +33,7 @@ import rclpy.time
+ import rclpy.timer
+ from rclpy.type_support import FeedbackMessage
+ from rclpy.type_support import GetResultServiceResponse
++from rclpy.utilities import get_rmw_implementation_identifier
+ import rosgraph_msgs.msg
+ import test_msgs.action
+ import test_msgs.msg
+@@ -687,6 +688,10 @@ class TestEventsExecutor(unittest.TestCase):
+         clock_node.advance_time(1000)
+         self._check_service_response_future(got_response_future, True, 'test response')
+ 
++    @unittest.skipIf(
++        get_rmw_implementation_identifier() == 'rmw_connextdds',
++        reason='Asserts /clock is delivered within a zero-duration spin right after publishing, '
++               'but Connext delivers samples asynchronously from its receive thread')
+     def test_timers(self) -> None:
+         realtime_node = TimerTestNode(index=0)
+         rostime_node = TimerTestNode(

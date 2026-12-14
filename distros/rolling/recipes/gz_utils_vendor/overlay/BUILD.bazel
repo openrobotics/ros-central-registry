@@ -1,0 +1,155 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# gz_utils_vendor: vendors gz-utils (Gazebo utils, version 4). The library
+# itself comes from the Bazel Central Registry module `gz-utils`, wrapped as
+# shared libraries here; this package exposes them under the upstream CMake
+# target names and installs them where colcon's ament_vendor() does
+# (opt/gz_utils_vendor/{include,lib}).
+
+load("@ament_cmake_core//:defs.bzl", "ament_package")
+load("@gz_cmake_vendor//:defs.bzl", "gz_install_files", "gz_install_headers", "gz_vendor_hooks")
+load("@rules_cc//cc:defs.bzl", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+    ],
+    license_text = "LICENSE",
+)
+
+### LIBRARIES (gz-utils::core / gz-utils::log / gz-utils::cli)
+
+alias(
+    name = "gz-utils_library",
+    actual = "@gz-utils//:gz-utils",
+)
+
+cc_shared_library(
+    name = "gz-utils",
+    exports_filter = ["@gz-utils//:__pkg__"],
+    deps = [":gz-utils_library"],
+)
+
+alias(
+    name = "gz_utils",
+    actual = ":gz-utils",
+)
+
+alias(
+    name = "gz_utils_library",
+    actual = ":gz-utils_library",
+)
+
+alias(
+    name = "gz-utils-log_library",
+    actual = "@gz-utils//log:log",
+)
+
+cc_shared_library(
+    name = "gz-utils-log",
+    dynamic_deps = [":gz-utils"],
+    exports_filter = [
+        "@gz-utils//log:__pkg__",
+        # spdlog/fmt are linked into libgz-utils-log.so and exported from here.
+        "@spdlog//:__subpackages__",
+        "@fmt//:__subpackages__",
+    ],
+    deps = [":gz-utils-log_library"],
+)
+
+alias(
+    name = "gz_utils_log",
+    actual = ":gz-utils-log",
+)
+
+alias(
+    name = "gz_utils_log_library",
+    actual = ":gz-utils-log_library",
+)
+
+# Header-only: CLI11 + gz formatter (gz-utils::cli).
+alias(
+    name = "gz_utils_cli_library",
+    actual = "@gz-utils//cli:cli",
+)
+
+alias(
+    name = "cli11",
+    actual = "@gz-utils//cli:cli11",
+)
+
+### INSTALL LAYOUT (opt/gz_utils_vendor/...)
+
+VENDOR = "gz_utils_vendor"
+
+PREFIX = "opt/" + VENDOR
+
+gz_install_headers(
+    name = "install_headers",
+    prefix = PREFIX + "/include/gz/utils4",
+    strip_prefixes = ["cli/include/vendored-cli"],
+    deps = [
+        ":cli11",
+        ":gz_utils_cli_library",
+        ":gz_utils_library",
+        ":gz_utils_log_library",
+    ],
+)
+
+gz_install_files(
+    name = "install_libraries",
+    srcs = [
+        ":gz_utils",
+        ":gz_utils_log",
+    ],
+    flatten = True,
+    prefix = PREFIX + "/lib",
+)
+
+ENV_HOOKS = gz_vendor_hooks(
+    name = "install_hooks",
+    pythonpath = False,
+    vendor = VENDOR,
+)
+
+### PACKAGING
+
+ament_package(
+    name = "ament_package",
+    env_hooks = ENV_HOOKS,
+    install = [
+        ":install_headers",
+        ":install_hooks",
+        ":install_libraries",
+    ],
+    package_xml = "package.xml",
+    deps = [
+        "@ament_cmake_copyright//:ament_package",
+        "@ament_cmake_core//:ament_package",
+        "@ament_cmake_lint_cmake//:ament_package",
+        "@ament_cmake_test//:ament_package",
+        "@ament_cmake_vendor_package//:ament_package",
+        "@ament_cmake_xmllint//:ament_package",
+        "@gz_cmake_vendor//:ament_package",
+        "@spdlog_vendor//:ament_package",
+    ],
+)

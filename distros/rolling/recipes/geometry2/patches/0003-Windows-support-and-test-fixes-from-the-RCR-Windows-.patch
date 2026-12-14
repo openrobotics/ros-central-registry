@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:23 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ tf2_ros/test/test_buffer.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/tf2_ros/test/test_buffer.cpp b/tf2_ros/test/test_buffer.cpp
+index 37cfb868b0f4f71cb8e8424af7beea640463be8e..2bb1331889fbadd4f6bd1d238935356596addcf1 100644
+--- a/tf2_ros/test/test_buffer.cpp
++++ b/tf2_ros/test/test_buffer.cpp
+@@ -389,7 +389,15 @@ TEST(test_buffer, can_transform_timeout_is_respected)
+         tf2::TimePointZero,
+         tf2::durationFromSec(tc.timeout_s)));
+     const rclcpp::Duration elapsed = clock->now() - start;
+-    EXPECT_LT(elapsed, rclcpp::Duration::from_seconds(tc.max_s)) << "timeout=" << tc.timeout_s;
++#ifdef _WIN32
++    // Sleeps on Windows round up to the system timer resolution (15.625 ms by
++    // default), so any case that sleeps at all may overshoot by one tick.
++    const double sleep_granularity_s = tc.timeout_s > 0.0 ? 0.016 : 0.0;
++#else
++    const double sleep_granularity_s = 0.0;
++#endif
++    EXPECT_LT(elapsed, rclcpp::Duration::from_seconds(tc.max_s + sleep_granularity_s)) <<
++      "timeout=" << tc.timeout_s;
+   }
+ }
+ 
