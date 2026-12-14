@@ -120,16 +120,7 @@ def _ament_package_impl(ctx):
     if not ctx.attr.install_package_xml:
         symlinks.pop("share/" + package_name + "/package.xml", None)
     for path, f in symlinks.items():
-        if path.startswith("bin/"):
-            # ament installs executables into lib/<pkg>/; only `programs`
-            # (below) land in bin/.
-            path = "lib/" + package_name + "/" + path[len("bin/"):]
         files[path] = f
-
-    # bin/: user facing programs (e.g. the `ros2` CLI).
-    for target in ctx.attr.programs:
-        for f in target.files.to_list():
-            files["bin/" + f.basename] = f
 
     # Arbitrary extra files (ament_vendor-style opt/<pkg>/ trees etc.), laid
     # out by rules_pkg's pkg_files(prefix = ..., strip_prefix = ...).
@@ -391,10 +382,6 @@ def _ament_package_impl(ctx):
 
 AMENT_PACKAGE_ATTRS = dict(AMENT_INDEX_ATTRS)
 AMENT_PACKAGE_ATTRS.update({
-    "programs": attr.label_list(
-        allow_files = True,
-        doc = "Executables installed to bin/ (user facing CLIs). `executables` go to lib/<pkg>/.",
-    ),
     "console_scripts": attr.string_dict(
         doc = "Python entry points {script_name: 'module:function'} installed as lib/<pkg>/<script_name> (ament_python default).",
     ),

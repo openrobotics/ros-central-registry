@@ -525,6 +525,22 @@ def _rootfs_impl(rctx):
         rctx.download(url = rctx.attr.urls, sha256 = rctx.attr.sha256, output = "base.tar.gz")
         rctx.extract("base.tar.gz", output = "rootfs")
 
+    # Extraction points an absolute link target into the extracted tree
+    # (/lib/x becomes <repository>/rootfs/lib/x), which only resolves from
+    # outside: the root filesystem is mounted at / when it is used. Make those
+    # targets absolute again (distroless's /lib64/ld-linux-x86-64.so.2, the
+    # ELF interpreter, is one).
+    result = rctx.execute(["bash", "-c", """
+set -euo pipefail
+root="$PWD/rootfs"
+find rootfs -type l -lname "$root/*" -print0 | while IFS= read -r -d '' link; do
+    target=$(readlink "$link")
+    ln -sfn "${target#"$root"}" "$link"
+done
+"""])
+    if result.return_code:
+        fail("{}: fixing absolute symlinks failed:\n{}".format(rctx.name, result.stderr))
+
     # The test packages' payloads go on top (maintainer scripts aren't run).
     for i, pkg in enumerate(json.decode(rctx.attr.packages) if rctx.attr.packages else []):
         _install_test_package(rctx, pkg, i)
@@ -807,10 +823,12 @@ def _hub_impl(rctx):
         )
     rctx.file("BUILD.bazel", _HUB_ROOT_BUILD.format(
         lock = rctx.attr.lock,
+        # A lock with no packages (a root filesystem only) still needs a
+        # branch: select() rejects an empty dictionary.
         branches = "\n".join([
             '        "{}": {},'.format(_ARCH_TO_CPU[arch], json.encode(sorted(labels)))
             for arch, labels in sorted(all_data.items())
-        ]),
+        ] or ['        "//conditions:default": [],']),
         run = run,
         base_image = _HUB_BASE_IMAGE.format(repo = rctx.attr.base_image) if rctx.attr.base_image else "",
         protoc = _HUB_PROTOC.format(

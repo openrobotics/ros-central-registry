@@ -1067,3 +1067,49 @@ def render_module_toolchains() -> str:
     """
     return MODULE_TOOLCHAINS_TEMPLATE.replace("{LLVM_VERSION}", LLVM_VERSION).replace(
         "{CUDA_TOOLKIT}", render_cuda_toolkit())
+
+# The closure test of a workspace that has the demo nodes (see
+# @rosdep//packaging:closure.bzl): one binary, run from its runfiles alone in a
+# root filesystem with only a C library, and the ROS packages those runfiles
+# hold. The list is for the default `--@rmw_implementation//:rmw=dynamic`,
+# which carries every RMW implementation; pinning one drops the others.
+CLOSURE_TEST_PACKAGE = "demo_nodes_cpp"
+CLOSURE_BUILD = """
+load("@rosdep//packaging:closure.bzl", "ros_closure_test")
+
+# `bazel test //closure:talker`: @demo_nodes_cpp//:talker starts and publishes
+# with nothing but its runfiles and glibc, and those runfiles hold these ROS
+# packages and no others. A package appearing here that the talker has no use
+# for means a dependency grew; one disappearing means a library lost the
+# `data` it needs at run time.
+ros_closure_test(
+    name = "talker",
+    binary = "@demo_nodes_cpp//:talker",
+    expect_output = "Publishing: 'Hello World: 1'",
+    packages = [
+        "action_msgs",
+        "builtin_interfaces",
+        "composition_interfaces",
+        "demo_nodes_cpp",
+        "example_interfaces",
+        "rcl_interfaces",
+        "rmw_cyclonedds_cpp",
+        "rmw_dds_common",
+        "rmw_fastrtps_cpp",
+        "rmw_fastrtps_dynamic_cpp",
+        "rmw_implementation",
+        "rmw_zenoh_cpp",
+        "rosgraph_msgs",
+        "rosidl_buffer_backend",
+        "service_msgs",
+        "statistics_msgs",
+        "type_description_interfaces",
+        "unique_identifier_msgs",
+    ],
+)
+"""
+
+
+def render_closure_build_file() -> str:
+    """closure/BUILD.bazel of a workspace: the closure test."""
+    return get_copyright_header() + CLOSURE_BUILD

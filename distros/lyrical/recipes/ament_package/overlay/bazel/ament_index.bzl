@@ -142,7 +142,10 @@ def ament_index_symlinks(ctx):
     # SHARED DATA
     rosidl_interfaces = []
     ament_index_path = "share/ament_index/resource_index/packages/{0}".format(package_name)
-    symlinks[ament_index_path] = ament_index_file
+    if ament_index_path not in symlinks:
+        # (A same-package target in deps may provide the marker already, as
+        # :ament_index does for :ament_runtime.)
+        symlinks[ament_index_path] = ament_index_file
     if ctx.attr.data:
         sorted_data_prefixes = sorted(getattr(ctx.attr, "data_strip_prefixes", []), key = _prefix_sort_key, reverse = True)
         for target in ctx.attr.data:
@@ -202,8 +205,15 @@ def ament_index_symlinks(ctx):
         ctx.actions.write(output = rosidl_file, content = "\n".join(rosidl_interfaces))
         symlinks["share/ament_index/resource_index/rosidl_interfaces/" + package_name] = rosidl_file
 
-    # EXECUTABLES
+    # EXECUTABLES: lib/<pkg>/, where ament installs them and where `ros2 run`
+    # and launch look them up; the same place in a binary's runfiles as in an
+    # installed package.
     for target in ctx.attr.executables:
+        for file in target.files.to_list():
+            symlinks["lib/" + package_name + "/" + file.basename] = file
+
+    # PROGRAMS: bin/, the user facing commands (e.g. the `ros2` CLI).
+    for target in getattr(ctx.attr, "programs", []):
         for file in target.files.to_list():
             symlinks["bin/" + file.basename] = file
 
@@ -352,7 +362,8 @@ AMENT_INDEX_ATTRS = {
     "deps": attr.label_list(providers = [DefaultInfo]),
     "export_name": attr.string(),
     "package_xml": attr.label(allow_single_file = True),
-    "executables": attr.label_list(allow_files = True),
+    "executables": attr.label_list(allow_files = True, doc = "Executables of the package, at lib/<pkg>/."),
+    "programs": attr.label_list(allow_files = True, doc = "User facing commands, at bin/."),
     "headers": attr.label_list(allow_files = True),
     "libraries": attr.label_list(allow_files = True),
     "sonames": attr.string_list_dict(doc = "Optional mapping of library target/basename to versioned SONAME filenames in lib/."),

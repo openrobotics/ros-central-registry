@@ -671,6 +671,10 @@ def lock_platform(path: Path) -> Tuple[str, List[str]]:
     closures: Dict[str, Dict[str, Package]] = {}
     problems: List[str] = []
     for arch in sorted(manifest["archs"]):
+        if not manifest.get("packages"):
+            # A root filesystem only (a base image to run closures in).
+            closures[arch] = {}
+            continue
         packages = fetch_apt(manifest, arch) if fmt == "apt" else fetch_rpm(manifest, arch)
         index = Index(packages, compare_versions if fmt == "apt" else compare_evr)
         closure, missing = resolve(index, list(manifest["packages"]))

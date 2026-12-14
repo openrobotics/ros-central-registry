@@ -50,6 +50,27 @@ class TestViolations(unittest.TestCase):
             "x/BUILD.bazel:cc_test:test",
         ])
 
+    def test_ament_package_may_not_declare_runtime_content(self):
+        build = """ament_index(
+    name = "ament_runtime",
+    executables = [":talker"],
+    libraries = [":lib"],
+)
+
+ament_package(
+    name = "ament_package",
+    cmake = ["x.cmake"],
+    data = ["params.yaml"],
+    headers = ["include/x.hpp"],
+    libraries = [":lib"],
+    deps = [":ament_runtime"],
+)
+"""
+        self.assertEqual(c.runtime_on_package(build, "x/BUILD.bazel"), [
+            "x/BUILD.bazel:ament_package:ament_package:data",
+            "x/BUILD.bazel:ament_package:ament_package:libraries",
+        ])
+
     def test_baseline_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "b.txt"

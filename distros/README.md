@@ -23,7 +23,7 @@ Where this is heading:
 - **One proxy, several dependency sources.** A proxy builds its library from the BCR (the `bcr`
   source), or uses a distribution's own packages (`ubuntu-resolute`, `debian-trixie`, `fedora-44`,
   `fedora-45`, `rhel-10`). The hermetic-llvm toolchain compiles everything, configured by the target
-  platform: musl and libc++ for `bcr`, the distribution's glibc and libstdc++ otherwise.
+  platform: glibc 2.34 and libc++ for `bcr`, the distribution's glibc and libstdc++ otherwise.
 - **Build, test and package for each source.** Tests for a distribution run inside that
   distribution's own root filesystem (under qemu for a foreign architecture). Packages become debs,
   rpms or tar layers, split into runtime and development halves, and container images are built from
@@ -236,8 +236,8 @@ in that distribution
    into the same repository. The Bazel files come from the latest version of each package in
    `../modules`; most of the work is copying and repackaging them.
 3. **One switch for every third-party dependency: the
-   [dependency source](#dependency-sources).** `bcr` builds everything from source with musl and
-   libc++; a distribution source uses that distribution's packages, glibc and libstdc++. hermetic-llvm
+   [dependency source](#dependency-sources).** `bcr` builds everything from source against glibc 2.34
+   with libc++; a distribution source uses that distribution's packages, glibc and libstdc++. hermetic-llvm
    compiles in every case, configured by the target platform.
 4. **Build, test and package for each source.** Tests for a distribution run inside its own root
    filesystem ([Testing](#testing-inside-the-distribution)). Packages become debs, rpms or tar layers
@@ -378,9 +378,11 @@ them in `Depends:`, while a `bcr` build compiles everything from source and has 
 ### The dependency source is part of the target platform
 
 - **Sources.** `@rosdep//:dep_source` is a `constraint_setting` with one value per source:
-  - **`bcr`** (the default): every proxy builds its library from the BCR module. The target is musl
-    and libc++ throughout, with the C++ runtime shared rather than linked into every library
-    ([Packaging for `bcr`](#packaging-for-bcr)).
+  - **`bcr`** (the default): every proxy builds its library from the BCR module. The target is glibc
+    2.34 and libc++: what it builds runs on any distribution with glibc 2.34 or newer (a
+    distroless/cc base, for one) and needs nothing else from it. The C++ runtime is meant to be
+    shared rather than linked into every library (decision 30,
+    [Packaging for `bcr`](#packaging-for-bcr)).
   - **`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`**: proxies use the
     headers and shared libraries from that distribution's packages, built against its glibc and
     libstdc++.
@@ -437,12 +439,10 @@ with an `archive_override`, without the RCR's llvm patches. Three things follow,
 - Upstream's header search paths are relative to the execroot, which cargo build scripts (cc-rs,
   run from `CARGO_MANIFEST_DIR`) can't resolve; the RCR patched this. The workspace symlinks the
   execroot into build script directories instead, as it already did on macOS.
-- **Known gap:** upstream links libstdc++ (and libc++) statically into every shared library, while a
-  system library such as Ubuntu's `libtinyxml2.so.11` uses the distribution's `libstdc++.so.6`. A
-  process can then hold several copies of the C++ runtime. That works for the interfaces tested so
-  far, but is the problem the RCR's `shared_cxx_runtime.patch` solved for libc++ (one runtime per
-  process, as shared libraries). Porting that to libstdc++, ideally upstream, is the next toolchain
-  step; it also matters for the `bcr` source, which loses that patch under the override.
+- Upstream links libstdc++ (and libc++) statically into every shared library, while a system library
+  such as Ubuntu's `libtinyxml2.so.11` uses the distribution's `libstdc++.so.6`, so a process would
+  hold several copies of the C++ runtime. A patch carried here makes it one shared runtime per
+  process on every source (decision 30).
 
 ### System packages are locked, not resolved at build time
 
@@ -666,7 +666,7 @@ dependency. Each `rosdep-*` proxy therefore installs itself into `/opt/ros/<dist
 
 `:pkg` writes a tar layer and a manifest naming its ROS and vendored dependencies, with exact BCR
 versions. Images resolve the full dependency set from the manifests, the way apt resolves `Depends:`.
-The C++ runtime (`libc++`, `libc++abi`, `libunwind` and musl's dynamic loader, from hermetic-llvm) is
+The C++ runtime (`libc++`, `libc++abi` and `libunwind`, from hermetic-llvm) is
 one more such package, `ros-lyrical-rosdep-cxx-runtime`, never linked into every library.
 
 Two pieces make installed trees run and keep them honest, for every source:
@@ -979,6 +979,58 @@ why, so it can be revisited.
     hermetic-llvm pin, and `requirements.txt` locked with Windows wheels before `windows_x86_64` and
     the PySide6 wheel modification go on the `rosdep_pip` hub.
 
+29. **`bcr` is glibc 2.34 with libc++; there is no musl source.** musl was the original plan for
+    `bcr`. It is dropped: `bcr` already builds and tests against glibc 2.34 (`//platforms:linux` in
+    the workspace), which is what closure-only images on a distroless base need, and musl would be
+    a port of its own (`rcutils` already fails on `strerror_r`) with a test runner to match.
+    `@llvm//platforms:linux_x86_64_gnu.2.34` is the same target as `bcr` (every platform
+    hermetic-llvm declares uses libc++); a glibc + libstdc++ build needs a platform with a
+    `libstdcxx.<version>` constraint, as the OS sources have.
+30. **One C++ runtime per process.** Upstream hermetic-llvm links the C++ runtime statically into
+    every `cc_shared_library` and test binary; no Bazel flag changes that
+    (`--dynamic_mode=fully` and `-static_link_cpp_runtimes` were tried), and upstream `main` has
+    nothing newer for it. `distros/rosdep/patches/llvm.shared-cxx-runtime.patch` (the RCR's
+    `shared_cxx_runtime.patch` from `bcr_staging/modules/llvm/0.8.25.rcr.0`, rebased onto the
+    lyrical pin and extended) delivers the runtime through the rules_cc runtimes toolchain
+    instead, as a dependency of every link. With libc++ (`bcr`) that is `libc++.so.1`,
+    `libc++abi.so.1` and `libunwind.so.1`, which travel in the runfiles. With libstdc++ (the OS
+    sources) links record `libstdc++.so.6` and nothing is shipped: the distribution's own is
+    used at run time, because a from-source copy in the runfiles would be loaded first and the
+    distribution's libraries, built against a newer libstdc++, would fail to load against it.
+    `--dynamic_mode=off` keeps the static archives. `vendored.yaml` names the patch under
+    `archive_patches`, for modules a distribution takes with `archive_override`. Rolling still
+    pins the staged `llvm@0.8.25.rcr.0`, which has the original patch.
+31. **`:ament_runtime` describes a package at run time; `ament_package` only adds what an install
+    needs.** `ament_package` returns no files, so what was declared only there (executables,
+    libraries, components, plugin descriptions, share data: in 171 packages) could not reach a
+    binary's runfiles. It now sits, unchanged, on an `ament_index` rule target named
+    `:ament_runtime` that `ament_package` depends on; `check_deps` fails if an `ament_package`
+    declares run-time attributes itself. A package's existing `:ament_index` (what its own tests
+    and binaries use as data) is left as it is, and `:ament_runtime` builds on it where
+    `ament_package` did. Two simpler shapes were tried first. Everything on the one `:ament_index`
+    gives dependency cycles, because a package's binaries depend on `:ament_index` for their
+    resources. Merging the install's resources into `:ament_index` changes what is installed (6 of
+    430 packages), because that target also holds test-only content. The install tree of all 430
+    `ament_package` targets was compared before and after: identical. `ament_index` now puts
+    `executables` at `lib/<pkg>/`, where ament installs them and where launch looks, instead of
+    `bin/` (with `programs` for `bin/`), so the runfiles and the install lay a package out the
+    same way.
+32. **A closure test.** `ros_closure_test` (`@rosdep//packaging:closure.bzl`) takes one binary and
+    checks that it runs with only its runfiles inside `@rosdep//container:distroless-cc` (a
+    digest-locked `gcr.io/distroless/cc-debian12`: a C library and nothing else), and that the ROS
+    packages in those runfiles' ament index are exactly the listed ones. `setup_workspace` writes
+    `//closure:talker` for `@demo_nodes_cpp//:talker` into a workspace that has the demo nodes,
+    and adds it to the variant's targets. The test lives in the workspace, not in a package's
+    recipe (packages only carry upstream's tests). Its first run found a real gap: a
+    `cc_shared_library`'s runfiles don't include the `data` of the libraries it links in through
+    `deps`, so an ament index entry a `cc_library` needs at run time never reached the binary
+    (`package 'rosidl_buffer_backend' not found` in 249 of 1395 test logs, non-fatal).
+    `collect_transitive_dynamic_deps` now carries those runfiles, as trees so their symlinks
+    survive; the rules_cc behaviour is worth raising upstream. The talker's closure holds 18 ROS
+    packages, four of them RMW implementations, because `@rmw_implementation//:rmw` defaults to
+    `dynamic`; pinning one drops the rest. Root filesystems also had absolute symlinks pointing
+    into the extracted tree (the ELF interpreter link in distroless); they are made absolute again.
+
 ## Decisions taken for the first version
 
 These can be revisited; each is the smallest step that keeps the goals reachable.
@@ -1242,7 +1294,6 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
 3. Milestone 9 (Windows): the blocked items in decision 28, then a build on a Windows host.
 4. Qt through rosdep proxies on OS sources.
 5. Packaging and toolchain: `RosInstallInfo` runtime/dev split, rpath rewriting, `:install_test`,
-   `bcr` packaging (distroless image + `bcr` tests), musl/libc++ for `bcr`, `shared_cxx_runtime`
-   for libstdc++, and `qemu` for rpm sources.
+   `bcr` packaging (a distroless image from the closure), and `qemu` for rpm sources.
 6. CI and release workflow: run `check_recipes`/`check_deps` in CI, add `update_distros --release` /
    `setup_workspace --release` / `render_modules`, and retire hand-maintained module patches.

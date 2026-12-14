@@ -14,7 +14,9 @@
 
 """
 Keep dependency chains compact: an `:ament_package` target may only appear in
-the deps of another ament_package target (distros/README.md, goal 4).
+the deps of another ament_package target (distros/README.md, goal 4), and an
+ament_package may not be the only place something needed at run time is
+declared.
 
     bazel run //tools/dev:check_deps -- --distro lyrical
     bazel run //tools/dev:check_deps -- --distro lyrical --update-baseline
@@ -22,7 +24,9 @@ the deps of another ament_package target (distros/README.md, goal 4).
 Scans the BUILD files in every recipe overlay (distros/<distro>/recipes/) and
 every rosdep proxy (distros/rosdep/) without building anything, and lists each
 rule that refers to an `:ament_package` target but isn't one of the rules
-allowed to (ALLOWED_RULES). Violations recorded in
+allowed to (ALLOWED_RULES), and each run-time attribute (RUNTIME_ATTRS:
+executables, libraries, plugins, share data, ...) set on an ament_package
+rather than on an ament_index target it depends on. Violations recorded in
 distros/<distro>/compactness_baseline.txt are tolerated, so the check can run
 in CI while the existing ones are cleaned up; any other violation fails it,
 and so does a baseline entry that has been fixed (so the baseline only ever
@@ -61,6 +65,29 @@ def violations(build_text: str, where: str) -> List[str]:
     return found
 
 
+# What a package needs at run time. An ament_package returns no files, so
+# anything declared only there can't reach a binary's runfiles: it belongs on
+# an ament_index target (by convention :ament_runtime) that the ament_package
+# depends on.
+RUNTIME_ATTRS = ("executables", "programs", "libraries", "sonames", "components", "lib_data",
+                 "data", "plugins", "plugin_categories")
+_ATTR_RE = re.compile(r"^    ([a-z_]+) = ", re.M)
+
+
+def runtime_on_package(build_text: str, where: str) -> List[str]:
+    """`<where>:ament_package:<name>:<attr>` for each run-time attribute an ament_package declares itself."""
+    found = []
+    for m in _STATEMENT_RE.finditer(build_text):
+        rule, body = m.group(1), m.group(2)
+        if rule != "ament_package":
+            continue
+        name = _NAME_RE.search(body)
+        for attr in _ATTR_RE.findall(body):
+            if attr in RUNTIME_ATTRS:
+                found.append(f"{where}:{rule}:{name.group(1) if name else '?'}:{attr}")
+    return found
+
+
 def build_files(roots: Iterable[Path]) -> Iterable[Path]:
     for root in roots:
         if root.exists():
@@ -71,7 +98,10 @@ def scan(repo_root: Path, distro: str) -> List[str]:
     distro_dir = repo_root / "distros" / distro
     found: List[str] = []
     for path in build_files([distro_dir / "recipes", repo_root / "distros" / "rosdep"]):
-        found += violations(path.read_text(errors="replace"), str(path.relative_to(repo_root / "distros")))
+        text = path.read_text(errors="replace")
+        where = str(path.relative_to(repo_root / "distros"))
+        found += violations(text, where)
+        found += runtime_on_package(text, where)
     return sorted(found)
 
 

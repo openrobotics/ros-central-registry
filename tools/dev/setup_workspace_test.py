@@ -95,6 +95,26 @@ class TestRender(unittest.TestCase):
             (platforms / "BUILD.bazel").write_text("")
             self.assertEqual(sw.dep_sources(Path(d)), ["ubuntu-resolute"])
 
+    def test_closure_test_build_file(self):
+        text = sw.ci.render_closure_build_file()
+        self.assertTrue(text.startswith("# Copyright"))
+        self.assertIn('load("@rosdep//packaging:closure.bzl", "ros_closure_test")', text)
+        self.assertIn('binary = "@demo_nodes_cpp//:talker"', text)
+        # The copyright header comes before the load.
+        self.assertLess(text.index("# Copyright"), text.index("load("))
+
+    def test_a_rootfs_only_manifest_is_not_a_dependency_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            platforms = Path(d) / "rosdep" / "platforms"
+            platforms.mkdir(parents=True)
+            (platforms / "ubuntu-resolute.yaml").write_text("format: apt\n")
+            (platforms / "ubuntu-resolute.lock.json").write_text('{"rootfs": {"amd64": {}}}')
+            (platforms / "distroless-cc.yaml").write_text("dependency_source: false\n")
+            (platforms / "distroless-cc.lock.json").write_text('{"rootfs": {"amd64": {}}}')
+            self.assertEqual(sw.dep_sources(Path(d)), ["ubuntu-resolute"])
+            # It has a root filesystem, but no --config or --run_under of its own.
+            self.assertEqual(sw.container_sources(Path(d)), ["ubuntu-resolute"])
+
 
 class TestPins(unittest.TestCase):
 

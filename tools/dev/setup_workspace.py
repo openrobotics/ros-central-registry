@@ -51,6 +51,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+import yaml
+
 from tools.dev import workspace_templates as ci
 from tools.dev import recipes_lib as rl
 
@@ -326,8 +328,16 @@ common --@@rules_rs++rules_rust+rules_rust//cargo/settings:experimental_symlink_
 
 
 def dep_sources(rosdep_dir: Path) -> List[str]:
-    """The system dependency sources the rosdep module defines (one lock manifest each)."""
-    return sorted(p.stem for p in (rosdep_dir / "rosdep" / "platforms").glob("*.yaml"))
+    """
+    The system dependency sources the rosdep module defines (one lock manifest
+    each). A manifest with `dependency_source: false` only locks a root
+    filesystem (the base that closure tests run in) and is not a source.
+    """
+    out = []
+    for p in sorted((rosdep_dir / "rosdep" / "platforms").glob("*.yaml")):
+        if (yaml.safe_load(p.read_text()) or {}).get("dependency_source", True):
+            out.append(p.stem)
+    return out
 
 
 DEP_SOURCE_CPUS = ("x86_64", "aarch64")
@@ -345,7 +355,8 @@ def container_sources(rosdep_dir: Path) -> List[str]:
     for lock in sorted((rosdep_dir / "rosdep" / "platforms").glob("*.lock.json")):
         if json.loads(lock.read_text()).get("rootfs"):
             out.append(lock.name[:-len(".lock.json")])
-    return out
+    sources = set(dep_sources(rosdep_dir))
+    return [s for s in out if s in sources]
 
 
 def render_dep_source_configs(sources: List[str], host: str = "x86_64", containers: Iterable[str] = ()) -> str:
@@ -731,9 +742,14 @@ def main() -> None:
     underlays = [layer for layer in layers if layer in packages]  # layers with a metapackage
     write_if_changed(workspace / "BUILD.bazel",
                      ci.get_copyright_header() + ci.render_underlay_build_file(underlays))
+    has_closure_test = ci.CLOSURE_TEST_PACKAGE in packages and ci.CLOSURE_TEST_PACKAGE not in excluded
+    if has_closure_test:
+        write_if_changed(workspace / "closure" / "BUILD.bazel", ci.render_closure_build_file())
     for layer in layers:
-        write_if_changed(workspace / f"ros-{layer}.txt", "\n".join(
-            f"@{p}//..." for p in sorted(by_layer.get(layer, [])) if p not in excluded) + "\n")
+        patterns = [f"@{p}//..." for p in sorted(by_layer.get(layer, [])) if p not in excluded]
+        if has_closure_test and ci.CLOSURE_TEST_PACKAGE in by_layer.get(layer, []):
+            patterns.append("//closure/...")
+        write_if_changed(workspace / f"ros-{layer}.txt", "\n".join(patterns) + "\n")
 
     # Report.
     failed = [r for r in reports if r.action in ("failed", "missing")]

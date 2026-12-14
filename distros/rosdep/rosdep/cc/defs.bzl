@@ -37,6 +37,7 @@ CollectedCcSharedLibraryInfo = provider(
         "cc_shared_library_info": "depset of CcSharedLibraryInfo.",
         "dynamic_only": "depset of LibraryToLink: shared libraries these link that aren't a dynamic_dep (see _dynamic_only).",
         "runfiles": "depset of File: the shared libraries' runfiles.",
+        "runfiles_trees": "runfiles: the same, with their symlinks (the ament index entries a library's `data` brings).",
     },
 )
 
@@ -62,9 +63,20 @@ def _collect_aspect_impl(target, ctx):
     deps = [d for d in getattr(ctx.rule.attr, "dynamic_deps", []) if CollectedCcSharedLibraryInfo in d]
     dynamic_only = _dynamic_only(ctx.rule.attr) if CcSharedLibraryInfo in target else []
     direct_runfiles = []
+    trees = [d[CollectedCcSharedLibraryInfo].runfiles_trees for d in deps]
     if CcSharedLibraryInfo in target and DefaultInfo in target and target[DefaultInfo].default_runfiles:
         direct_runfiles.append(target[DefaultInfo].default_runfiles.files)
+        trees.append(target[DefaultInfo].default_runfiles)
+
+        # cc_shared_library's runfiles hold its own library and its
+        # dynamic_deps' runfiles, but not the `data` of the libraries it links
+        # in through `deps`: an ament index entry a cc_library needs at run
+        # time (a plugin's base package, say) would stop there. Carry it on.
+        for dep in getattr(ctx.rule.attr, "deps", []):
+            if DefaultInfo in dep and dep[DefaultInfo].default_runfiles:
+                trees.append(dep[DefaultInfo].default_runfiles)
     return [CollectedCcSharedLibraryInfo(
+        runfiles_trees = ctx.runfiles().merge_all(trees),
         cc_shared_library_info = depset(direct, transitive = [d[CollectedCcSharedLibraryInfo].cc_shared_library_info for d in deps]),
         runfiles = depset(transitive = direct_runfiles + [d[CollectedCcSharedLibraryInfo].runfiles for d in deps]),
         dynamic_only = depset(dynamic_only, transitive = [d[CollectedCcSharedLibraryInfo].dynamic_only for d in deps]),
@@ -81,16 +93,19 @@ def _collect_transitive_dynamic_deps_impl(ctx):
     dynamic_deps = [] if static else ctx.attr.dynamic_deps
     infos = []
     runfiles = []
+    trees = []
     dynamic_only = []
     for dep in dynamic_deps:
         if CollectedCcSharedLibraryInfo in dep:
             infos.append(dep[CollectedCcSharedLibraryInfo].cc_shared_library_info)
             runfiles.append(dep[CollectedCcSharedLibraryInfo].runfiles)
+            trees.append(dep[CollectedCcSharedLibraryInfo].runfiles_trees)
             dynamic_only.append(dep[CollectedCcSharedLibraryInfo].dynamic_only)
         elif CcSharedLibraryInfo in dep:
             infos.append(depset([dep[CcSharedLibraryInfo]]))
             if DefaultInfo in dep and dep[DefaultInfo].default_runfiles:
                 runfiles.append(dep[DefaultInfo].default_runfiles.files)
+                trees.append(dep[DefaultInfo].default_runfiles)
 
     # Every shared library reached, including each one's own dynamic_deps
     # closure, in the entry shape rules_cc's cc_shared_library uses for its
@@ -153,7 +168,10 @@ def _collect_transitive_dynamic_deps_impl(ctx):
             ),
             link_once_static_libs = [],
         ),
-        DefaultInfo(files = all_runfiles, runfiles = ctx.runfiles(transitive_files = all_runfiles)),
+        # With the libraries' runfiles as trees, not only as files: what a
+        # library's `data` puts at a place in the runfiles (an ament index
+        # entry is a symlink there) has to reach the binary that links it.
+        DefaultInfo(files = all_runfiles, runfiles = ctx.runfiles(transitive_files = all_runfiles).merge_all(trees)),
     ]
 
 _collect_transitive_dynamic_deps = rule(
