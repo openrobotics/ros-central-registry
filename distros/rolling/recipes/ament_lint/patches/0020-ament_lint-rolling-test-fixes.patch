@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: ament_lint: rolling test fixes
+
+---
+ ament_xmllint/ament_xmllint/main.py | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/ament_xmllint/ament_xmllint/main.py b/ament_xmllint/ament_xmllint/main.py
+index 153d26f94eb7e151e29a82e2ad84017be3f085b7..1b2a4a50363157ef94ebd100c9dd5e34d53c818d 100755
+--- a/ament_xmllint/ament_xmllint/main.py
++++ b/ament_xmllint/ament_xmllint/main.py
+@@ -189,10 +189,36 @@ def main(argv: list[str] = sys.argv[1:]) -> Literal[0, 1]:
+     return rc
+ 
+ 
++def find_xmllint():
++    # Prefer the hermetic xmllint shipped in our runfiles, falling back to PATH.
++    try:
++        from ament_xmllint.xmllint_rlocation import XMLLINT_RLOCATIONPATH
++        from python.runfiles import runfiles
++    except ImportError:
++        return shutil.which('xmllint')
++    r = runfiles.Create()
++    if r:
++        path = r.Rlocation(XMLLINT_RLOCATIONPATH)
++        if path and os.path.isfile(path) and os.access(path, os.X_OK):
++            return os.path.abspath(path)
++    return shutil.which('xmllint')
++
++
+ def get_local_schema_path(path, temp_dir, failed_urls):
+     if not path.startswith(('http://', 'https://')) or path in failed_urls:
+         return path
+ 
++    local_schemas = {
++        'http://download.ros.org/schema/package_format1.xsd':
++            os.path.join(os.path.dirname(__file__), 'package_format1.xsd'),
++        'http://download.ros.org/schema/package_format2.xsd':
++            os.path.join(os.path.dirname(__file__), 'package_format2.xsd'),
++        'http://download.ros.org/schema/package_format3.xsd':
++            os.path.join(os.path.dirname(__file__), 'package_format3.xsd'),
++    }
++    if path in local_schemas and os.path.exists(local_schemas[path]):
++        return local_schemas[path]
++
+     # Use a hash of the URL to create a unique filename in the temp directory
+     url_hash = hashlib.sha256(path.encode('utf-8')).hexdigest()
+     # Attempt to keep the original extension if possible

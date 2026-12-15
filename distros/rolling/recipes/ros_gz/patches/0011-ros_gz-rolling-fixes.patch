@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: ros_gz: rolling fixes
+
+---
+ ros_gz_sim/src/create.cpp                      | 18 ++++++++++++++++++
+ .../services/spawn_entity.cpp                  | 16 ++++++++++++++++
+ ros_gz_sim/test/test_create.cpp                | 14 ++++++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/ros_gz_sim/src/create.cpp b/ros_gz_sim/src/create.cpp
+index 7e58053621c2a0b6efd30a100e23d2f8e1011d05..a4488cc8665cf4e07ec2d1e331881747b2195ec4 100644
+--- a/ros_gz_sim/src/create.cpp
++++ b/ros_gz_sim/src/create.cpp
+@@ -14,7 +14,13 @@
+ 
+ #include <gz/msgs/boolean.pb.h>
+ #include <gz/msgs/entity.pb.h>
++#if __has_include(<gz/msgs/entity_factory_with_ns.pb.h>)
+ #include <gz/msgs/entity_factory_with_ns.pb.h>
++#define ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS 1
++#else
++#include <gz/msgs/entity_factory.pb.h>
++#define ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS 0
++#endif
+ 
+ #include <algorithm>
+ #include <sstream>
+@@ -134,7 +140,11 @@ std::optional<double> get_pose_parameter(rclcpp::Node & ros2_node, const std::st
+ 
+ bool set_XML_from_topic(
+   const std::string & topic_name, const rclcpp::Node::SharedPtr ros2_node,
++  #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+   gz::msgs::EntityFactoryWithNs & req)
++#else
++  gz::msgs::EntityFactory & req)
++#endif
+ {
+   const auto timeout = std::chrono::seconds(1);
+   std::promise<std::string> xml_promise;
+@@ -243,10 +253,18 @@ int main(int _argc, char ** _argv)
+       world_name.c_str());
+   }
+ 
++  #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+   std::string service{"/world/" + world_name + "/create_with_ns"};
++#else
++  std::string service{"/world/" + world_name + "/create"};
++#endif
+ 
+   // Request message
++  #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+   gz::msgs::EntityFactoryWithNs req;
++#else
++  gz::msgs::EntityFactory req;
++#endif
+ 
+   // Get ROS parameters
+   std::string file_name = ros2_node->get_parameter("file").as_string();
+diff --git a/ros_gz_sim/src/gz_simulation_interfaces/services/spawn_entity.cpp b/ros_gz_sim/src/gz_simulation_interfaces/services/spawn_entity.cpp
+index 05d06d6643db557859978e498f4c7f351f051958..808a87fc1ed0caa09b6fab3679d9f195f7a6018a 100644
+--- a/ros_gz_sim/src/gz_simulation_interfaces/services/spawn_entity.cpp
++++ b/ros_gz_sim/src/gz_simulation_interfaces/services/spawn_entity.cpp
+@@ -15,7 +15,13 @@
+ #include "spawn_entity.hpp"
+ 
+ #include <gz/msgs/boolean.pb.h>
++#if __has_include(<gz/msgs/entity_factory_with_ns.pb.h>)
+ #include <gz/msgs/entity_factory_with_ns.pb.h>
++#define ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS 1
++#else
++#include <gz/msgs/entity_factory.pb.h>
++#define ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS 0
++#endif
+ #include <gz/msgs/stringmsg.pb.h>
+ 
+ #include <chrono>
+@@ -100,7 +106,11 @@ SpawnEntity::SpawnEntity(
+   std::shared_ptr<rclcpp::Node> ros_node, std::shared_ptr<GazeboProxy> gz_proxy)
+ : HandlerBase(ros_node, gz_proxy)
+ {
++  #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+   const auto create_service = this->gz_proxy_->PrefixTopic("create_with_ns/blocking");
++#else
++  const auto create_service = this->gz_proxy_->PrefixTopic("create/blocking");
++#endif
+   if (!this->gz_proxy_->WaitForGzService(create_service)) {
+     RCLCPP_ERROR_STREAM(
+       this->ros_node_->get_logger(),
+@@ -111,7 +121,11 @@ SpawnEntity::SpawnEntity(
+   this->services_handle_ = ros_node->create_service<SpawnEntitySrv>(
+     "spawn_entity", [this, create_service](RequestPtr request, ResponsePtr response) {
+       using Result = simulation_interfaces::msg::Result;
++      #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+       gz::msgs::EntityFactoryWithNs gz_request;
++#else
++      gz::msgs::EntityFactory gz_request;
++#endif
+       if (!request->name.empty()) {
+         gz_request.set_name(request->name);
+       }
+@@ -185,7 +199,9 @@ SpawnEntity::SpawnEntity(
+         return;
+       }
+ 
++      #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+       gz_request.set_entity_namespace(request->entity_namespace);
++#endif
+ 
+       // TODO(azeey) Reuse code in ros_gz_bridge/convert/geometry_msgs
+       auto * pose = gz_request.mutable_pose();
+diff --git a/ros_gz_sim/test/test_create.cpp b/ros_gz_sim/test/test_create.cpp
+index 7831d01223076fbe237a694ea14fa52ee5dbab45..67c8a0a29395c9f6b9b6f3036886f02d00adc6c5 100644
+--- a/ros_gz_sim/test/test_create.cpp
++++ b/ros_gz_sim/test/test_create.cpp
+@@ -14,7 +14,13 @@
+ 
+ 
+ #include <gz/msgs/boolean.pb.h>
++#if __has_include(<gz/msgs/entity_factory_with_ns.pb.h>)
+ #include <gz/msgs/entity_factory_with_ns.pb.h>
++#define ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS 1
++#else
++#include <gz/msgs/entity_factory.pb.h>
++#define ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS 0
++#endif
+ #include <csignal>
+ #include <chrono>
+ #include <condition_variable>
+@@ -34,7 +40,11 @@ int main()
+   gz::transport::Node node;
+   auto cb = std::function(
+     [&](
++      #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+       const gz::msgs::EntityFactoryWithNs & _req,
++#else
++      const gz::msgs::EntityFactory & _req,
++#endif
+       gz::msgs::Boolean & _res) -> bool {
+       std::cout << _req.sdf_filename() << std::endl;
+       _res.set_data(true);
+@@ -47,7 +57,11 @@ int main()
+       return true;
+     });
+ 
++  #if ROS_GZ_HAS_ENTITY_FACTORY_WITH_NS
+   node.Advertise("/world/default/create_with_ns", cb);
++#else
++  node.Advertise("/world/default/create", cb);
++#endif
+   // wait until we receive a message.
+   std::unique_lock<std::mutex> lk(m);
+   cv.wait(lk, [&] {return test_complete;});

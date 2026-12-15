@@ -155,20 +155,23 @@ Under `bcr`:
 - **Lyrical `--config=ci` (104 repos including `rosidl_dds` + all 7 `system_tests` packages) — 100% green across all 6 sources:**
   - `bcr --config=ci`: **1279/1279 pass** (23 skipped)
   - All 8 `ci.repos` packages: **80/80 pass** across all 6 sources.
-- **Closure & compactness guard rails:** `//closure:talker` passes on `gcr.io/distroless/cc-debian12`; `check_deps` reports **0 violations** and **0 rosdep proxy files using `rosdistro`** across all **644 lyrical recipes**.
+- **Rolling `desktop_full` (446 packages) & `--config=ci` (7 `ci.repos` packages) — 100% green across all 6 sources:**
+  - `bcr` (glibc 2.34 + libc++): **1254/1254 pass** (23 skipped); `ci.repos`: **79/79 pass**.
+  - `ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`: **1249/1249 pass** each (28 skipped); `ci.repos`: **79/79 pass** each.
+  - Includes fixes for rolling upstream changes (`rmw_fastrtps` consolidation, `rclpy` GIL-less `PyErr_WarnFormat` segfault, `rosidl_parser` grammar cache, `mcap` 2.2.0) and ELF symbol isolation (`fastdds.map` hiding `sqlite3*`, `mcap.map` hiding `ZSTD*`/`LZ4*`).
+- **Closure & compactness guard rails:** `//closure:talker` passes on `gcr.io/distroless/cc-debian12` for both `lyrical` and `rolling`; `check_deps` reports **0 violations** and **0 rosdep proxy files using `rosdistro`** across all **644 lyrical** and **141 rolling** recipes.
 - **OS packaging:** `.deb`, `.rpm`, `:image`, and `:image_load` work for all 5 OS sources with upstream `ros-<distro>-<pkg>` naming.
 - **Windows changes imported:** 46 of 47 ROS package deltas plus runner/toolchain updates imported from `origin/asymingt/add-windows-support-finally` (untested on a Windows host; blocked on staged BCR versions and Windows pip hashes).
 
 ### In Progress
 
-- **Lyrical `--config=rosdistro`:** All 500 remaining RCR-backed repositories imported (**644 recipes, 1,800 packages, 253 rosdep proxies**). On `bcr`, **21,186 of 27,447 targets** build cleanly (**~95% of packages**, down from 267 failing packages to 96). Remaining work: clear the last ~96 packages on `bcr` and verify OS builds.
-- **Rolling:** Configs synced and 141 `desktop_full`+`ci` recipes seeded into `distros/rolling/recipes/`; adapted `rmw_fastrtps` (merged `rmw_fastrtps_shared_cpp`) and pruned upstream-removed files across `rcutils`, `launch`, `ament_index`, `class_loader`, `urdf`, etc. All **446 `rolling` `desktop_full` packages** analyze cleanly (0 left out); ready to finish the `bcr` build, run tests, and expand to `--config=ci` and `--config=rosdistro`.
+- **Lyrical `--config=rosdistro`:** All 500 remaining RCR-backed repositories imported (**644 recipes, 1,800 packages, 254 rosdep proxies**). On `bcr`, **22,103 of 27,575 targets** build cleanly (`check_deps` 0 violations). Remaining work: clear the remaining stale file lists / third-party targets on `bcr` and verify OS builds.
+- **Rolling `--config=rosdistro`:** Ready to seed the remaining ~500 `rosdistro.repos` recipes from `distros/lyrical/recipes/` and build `--config=rosdistro` on `bcr` and OS sources.
 
 ### Remaining Roadmap
 
-1. Finish the remaining ~96 `lyrical` `--config=rosdistro` packages (`bcr` + OS builds).
-2. Finish `rolling` (`--config=desktop_full`, `--config=ci`, `--config=rosdistro`) across `bcr` and OS sources.
-3. Implement `RosInstallInfo` `-runtime`/`-dev` split, `bcr` tar+manifest packaging, hermetic `patchelf` `RUNPATH` rewriting, and `:install_test`.
-4. Move Qt behind OS proxies on OS builds and audit `fedora-44`'s GCC 15/16 toolchain headers.
-5. Complete Windows host verification once staged BCR/MinGW pins and Windows pip hashes land.
-6. Wire `check_recipes`/`check_deps` into CI and add `--release` / `render_modules` for publishing releases.
+1. Finish the remaining `lyrical` `--config=rosdistro` packages (`bcr` + OS builds) and seed/build `rolling` `--config=rosdistro`.
+2. Implement `RosInstallInfo` `-runtime`/`-dev` split, `bcr` tar+manifest packaging, hermetic `patchelf` `RUNPATH` rewriting, and `:install_test`.
+3. Move Qt behind OS proxies on OS builds and audit `fedora-44`'s GCC 15/16 toolchain headers.
+4. Complete Windows host verification once staged BCR/MinGW pins and Windows pip hashes land.
+5. Wire `check_recipes`/`check_deps` into CI and add `--release` / `render_modules` for publishing releases.

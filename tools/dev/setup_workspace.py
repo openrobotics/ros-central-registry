@@ -746,7 +746,10 @@ def main() -> None:
                      ci.get_copyright_header() + ci.render_underlay_build_file(underlays))
     has_closure_test = ci.CLOSURE_TEST_PACKAGE in packages and ci.CLOSURE_TEST_PACKAGE not in excluded
     if has_closure_test:
-        write_if_changed(workspace / "closure" / "BUILD.bazel", ci.render_closure_build_file())
+        write_if_changed(
+            workspace / "closure" / "BUILD.bazel",
+            ci.render_closure_build_file(has_fastrtps_dynamic="rmw_fastrtps_dynamic_cpp" in packages),
+        )
     for layer in layers:
         patterns = [f"@{p}//..." for p in sorted(by_layer.get(layer, [])) if p not in excluded]
         if has_closure_test and ci.CLOSURE_TEST_PACKAGE in by_layer.get(layer, []):

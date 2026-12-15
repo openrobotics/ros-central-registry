@@ -1118,6 +1118,9 @@ ros_closure_test(
 """
 
 
-def render_closure_build_file() -> str:
+def render_closure_build_file(has_fastrtps_dynamic: bool = True) -> str:
     """closure/BUILD.bazel of a workspace: the closure test."""
-    return get_copyright_header() + CLOSURE_BUILD
+    body = CLOSURE_BUILD
+    if not has_fastrtps_dynamic:
+        body = body.replace('        "rmw_fastrtps_dynamic_cpp",\n', "")
+    return get_copyright_header() + body

@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rqt: rolling test fixes
+
+---
+ .../test/test_rqt_message_helpers.py          | 25 ++++++++++++++++---
+ 1 file changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/rqt_py_common/test/test_rqt_message_helpers.py b/rqt_py_common/test/test_rqt_message_helpers.py
+index e23f703d41f765b532c08ad3b8afa45bf60f910a..fba2783543238fe9c0c891fc9f98686c51f4fa9c 100644
+--- a/rqt_py_common/test/test_rqt_message_helpers.py
++++ b/rqt_py_common/test/test_rqt_message_helpers.py
+@@ -85,6 +85,7 @@ class TestMessageHelpers(unittest.TestCase):  # noqa: D101
+ 
+     def test_get_message_constants_types_from_idl(self):  # noqa: D102
+         import os
++from pathlib import Path
+         from unittest import mock
+ 
+         from rqt_py_common import message_helpers
+@@ -92,10 +93,26 @@ class TestMessageHelpers(unittest.TestCase):  # noqa: D101
+         from rqt_py_common_test_interfaces.msg import Constants
+         # The test interfaces are not installed, so the share directory is replaced by the
+         # directory where rosidl_adapter generates their IDL files in the build tree
+-        build_directory = os.path.dirname(os.path.dirname(os.path.dirname(
+-            os.path.abspath(rqt_py_common_test_interfaces.__file__))))
+-        idl_directory = os.path.join(
+-            build_directory, 'rosidl_adapter', 'rqt_py_common_test_interfaces')
++        if rqt_py_common_test_interfaces.__file__ is not None:
++            build_directory = os.path.dirname(os.path.dirname(os.path.dirname(
++                os.path.abspath(rqt_py_common_test_interfaces.__file__))))
++            idl_directory = os.path.join(
++                build_directory, 'rosidl_adapter', 'rqt_py_common_test_interfaces')
++        else:
++            from ament_index_python.packages import get_package_share_directory
++            idl_directory = get_package_share_directory('rqt_py_common_test_interfaces')
++        if not os.path.isfile(os.path.join(idl_directory, 'msg', 'Constants.idl')):
++            # Generate/locate via rosidl_adapter in Bazel sandbox if only .msg is installed
++            msg_path = os.path.join(idl_directory, 'msg', 'Constants.msg')
++            if os.path.isfile(msg_path):
++                import tempfile
++                from rosidl_adapter.msg import convert_msg_to_idl
++                tmp_dir = tempfile.mkdtemp()
++                os.makedirs(os.path.join(tmp_dir, 'msg'), exist_ok=True)
++                convert_msg_to_idl(
++                    Path(idl_directory), 'rqt_py_common_test_interfaces',
++                    Path('msg/Constants.msg'), Path(tmp_dir) / 'msg')
++                idl_directory = tmp_dir
+         self.assertTrue(os.path.isfile(os.path.join(idl_directory, 'msg', 'Constants.idl')))
+         message_helpers._get_constant_types.cache_clear()
+         try:

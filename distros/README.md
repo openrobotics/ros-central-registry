@@ -1057,6 +1057,24 @@ why, so it can be revisited.
       `nanoeigenpy`, `webots_ros2`) rely on git submodules that bloom/gbp flattened into release
       tarballs; `setup_workspace.py` now runs `git submodule update --init --recursive` when a
       repository contains `.gitmodules`.
+35. **Bundled symbol isolation on OS builds (`fastdds.map`, `mcap.map`, `libgcc_s` `__cpu_model`).**
+    Testing `rolling` `desktop_full` across all five OS sources surfaced three subtle ELF symbol
+    collisions between ROS-built shared libraries and OS system libraries:
+    - `libfastdds.so` statically bundled its own `sqlite3` and exported `sqlite3_*` globally,
+      interposing `sqlite3_initialize@plt` inside the OS `libsqlite3.so.0` on `debian-trixie`,
+      `fedora-44`, `fedora-45`, and `rhel-10` (leaving `libsqlite3.so.0`'s `sqlite3Config` zeroed
+      and segfaulting in `sqlite3Malloc`). Added `distros/rosdep/rosdep-fastdds/fastdds.map`
+      (`local: sqlite3*;`) via `-Wl,--version-script` on Linux.
+    - `libmcap.so` (mcap 2.2.0 in rolling) statically bundled `zstd` 1.5.x and exported `ZSTD_*`
+      globally, colliding with Fedora 44/45's `libzstd.so.1.6.0` inside `rosbag2_compression_zstd`.
+      Added `mcap.map` (`local: ZSTD*; LZ4*; FSE_*; HUF_*; XXH_*; POOL_*;`) to `mcap_vendor`.
+    - Removed `__cpu_indicator_init` and `__cpu_model` from `libgcc_s_stub.c` / `libgcc_s.map` in
+      `llvm.shared-cxx-runtime.patch` so `lld` resolves `__cpu_model` from `libclang_rt.builtins.a`
+      instead of failing with `R_X86_64_PC32` against a shared data symbol when compiling `mcap`
+      2.2.0's PCLMULQDQ CRC32 dispatch on OS sources.
+    - `render_closure_build_file(has_fastrtps_dynamic=...)` now omits `rmw_fastrtps_dynamic_cpp`
+      from `//closure:talker` when absent (as in rolling, where `rmw_fastrtps_dynamic_cpp` was
+      removed upstream).
 
 ## Decisions taken for the first version
 
@@ -1277,13 +1295,27 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   `test_security`). Full `bcr --config=ci` passes **1279/1279** (23 skipped); all 8 `ci.repos`
   packages pass **80/80** across all six sources (`bcr`, `ubuntu-resolute`, `debian-trixie`,
   `fedora-44`, `fedora-45`, `rhel-10`).
+- **rolling `desktop_full` and `--config=ci`, all six dependency sources.** Zero `rosdistro`, zero
+  `@pip_ros`, `check_deps` 0 violations. All **446 `rolling` `desktop_full` packages** (6,443
+  targets) build and pass 100% across all six sources, and all 7 `rolling` `ci.repos` packages
+  (`rosidl_generator_dds_idl` + `system_tests`, where `test_cli_remapping` merged into `test_cli`)
+  pass **79/79** across all six sources:
+
+  | Source | `desktop_full` passed | Failed | Skipped | `ci.repos` passed |
+  |---|---|---|---|---|
+  | `bcr` (glibc 2.34 + libc++) | 1254 | 0 | 23 | 79/79 |
+  | `ubuntu-resolute` | 1249 | 0 | 28 | 79/79 |
+  | `debian-trixie` | 1249 | 0 | 28 | 79/79 |
+  | `fedora-44` | 1249 | 0 | 28 | 79/79 |
+  | `fedora-45` | 1249 | 0 | 28 | 79/79 |
+  | `rhel-10` | 1249 | 0 | 28 | 79/79 |
 - **lyrical `--config=rosdistro` (in progress).** Codified full `@rosdistro` dissolution (loads,
   fixed labels, `requirement()` → `@rosdep-python3-*`, `MODULE.bazel` cleanup, `:ament_runtime`) in
   `import_recipes.py` and imported all 500 remaining RCR-backed repositories from `rosdistro.repos`
-  (644 recipes total, 1,800 packages with Bazel files, 241 rosdep proxies, `check_deps` 0
-  violations). First `bcr` build of `--config=rosdistro` built **20,705 of 27,526 targets**
-  (23,893 analyzed); remaining ~260 packages are primarily upstream header/source list drift from
-  older `modules/` tags plus ~20 remaining third-party proxies.
+  (644 recipes total, 1,800 packages with Bazel files, 254 rosdep proxies, `check_deps` 0
+  violations). Latest `bcr` build of `--config=rosdistro` built **22,103 of 27,575 targets**
+  (25,484 analyzed); remaining failures are primarily stale upstream file lists and a small number
+  of remaining third-party targets.
 - **Not built on `fedora-45` and `rhel-10`:** `gz_physics_vendor`, `gz_sim_vendor`, `ros_gz_sim`,
   `ros_gz_sim_demos` and a few targets of `gz_fuel_tools_vendor`, `ros_gz` and `simulation` (about
   187 targets, no tests), `incompatible` because the distributions don't package `fcl` (decision 24).
@@ -1319,18 +1351,84 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
    except the ROS-shipped middleware (`fastdds`, `fastcdr`, `cyclonedds`, `zenoh-cpp`, `mimick`,
    `foonathan_memory`) and lint tools, which stay source-built.
 
+## Key learnings
+
+Hard-won lessons from bringing up both `lyrical` and `rolling` across `bcr` and five OS sources:
+
+1. **Bundled C libraries inside ROS-built `.so`s silently interpose OS libraries at runtime.**
+   Any ROS-built shared library (`libfastdds.so`, `libmcap.so`) that statically compiles a bundled
+   copy of a third-party C library (`sqlite3`, `zstd`, `lz4`) and exports its symbols globally will
+   interpose PLT calls inside the OS's own `libsqlite3.so.0` or `libzstd.so.1` whenever the ROS
+   library is loaded first. Because Ubuntu compiles with `-Bsymbolic-functions` while Debian,
+   Fedora, and Rocky do not, these crashes only surface on non-Ubuntu OS builds (`sqlite3Malloc`
+   jumping to `NULL` via uninitialized `sqlite3Config`, or `ZSTD_CCtx` ABI mismatch against Fedora's
+   `libzstd.so.1.6.0`). Always isolate bundled libraries with a Linux linker version script
+   (`local: sqlite3*;`, `local: ZSTD*; LZ4*; ...`) or link them dynamically through their
+   `rosdep-*` proxy.
+2. **Never mix two C++ unwinders in one process — and keep `__cpu_model` out of `libgcc_s` stubs.**
+   On `libstdcxx` OS builds, `libstdc++.so.6` expects `_Unwind_*@GCC_3.0` from the OS's
+   `libgcc_s.so.1`. Linking LLVM's static `libunwind.a` into `.so`s causes SIGSEGV when exceptions
+   cross shared-library boundaries (`libfastdds.so` → `_rclpy_pybind11.so`). Shipping a versioned
+   `libgcc_s.so.1` link-time stub fixes unwinding, but it must *not* export `__cpu_model` or
+   `__cpu_indicator_init`: Clang emits `R_X86_64_PC32` relocations expecting `__cpu_model` from
+   `libclang_rt.builtins.a`, which `lld` rejects if a shared library exports it.
+3. **`exec`-configuration tools run on `bcr` even during OS builds.**
+   Build-time code generators (like `rosidl_parser`'s `generate_grammar_cache` or `sros2` in
+   `exec` config) use the host/exec toolchain and `bcr` Python wheels (e.g. `lark 1.3.1`), while
+   target tests run against the OS's packages (e.g. Debian/Fedora's older `python3-lark`). Any
+   build-time serialized artifact (pickle, cache, generated code) must be version-tolerant or use
+   a source-matched toolchain (as we do for `protoc`). Similarly, `cc_runtimes_toolchain` in
+   `is_tool_configuration()` must pass static runtime archives via `user_link_flags` +
+   `additional_inputs` to avoid `rules_cc`'s duplicate-static-library check across `cc_shared_library`
+   targets.
+4. **Minimal OS rootfs images have no `/bin/sh` or host conveniences.**
+   Test helpers must be `py_test` (not `sh_test`), runfiles must be bound at a short path (`/r`) to
+   stay under Linux's 128 KiB `PYTHONPATH` argv limit, and relative `LD_LIBRARY_PATH` entries must
+   be absolutized before tests `chdir`.
+5. **Bazel runfiles `AMENT_PREFIX_PATH` fallback breaks when tests prepend to an empty env var.**
+   Both `ament_index_cpp` and `ament_index_python` fall back to `RUNFILES_DIR/TEST_WORKSPACE` only
+   when `AMENT_PREFIX_PATH` is unset/empty. Upstream tests that prepend a temporary prefix via
+   `tmp + ":" + getenv("AMENT_PREFIX_PATH")` turn an empty env var into a non-empty one, disabling
+   the runfiles fallback and hiding all other packages (`pluginlib_utest`). Tests that mutate
+   `AMENT_PREFIX_PATH` must seed from `ament_index_cpp::get_searcheable_paths()` when the env var is
+   empty.
+6. **Plugin libraries registered via static constructors require `alwayslink = True` and matching XML paths.**
+   Without `alwayslink = True` on the underlying `cc_library`, `lld` drops unreferenced
+   `PLUGINLIB_EXPORT_CLASS` translation units when linking a `cc_shared_library`, causing runtime
+   `MultiLibraryClassLoader: Could not create object` failures (`point_cloud_transport`). Also check
+   upstream `<library path="...">` in plugin XMLs when upstream consolidates libraries between
+   distros.
+7. **Host CPU oversubscription turns healthy launch tests flaky.**
+   ROS launch tests spawn multiple processes per test target; running 1 test per host CPU core
+   causes discovery/startup timeouts. Capping `--local_test_jobs=HOST_CPUS*.25` kept wall time
+   identical (~1076s) while dropping `desktop_full` failures from 17 to 0 with zero retries.
+8. **Upstream development branches carry real bugs and structural moves — check git history first.**
+   Rolling brought genuine upstream bugs (e.g. `rclpy/src/rclpy/node.cpp` calling
+   `PyErr_WarnFormat` via `warn_fini_failure` while holding `py::gil_scoped_release`, segfaulting
+   `test_create_node`; `ros_gz_sim` assuming `gz-msgs` 13's `EntityFactoryWithNs` before Gazebo K
+   is on BCR) and structural refactors (`rmw_fastrtps_shared_cpp` merged into `rmw_fastrtps_cpp`,
+   `rmw_fastrtps_dynamic_cpp` removed, `component_container_{mt,isolated,event}` unified into
+   `component_container`). Using narrow `glob()`s in recipes prevents file-list drift across commits.
+9. **Sync `distros/rosdep/patches/` edits to `distros/rosdep/vendored/` and watch `git submodules`.**
+   `setup_workspace` copies archive patches from `distros/rosdep/vendored/`, not
+   `distros/rosdep/patches/`, so edits to `llvm.shared-cxx-runtime.patch` must be synced there. And
+   37 `rosdistro.repos` repositories rely on git submodules that bloom/gbp flattened in release
+   tarballs, requiring `git submodule update --init --recursive` during workspace setup.
+
 ## Next
 
-1. Milestone 7 (`lyrical` `--config=rosdistro` and `--config=ci`): codify the `rosdistro`
-   dissolution in `import_recipes`, import the remaining ~605 repositories in
-   `distros/lyrical/repos/rosdistro.repos` (plus `rosidl_dds` and `system_tests` with its 6
-   `extra_modules` overlays), build `--config=rosdistro`, and pass `--config=ci`.
-2. Milestone 8 (`rolling`): run `update_distros --distro rolling`, seed `distros/rolling/recipes/`
-   from `lyrical` + `rcr-nightly` fixes (including rolling-only `extra_modules`), build
-   `--config=rosdistro`, and pass `--config=desktop_full` and `--config=ci`.
-3. Milestone 9 (Windows): the blocked items in decision 28, then a build on a Windows host.
-4. Qt through rosdep proxies on OS sources.
-5. Packaging and toolchain: `RosInstallInfo` runtime/dev split, rpath rewriting, `:install_test`,
-   `bcr` packaging (a distroless image from the closure), and `qemu` for rpm sources.
-6. CI and release workflow: run `check_recipes`/`check_deps` in CI, add `update_distros --release` /
-   `setup_workspace --release` / `render_modules`, and retire hand-maintained module patches.
+1. **Finish `lyrical` `--config=rosdistro`** (currently 22,103 / 27,575 targets built on `bcr`):
+   clear the remaining stale file lists and ~10 remaining third-party targets (`basalt`,
+   `foxglove_sdk`, `lely_core_libraries`, `ncurses_panel`, `nlohmann_json_schema_validator`), then
+   verify OS builds.
+2. **Import & build `rolling` `--config=rosdistro`:** seed the remaining ~500 `rosdistro.repos`
+   recipes from `distros/lyrical/recipes/`, adapt rolling deltas, and build on `bcr` and OS sources.
+3. **Windows host verification:** land the blocked items in decision 28 (staged BCR/MinGW pins and
+   Windows pip hashes), then build and test on a Windows host.
+4. **Qt through rosdep proxies on OS sources** and audit `fedora-44`'s GCC 15/16 toolchain headers.
+5. **Packaging and toolchain:** `RosInstallInfo` `-runtime`/`-dev` split, hermetic `patchelf`
+   `RUNPATH` rewriting, `:install_test`, `bcr` tar+manifest packaging (distroless image from the
+   closure), and `qemu` for rpm sources.
+6. **CI and release workflow:** run `check_recipes`/`check_deps` in CI, add
+   `update_distros --release` / `setup_workspace --release` / `render_modules`, and retire
+   hand-maintained module patches.

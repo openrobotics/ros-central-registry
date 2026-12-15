@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: class_loader: rolling test fixes
+
+---
+ src/class_loader.cpp               | 8 +++++++-
+ src/multi_library_class_loader.cpp | 1 +
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/class_loader.cpp b/src/class_loader.cpp
+index 61a062d88474acc7440a66244b2356434c0dbecf..eb9f88f9201fc3c007eba03d39975b9027951129 100644
+--- a/src/class_loader.cpp
++++ b/src/class_loader.cpp
+@@ -70,6 +70,9 @@ ClassLoader::ClassLoader(const std::string & library_path, bool ondemand_load_un
+ 
+ ClassLoader::~ClassLoader()
+ {
++  if (is_exiting()) {
++    return;
++  }
+   CONSOLE_BRIDGE_logDebug(
+     "%s",
+     "class_loader.ClassLoader: Destroying class loader, "
+@@ -131,7 +134,7 @@ const std::string & ClassLoader::getLibraryPath() const
+ 
+ bool ClassLoader::isLibraryLoaded() const
+ {
+-  return class_loader::impl::isLibraryLoaded(getLibraryPath(), this);
++  return load_ref_count_ > 0;
+ }
+ 
+ bool ClassLoader::isLibraryLoadedByAnyClassloader() const
+@@ -166,6 +169,9 @@ int ClassLoader::unloadLibrary()
+ 
+ int ClassLoader::unloadLibraryInternal(bool lock_plugin_ref_count)
+ {
++  if (is_exiting()) {
++    return 0;
++  }
+   if (lock_plugin_ref_count) {
+     plugin_ref_count_mutex_.lock();
+   }
+diff --git a/src/multi_library_class_loader.cpp b/src/multi_library_class_loader.cpp
+index 2da51d963142576087c8246b279d370ab151d4af..dd133af3ed30d62fbb32a6a48f759af9953bbb0e 100644
+--- a/src/multi_library_class_loader.cpp
++++ b/src/multi_library_class_loader.cpp
+@@ -30,6 +30,7 @@
+ #include "class_loader/multi_library_class_loader.hpp"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstddef>
+ #include <map>
+ #include <memory>
