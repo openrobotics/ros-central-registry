@@ -876,14 +876,17 @@ def render_bazelignore() -> str:
 
 
 def render_underlay_build_file(variant_names: List[str]) -> str:
-    """BUILD.bazel content declaring one `ament_underlay` tarball per variant.
+    """BUILD.bazel content declaring underlay tarballs and package sets per variant.
 
-    `bazel build //:desktop_full` (etc.) produces `<variant>.tar.gz`: an
-    isolated-layout ROS underlay containing `<pkg>/{bin,lib,include,share}` for
-    every package reachable from the variant's `:ament_package`.
+    For each variant (e.g. `desktop_full`), declares:
+    - `//:<variant>` (`<variant>.tar.gz`): full isolated-layout ROS underlay.
+    - `//:<variant>_runtime` / `//:<variant>_dev`: disjoint runtime & dev underlays.
+    - `//:<variant>_pkgs` / `//:<variant>_pkgs_dev`: per-package binary archives
+      (.deb, .rpm, or bcr .tar + .manifest.json) for every ROS package in the layer.
     """
     lines = [
         'load("@ament_cmake_core//:defs.bzl", "ament_underlay")',
+        'load("@rosdep//packaging:defs.bzl", "ros_package_set")',
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
@@ -896,6 +899,30 @@ def render_underlay_build_file(variant_names: List[str]) -> str:
         lines += [
             "ament_underlay(",
             f'    name = "{target_name}",',
+            f'    deps = ["@{package}//:ament_package"],',
+            ")",
+            "",
+            "ament_underlay(",
+            f'    name = "{target_name}_runtime",',
+            '    variant = "runtime",',
+            f'    deps = ["@{package}//:ament_package"],',
+            ")",
+            "",
+            "ament_underlay(",
+            f'    name = "{target_name}_dev",',
+            '    variant = "dev",',
+            f'    deps = ["@{package}//:ament_package"],',
+            ")",
+            "",
+            "ros_package_set(",
+            f'    name = "{target_name}_pkgs",',
+            '    variant = "runtime",',
+            f'    deps = ["@{package}//:ament_package"],',
+            ")",
+            "",
+            "ros_package_set(",
+            f'    name = "{target_name}_pkgs_dev",',
+            '    variant = "dev",',
             f'    deps = ["@{package}//:ament_package"],',
             ")",
             "",

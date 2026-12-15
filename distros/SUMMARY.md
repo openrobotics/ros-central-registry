@@ -160,7 +160,7 @@ Under `bcr`:
   - `ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`: **1249/1249 pass** each (28 skipped); `ci.repos`: **79/79 pass** each.
   - Includes fixes for rolling upstream changes (`rmw_fastrtps` consolidation, `rclpy` GIL-less `PyErr_WarnFormat` segfault, `rosidl_parser` grammar cache, `mcap` 2.2.0) and ELF symbol isolation (`fastdds.map` hiding `sqlite3*`, `mcap.map` hiding `ZSTD*`/`LZ4*`).
 - **Closure & compactness guard rails:** `//closure:talker` passes on `gcr.io/distroless/cc-debian12` for both `lyrical` and `rolling`; `check_deps` reports **0 violations** and **0 rosdep proxy files using `rosdistro`** across all **644 lyrical** and **141 rolling** recipes.
-- **OS packaging:** `.deb`, `.rpm`, `:image`, and `:image_load` work for all 5 OS sources with upstream `ros-<distro>-<pkg>` naming.
+- **Packaging & `-runtime`/`-dev` split:** `.deb`, `.rpm`, `bcr` `.tar` + `.manifest.json`, `:image`, `:image_load`, and runtime/dev underlays (`//:<layer>_runtime`, `//:<layer>_dev`, `//:<layer>_pkgs`, `//:<layer>_pkgs_dev`) work across `bcr` and OS sources with upstream `ros-<distro>-<pkg>[-dev]` naming, automatic OS `-dev` dependency propagation, exact-version `-dev` → runtime pinning, and verified 0-overlap / 0-missing disjointness across 26,555 `desktop` files (318 runtime + 318 dev packages built on `bcr` and `ubuntu-resolute`; 178 runtime + 178 dev `ros_core` RPMs on `fedora-44`; runtime-only `@rcutils//:image_load` verified via `docker run`).
 - **Windows changes imported:** 46 of 47 ROS package deltas plus runner/toolchain updates imported from `origin/asymingt/add-windows-support-finally` (untested on a Windows host; blocked on staged BCR versions and Windows pip hashes).
 
 ### In Progress
@@ -171,7 +171,7 @@ Under `bcr`:
 ### Remaining Roadmap
 
 1. Finish the remaining `lyrical` `--config=rosdistro` packages (`bcr` + OS builds) and seed/build `rolling` `--config=rosdistro`.
-2. Implement `RosInstallInfo` `-runtime`/`-dev` split, `bcr` tar+manifest packaging, hermetic `patchelf` `RUNPATH` rewriting, and `:install_test`.
+2. Add hermetic `patchelf` `RUNPATH` rewriting, `:install_test`, and `bcr` distroless container images layered from the JSON manifests.
 3. Move Qt behind OS proxies on OS builds and audit `fedora-44`'s GCC 15/16 toolchain headers.
 4. Complete Windows host verification once staged BCR/MinGW pins and Windows pip hashes land.
 5. Wire `check_recipes`/`check_deps` into CI and add `--release` / `render_modules` for publishing releases.

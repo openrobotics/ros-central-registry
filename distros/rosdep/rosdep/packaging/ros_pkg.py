@@ -38,7 +38,7 @@ import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 
 @dataclass
@@ -99,9 +99,77 @@ def parse_package_xml(text: str) -> PackageXml:
     )
 
 
-def ros_package_name(distro: str, package: str) -> str:
-    """The binary package name of a ROS package: ros-<distro>-<name with dashes>."""
-    return f"ros-{distro}-{package.replace('_', '-')}"
+def ros_package_name(distro: str, package: str, variant: str = "runtime") -> str:
+    """The binary package name of a ROS package: ros-<distro>-<name with dashes>[-dev]."""
+    base = f"ros-{distro}-{package.replace('_', '-')}"
+    if variant == "dev" and not base.endswith("-dev"):
+        return f"{base}-dev"
+    return base
+
+
+def _has_versioned_so_sibling(rel_path: str, all_rel_paths: Set[str]) -> bool:
+    """True if `rel_path` is `.../libfoo.so` and a sibling `.../libfoo.so.<ver>` exists."""
+    if not rel_path.endswith(".so"):
+        return False
+    prefix = rel_path + "."
+    return any(p.startswith(prefix) for p in all_rel_paths)
+
+
+def is_dev_path(rel_path: str, all_rel_paths: Iterable[str] = ()) -> bool:
+    """Classify an install path (relative to <prefix>/) as development-only vs runtime.
+
+    Dev files: headers (include/), CMake configs (share/<pkg>/cmake/, lib/cmake/),
+    pkg-config files (lib/pkgconfig/, share/pkgconfig/), static archives (*.a),
+    vendor dev trees (opt/<vendor>/{include,lib/cmake,lib/pkgconfig}/), and
+    unversioned linker symlinks (libfoo.so when libfoo.so.<N> exists alongside).
+    Everything else is runtime.
+    """
+    p = _normalize(rel_path)
+    parts = p.split("/")
+    if not parts or not parts[0]:
+        return False
+    if parts[0] == "include":
+        return True
+    if len(parts) >= 2 and parts[0] in ("lib", "share") and parts[1] in ("cmake", "pkgconfig"):
+        return True
+    if len(parts) >= 3 and parts[0] == "share" and parts[2] == "cmake":
+        return True
+    if parts[0] == "opt" and len(parts) >= 3:
+        sub = parts[2:]
+        if sub[0] == "include":
+            return True
+        if len(sub) >= 2 and sub[0] in ("lib", "share") and sub[1] in ("cmake", "pkgconfig"):
+            return True
+        if len(sub) >= 3 and sub[0] == "share" and sub[2] == "cmake":
+            return True
+    if p.endswith(".a"):
+        return True
+    if p.endswith(".so"):
+        path_set = all_rel_paths if isinstance(all_rel_paths, set) else set(all_rel_paths)
+        if _has_versioned_so_sibling(p, path_set):
+            return True
+    return False
+
+
+def split_tree(tree: Tree) -> Tuple[Tree, Tree]:
+    """Split a merged install Tree into disjoint (runtime_tree, dev_tree)."""
+    prefix_slash = tree.prefix + "/"
+    rel_entries: Dict[str, Entry] = {}
+    for name, entry in tree.entries.items():
+        if entry.type == tarfile.DIRTYPE:
+            continue
+        if name.startswith(prefix_slash):
+            rel_entries[name[len(prefix_slash):]] = entry
+    all_rels = set(rel_entries.keys())
+
+    runtime = Tree(prefix=tree.prefix)
+    dev = Tree(prefix=tree.prefix)
+    for rel, entry in rel_entries.items():
+        target = dev if is_dev_path(rel, all_rels) else runtime
+        target.entries[entry.name] = entry
+    _add_parents(runtime)
+    _add_parents(dev)
+    return runtime, dev
 
 
 def _normalize(name: str) -> str:
@@ -248,8 +316,9 @@ def deb_control(pkg: PackageXml, name: str, version: str, arch: str, depends: Li
     return "".join(f"{k}: {v}\n" for k, v in fields)
 
 
-def build_deb(tree: Tree, pkg: PackageXml, release: str, arch: str, depends: List[str]) -> bytes:
-    name = ros_package_name(tree.distro, pkg.name)
+def build_deb(tree: Tree, pkg: PackageXml, release: str, arch: str, depends: List[str],
+              variant: str = "runtime") -> bytes:
+    name = ros_package_name(tree.distro, pkg.name, variant=variant)
     files = [e for e in tree.entries.values() if e.type == tarfile.REGTYPE]
     installed = sum(len(e.data) for e in files)
     control = deb_control(pkg, name, f"{pkg.version}-{release}", arch, depends, (installed + 1023) // 1024)
@@ -289,10 +358,13 @@ def rpm_macros(macros_in: str) -> str:
     return re.sub(r"@([A-Za-z_]+)@", value, macros_in)
 
 
-def rpm_spec(tree: Tree, pkg: PackageXml, release: str, depends: List[str]) -> str:
+def rpm_spec(tree: Tree, pkg: PackageXml, release: str, depends: List[str],
+             variant: str = "runtime") -> str:
     summary = pkg.description.split(". ")[0][:200] or pkg.name
+    if variant == "dev":
+        summary = f"{summary} (development files)"
     lines = [
-        f"Name: {ros_package_name(tree.distro, pkg.name)}",
+        f"Name: {ros_package_name(tree.distro, pkg.name, variant=variant)}",
         f"Version: {pkg.version}",
         f"Release: {release}",
         f"Summary: {summary}",
@@ -317,16 +389,38 @@ def rpm_spec(tree: Tree, pkg: PackageXml, release: str, depends: List[str]) -> s
     return "\n".join(lines) + "\n"
 
 
-def package_file_name(fmt: str, distro: str, pkg: PackageXml, release: str, arch: str) -> str:
+def package_file_name(fmt: str, distro: str, pkg: PackageXml, release: str, arch: str,
+                      variant: str = "runtime") -> str:
     """The file name packages.ros.org uses (without the build farm's .<date>.<time> suffix)."""
-    name = ros_package_name(distro, pkg.name)
+    name = ros_package_name(distro, pkg.name, variant=variant)
     if fmt == "deb":
         return f"{name}_{pkg.version}-{release}_{arch}.deb"
+    if fmt == "tar":
+        return f"{name}_{pkg.version}_{arch}.tar"
     return f"{name}-{pkg.version}-{release}.{arch}.rpm"
 
 
+def build_tar_manifest(tree: Tree, pkg: PackageXml, arch: str, variant: str,
+                       ros_depends: List[str], vendored_depends: List[str]) -> Dict[str, object]:
+    """Metadata manifest written alongside a bcr tar archive."""
+    return {
+        "name": ros_package_name(tree.distro, pkg.name, variant=variant),
+        "ros_name": pkg.name,
+        "distro": tree.distro,
+        "variant": variant,
+        "version": pkg.version,
+        "arch": arch,
+        "format": "tar",
+        "prefix": "/" + tree.prefix.strip("/"),
+        "license": pkg.license,
+        "ros_depends": sorted(set(ros_depends)),
+        "vendored_depends": sorted(set(vendored_depends)),
+        "files": sorted(e.name for e in tree.entries.values() if e.type != tarfile.DIRTYPE),
+    }
+
+
 def build_rpm(tree: Tree, pkg: PackageXml, release: str, arch: str, depends: List[str],
-              rpmbuild: str, macros_in: str, rpmrc_in: str) -> bytes:
+              rpmbuild: str, macros_in: str, rpmrc_in: str, variant: str = "runtime") -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
         root = os.path.join(tmp, "root")
         for e in sorted(tree.entries.values(), key=lambda e: e.name):
@@ -351,7 +445,7 @@ def build_rpm(tree: Tree, pkg: PackageXml, release: str, arch: str, depends: Lis
             f.write(rpmrc_in.replace("@RPM_CONFIGDIR@", tmp))
         spec = os.path.join(tmp, "package.spec")
         with open(spec, "w") as f:
-            f.write(rpm_spec(tree, pkg, release, depends))
+            f.write(rpm_spec(tree, pkg, release, depends, variant=variant))
         defines = {
             "_topdir": os.path.join(tmp, "top"),
             "_tmppath": os.path.join(tmp, "tmp"),
@@ -360,6 +454,7 @@ def build_rpm(tree: Tree, pkg: PackageXml, release: str, arch: str, depends: Lis
             "_buildhost": "bazel",
             # Keep the prepared build root: %install has nothing to do.
             "__spec_install_pre": "%{___build_pre}",
+            "__check_files": "%{nil}",
             "use_source_date_epoch_as_buildtime": "1",
             "clamp_mtime_to_source_epoch": "1",
             "_binary_payload": "w9.gzdio",
@@ -401,17 +496,20 @@ export PYTHONPATH="{root}/lib/python{python_version}/site-packages${{PYTHONPATH:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    pkg = sub.add_parser("package", help="Build a .deb or .rpm (and the merged tree) from an install tarball.")
-    pkg.add_argument("--format", choices=["deb", "rpm"], required=True)
+    pkg = sub.add_parser("package", help="Build a .deb, .rpm, or bcr .tar (and the merged tree) from an install tarball.")
+    pkg.add_argument("--format", choices=["deb", "rpm", "tar"], required=True)
+    pkg.add_argument("--variant", choices=["all", "runtime", "dev"], default="all",
+                     help="Which half of the install tree to package (default: all).")
     src = pkg.add_mutually_exclusive_group(required=True)
     src.add_argument("--tar", help="An isolated-layout install tarball (ament_package's :tar)")
     src.add_argument("--files", help="JSON {destination: source path} (PackageFilesInfo.dest_src_map)")
     pkg.add_argument("--package-xml", required=True)
-    pkg.add_argument("--release", required=True, help="e.g. 1resolute (deb) or 1.el10 (rpm)")
-    pkg.add_argument("--arch", required=True, help="amd64/arm64 (deb) or x86_64/aarch64 (rpm)")
+    pkg.add_argument("--release", default="", help="e.g. 1resolute (deb) or 1.el10 (rpm); unused for tar")
+    pkg.add_argument("--arch", required=True, help="amd64/arm64 (deb/tar) or x86_64/aarch64 (rpm)")
     pkg.add_argument("--ros-depends", action="append", default=[], help="ROS package names")
     pkg.add_argument("--system-depends", action="append", default=[], help="Distribution package names")
-    pkg.add_argument("--out-dir", required=True, help="Directory to write <name>_<version>_<arch>.deb (or the .rpm) to")
+    pkg.add_argument("--vendored-depends", action="append", default=[], help="Vendored rosdep-* package names (bcr)")
+    pkg.add_argument("--out-dir", required=True, help="Directory to write <name>_<version>_<arch>.{deb,tar} (or .rpm) to")
     pkg.add_argument("--merged-tar", help="Also write the merged tree here (a layer)")
     pkg.add_argument("--rpmbuild")
     pkg.add_argument("--rpm-macros-in")
@@ -457,14 +555,49 @@ def main(argv: Optional[List[str]] = None) -> int:
         package_xml = parse_package_xml(f.read())
     if args.files:
         with open(args.files) as f:
-            tree = merge_tree(isolated_tar_from_manifest(json.load(f)), package_xml.name)
+            full_tree = merge_tree(isolated_tar_from_manifest(json.load(f)), package_xml.name)
     else:
         with open(args.tar, "rb") as f:
-            tree = merge_tree(f.read(), package_xml.name)
-    depends = sorted(set(args.system_depends) | {ros_package_name(tree.distro, d) for d in args.ros_depends})
-    if args.format == "deb":
-        data = build_deb(tree, package_xml, args.release, args.arch, depends)
+            full_tree = merge_tree(f.read(), package_xml.name)
+
+    if args.variant == "all":
+        tree = full_tree
     else:
+        runtime_tree, dev_tree = split_tree(full_tree)
+        tree = runtime_tree if args.variant == "runtime" else dev_tree
+
+    dep_variant = "dev" if args.variant == "dev" else "runtime"
+    ros_dep_names = [ros_package_name(tree.distro, d, variant=dep_variant) for d in args.ros_depends]
+    if args.variant == "dev":
+        rt_name = ros_package_name(tree.distro, package_xml.name, variant="runtime")
+        if args.format == "deb":
+            ros_dep_names.append(f"{rt_name} (= {package_xml.version}-{args.release})")
+        elif args.format == "rpm":
+            ros_dep_names.append(f"{rt_name} = {package_xml.version}-{args.release}")
+        else:
+            ros_dep_names.append(rt_name)
+    depends = sorted(set(args.system_depends) | set(ros_dep_names))
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    name = package_file_name(args.format, tree.distro, package_xml, args.release, args.arch, variant=args.variant)
+    if args.format == "tar":
+        data = write_tar(list(tree.entries.values()), dot_prefix=False)
+        manifest = build_tar_manifest(
+            tree, package_xml, args.arch, args.variant,
+            ros_depends=ros_dep_names,
+            vendored_depends=[ros_package_name(tree.distro, v, variant=dep_variant) for v in args.vendored_depends],
+        )
+        manifest_name = name[:-len(".tar")] + ".manifest.json"
+        with open(os.path.join(args.out_dir, manifest_name), "w") as f:
+            json.dump(manifest, f, indent=2, sort_keys=True)
+            f.write("\n")
+    elif args.format == "deb":
+        if not args.release:
+            parser.error("--format=deb needs --release")
+        data = build_deb(tree, package_xml, args.release, args.arch, depends, variant=args.variant)
+    else:
+        if not args.release:
+            parser.error("--format=rpm needs --release")
         if not (args.rpmbuild and args.rpm_macros_in and args.rpm_rpmrc_in):
             parser.error("--format=rpm needs --rpmbuild, --rpm-macros-in and --rpm-rpmrc-in")
         with open(args.rpm_macros_in) as f:
@@ -473,12 +606,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             rpmrc_in = f.read()
         try:
             data = build_rpm(tree, package_xml, args.release, args.arch, depends,
-                             os.path.abspath(args.rpmbuild), macros_in, rpmrc_in)
+                             os.path.abspath(args.rpmbuild), macros_in, rpmrc_in, variant=args.variant)
         except RuntimeError as e:
             print(e, file=sys.stderr)
             return 1
-    os.makedirs(args.out_dir, exist_ok=True)
-    name = package_file_name(args.format, tree.distro, package_xml, args.release, args.arch)
     with open(os.path.join(args.out_dir, name), "wb") as f:
         f.write(data)
     if args.merged_tar:

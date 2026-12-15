@@ -729,6 +729,11 @@ def render_cc_source_build(
         for p in hdr_pkgs:
             lines.append(f'        "@rosdep_{ident}//{p}:hdrs",')
         lines.append("    ],")
+        if hdr_pkgs:
+            lines.append("    dev_packages = [")
+            for p in hdr_pkgs:
+                lines.append(f'        "{p}",')
+            lines.append("    ],")
         if t_defines:
             lines.append("    defines = [")
             for d in t_defines:

@@ -21,9 +21,10 @@ load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 RosdepSystemInfo = provider(
-    doc = "System packages a target needs at runtime when built against a system dependency source.",
+    doc = "System packages a target needs when built against a system dependency source.",
     fields = {
-        "runtime_packages": "depset of system package names, e.g. 'libtinyxml2-11', for Depends:/Requires:",
+        "runtime_packages": "depset of system package names, e.g. 'libtinyxml2-11', for runtime Depends:/Requires:",
+        "dev_packages": "depset of system dev package names, e.g. 'libtinyxml2-dev', for -dev Depends:/Requires:",
     },
 )
 
@@ -171,13 +172,19 @@ def _rosdep_system_library_impl(ctx):
             runfiles = ctx.runfiles(files = shared + libs, symlinks = lib_symlinks),
         ),
         cc_info,
-        RosdepSystemInfo(runtime_packages = depset(
-            ctx.attr.runtime_packages,
-            transitive = [d[RosdepSystemInfo].runtime_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
-        )),
+        RosdepSystemInfo(
+            runtime_packages = depset(
+                ctx.attr.runtime_packages,
+                transitive = [d[RosdepSystemInfo].runtime_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
+            ),
+            dev_packages = depset(
+                ctx.attr.dev_packages,
+                transitive = [d[RosdepSystemInfo].dev_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
+            ),
+        ),
     ]
 
-rosdep_system_library = rule(
+_rosdep_system_library = rule(
     implementation = _rosdep_system_library_impl,
     doc = """A C/C++ library provided by system packages (see @rosdep//system_packages:extensions.bzl).
 
@@ -197,6 +204,7 @@ cc_library facade and its cc_shared_library.""",
         "library_prefixes": attr.string_list(doc = "Also link every shared library whose name starts with one of these, if the source has any: 'absl_' links each libabsl_*.so.N (what a libprotobuf built against Abseil needs beside it)."),
         "static_library_names": attr.string_list(doc = "Static library names to link: 'gtest' links libgtest.a."),
         "static_libraries": attr.label_list(allow_files = True, doc = "Static libraries, usually a -dev package's :libs."),
+        "dev_packages": attr.string_list(doc = "System packages that provide the headers/dev files (derived from hdrs if omitted)."),
         "runtime_packages": attr.string_list(doc = "System packages that provide the libraries at runtime."),
         "shared_libraries": attr.label_list(allow_files = True, doc = "Shared libraries, usually a runtime package's :libs."),
     },
@@ -207,6 +215,23 @@ cc_library facade and its cc_shared_library.""",
     provides = [CcInfo, RosdepSystemInfo],
     toolchains = use_cc_toolchain(),
 )
+
+def rosdep_system_library(name, hdrs = [], dev_packages = None, **kwargs):
+    """A C/C++ library provided by system packages; derives dev_packages from hdrs labels if omitted."""
+    if dev_packages == None and type(hdrs) == "list":
+        seen = {}
+        for h in hdrs:
+            if type(h) == "string" and "//" in h and h.endswith(":hdrs"):
+                pkg = h.split("//", 1)[1].rsplit(":", 1)[0]
+                if pkg:
+                    seen[pkg] = True
+        dev_packages = sorted(seen.keys())
+    _rosdep_system_library(
+        name = name,
+        hdrs = hdrs,
+        dev_packages = dev_packages if dev_packages != None else [],
+        **kwargs
+    )
 
 def _site_packages(files):
     """The runfiles paths of the site-packages/dist-packages directories `files` live in."""
@@ -243,10 +268,15 @@ def _rosdep_system_py_library_impl(ctx):
             imports = depset(imports, transitive = [d.imports for d in deps]),
             uses_shared_libraries = any([f.extension == "so" or ".so." in f.basename for f in files]),
         ),
-        RosdepSystemInfo(runtime_packages = depset(
-            ctx.attr.runtime_packages,
-            transitive = [d[RosdepSystemInfo].runtime_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
-        )),
+        RosdepSystemInfo(
+            runtime_packages = depset(
+                ctx.attr.runtime_packages,
+                transitive = [d[RosdepSystemInfo].runtime_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
+            ),
+            dev_packages = depset(
+                transitive = [d[RosdepSystemInfo].dev_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
+            ),
+        ),
     ]
 
 rosdep_system_py_library = rule(

@@ -14,6 +14,7 @@
 
 import gzip
 import io
+import json
 import os
 import tarfile
 import tempfile
@@ -180,6 +181,113 @@ class RosPkgTest(unittest.TestCase):
         text = ros_pkg.setup_sh("opt/ros/lyrical", "3.14")
         self.assertIn("export ROS_DISTRO=lyrical\n", text)
         self.assertIn('/opt/ros/lyrical/lib/python3.14/site-packages', text)
+
+    def test_is_dev_path(self):
+        all_paths = {
+            "include/demo_pkg/foo.hpp",
+            "share/demo_pkg/cmake/demo_pkgConfig.cmake",
+            "share/demo_pkg/package.xml",
+            "share/demo_pkg/msg/Foo.msg",
+            "share/ament_index/resource_index/packages/demo_pkg",
+            "lib/pkgconfig/demo_pkg.pc",
+            "lib/libdemo.a",
+            "lib/libunversioned.so",
+            "lib/libversioned.so",
+            "lib/libversioned.so.1",
+            "lib/demo_pkg/node_exe",
+            "lib/python3.12/site-packages/demo_pkg/__init__.py",
+            "opt/gz_math_vendor/include/gz/math.hh",
+            "opt/gz_math_vendor/lib/libgz-math.so.9",
+            "opt/gz_math_vendor/lib/libgz-math.so",
+        }
+        expected_dev = {
+            "include/demo_pkg/foo.hpp",
+            "share/demo_pkg/cmake/demo_pkgConfig.cmake",
+            "lib/pkgconfig/demo_pkg.pc",
+            "lib/libdemo.a",
+            "lib/libversioned.so",
+            "opt/gz_math_vendor/include/gz/math.hh",
+            "opt/gz_math_vendor/lib/libgz-math.so",
+        }
+        for p in all_paths:
+            self.assertEqual(ros_pkg.is_dev_path(p, all_paths), p in expected_dev, p)
+
+    def test_split_tree_and_cli_variants(self):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tf:
+            for name, data in [
+                ("opt/ros/lyrical/demo_pkg/lib/libdemo.so", b"\x7fELF..."),
+                ("opt/ros/lyrical/demo_pkg/include/demo_pkg/demo.hpp", b"// hdr"),
+                ("opt/ros/lyrical/demo_pkg/share/demo_pkg/cmake/demo_pkgConfig.cmake", b"# cmake"),
+                ("opt/ros/lyrical/demo_pkg/share/demo_pkg/package.xml", b"<package/>"),
+            ]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        tar_bytes = out.getvalue()
+        full = ros_pkg.merge_tree(tar_bytes, "demo_pkg")
+        rt, dev = ros_pkg.split_tree(full)
+        rt_files = {k for k, v in rt.entries.items() if v.type != tarfile.DIRTYPE}
+        dev_files = {k for k, v in dev.entries.items() if v.type != tarfile.DIRTYPE}
+        self.assertEqual(rt_files, {
+            "opt/ros/lyrical/lib/libdemo.so",
+            "opt/ros/lyrical/share/demo_pkg/package.xml",
+        })
+        self.assertEqual(dev_files, {
+            "opt/ros/lyrical/include/demo_pkg/demo.hpp",
+            "opt/ros/lyrical/share/demo_pkg/cmake/demo_pkgConfig.cmake",
+        })
+        self.assertEqual(rt_files & dev_files, set())
+
+        # End-to-end CLI: deb runtime + dev, and bcr tar + manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "in.tar.gz")
+            xml_path = os.path.join(tmp, "package.xml")
+            with open(tar_path, "wb") as f:
+                f.write(tar_bytes)
+            with open(xml_path, "w") as f:
+                f.write(PACKAGE_XML)
+
+            deb_dir = os.path.join(tmp, "deb")
+            rc = ros_pkg.main([
+                "package", "--format", "deb", "--variant", "dev",
+                "--tar", tar_path, "--package-xml", xml_path,
+                "--release", "1resolute", "--arch", "amd64",
+                "--ros-depends", "rcutils", "--system-depends", "libtinyxml2-dev",
+                "--out-dir", deb_dir,
+            ])
+            self.assertEqual(rc, 0)
+            dev_deb = os.path.join(deb_dir, "ros-lyrical-demo-pkg-dev_1.2.3-1resolute_amd64.deb")
+            self.assertTrue(os.path.isfile(dev_deb))
+            members = ar_members(open(dev_deb, "rb").read())
+            with tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["control.tar.gz"]))) as tf:
+                control = tf.extractfile("./control").read().decode()
+            self.assertIn("Package: ros-lyrical-demo-pkg-dev\n", control)
+            self.assertIn("ros-lyrical-demo-pkg (= 1.2.3-1resolute)", control)
+            self.assertIn("ros-lyrical-rcutils-dev", control)
+            self.assertIn("libtinyxml2-dev", control)
+
+            bcr_dir = os.path.join(tmp, "bcr")
+            rc = ros_pkg.main([
+                "package", "--format", "tar", "--variant", "runtime",
+                "--tar", tar_path, "--package-xml", xml_path,
+                "--arch", "amd64", "--ros-depends", "rcutils",
+                "--vendored-depends", "rosdep-tinyxml2",
+                "--out-dir", bcr_dir,
+            ])
+            self.assertEqual(rc, 0)
+            bcr_tar = os.path.join(bcr_dir, "ros-lyrical-demo-pkg_1.2.3_amd64.tar")
+            bcr_manifest = os.path.join(bcr_dir, "ros-lyrical-demo-pkg_1.2.3_amd64.manifest.json")
+            self.assertTrue(os.path.isfile(bcr_tar))
+            manifest = json.load(open(bcr_manifest))
+            self.assertEqual(manifest["name"], "ros-lyrical-demo-pkg")
+            self.assertEqual(manifest["variant"], "runtime")
+            self.assertEqual(manifest["ros_depends"], ["ros-lyrical-rcutils"])
+            self.assertEqual(manifest["vendored_depends"], ["ros-lyrical-rosdep-tinyxml2"])
+            self.assertEqual(manifest["files"], [
+                "opt/ros/lyrical/lib/libdemo.so",
+                "opt/ros/lyrical/share/demo_pkg/package.xml",
+            ])
 
 
 if __name__ == "__main__":

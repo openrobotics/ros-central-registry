@@ -1075,6 +1075,24 @@ why, so it can be revisited.
     - `render_closure_build_file(has_fastrtps_dynamic=...)` now omits `rmw_fastrtps_dynamic_cpp`
       from `//closure:talker` when absent (as in rolling, where `rmw_fastrtps_dynamic_cpp` was
       removed upstream).
+36. **`-runtime` / `-dev` split for `.deb`, `.rpm`, `bcr` `.tar` + `.manifest.json`, and underlays.**
+    One path classifier (`is_dev_path` in `@rosdep//packaging:ros_pkg.py` and
+    `@ament_package//bazel:underlay_tar.py`) partitions every package's install tree into two
+    strictly disjoint sets: dev (`include/**`, `share/<pkg>/cmake/**`, `lib/cmake/**`,
+    `lib/pkgconfig/**`, `share/pkgconfig/**`,
+    `opt/<vendor>/{include,lib/cmake,lib/pkgconfig,share/<pkg>/cmake}/**`, `**/*.a`, and
+    `lib/lib*.so` when a sibling versioned `lib*.so.<N>` exists) and runtime (everything else).
+    `ros_package_archive` now works on all 6 sources (including `bcr` as `.tar` +
+    `.manifest.json`), emitting `:pkg` (runtime) and `:pkg_dev` (dev, with exact-version pin on
+    runtime and OS `-dev` deps derived automatically from `rosdep_system_library`'s `hdrs` labels).
+    `ros_package_set` packages every `ament_package` reachable from a metapackage root
+    (`//:desktop_full_pkgs`, `//:desktop_full_pkgs_dev`, etc.) without editing per-package recipes;
+    `ament_underlay` gained `variant = "all" | "runtime" | "dev"` (`//:desktop_full_runtime`,
+    `//:desktop_full_dev`). Verified: `desktop` underlay split has 0 overlap / 0 missing / 0 extra
+    across 26,555 files (`desktop_runtime.tar.gz` 495.7 MB / 17,336 files; `desktop_dev.tar.gz`
+    7.0 MB / 9,219 files); 318 runtime + 318 dev packages built on `bcr` (`.tar` + `.manifest.json`)
+    and `ubuntu-resolute` (`.deb`), 178 runtime + 178 dev `ros_core` RPMs on `fedora-44`, and
+    runtime-only `@rcutils//:image_load` verified via `docker run` with zero headers/CMake files.
 
 ## Decisions taken for the first version
 
@@ -1426,9 +1444,8 @@ Hard-won lessons from bringing up both `lyrical` and `rolling` across `bcr` and 
 3. **Windows host verification:** land the blocked items in decision 28 (staged BCR/MinGW pins and
    Windows pip hashes), then build and test on a Windows host.
 4. **Qt through rosdep proxies on OS sources** and audit `fedora-44`'s GCC 15/16 toolchain headers.
-5. **Packaging and toolchain:** `RosInstallInfo` `-runtime`/`-dev` split, hermetic `patchelf`
-   `RUNPATH` rewriting, `:install_test`, `bcr` tar+manifest packaging (distroless image from the
-   closure), and `qemu` for rpm sources.
+5. **Packaging and toolchain:** hermetic `patchelf` `RUNPATH` rewriting, `:install_test`,
+   `bcr` distroless container images layered from the JSON manifests, and `qemu` for rpm sources.
 6. **CI and release workflow:** run `check_recipes`/`check_deps` in CI, add
    `update_distros --release` / `setup_workspace --release` / `render_modules`, and retire
    hand-maintained module patches.
