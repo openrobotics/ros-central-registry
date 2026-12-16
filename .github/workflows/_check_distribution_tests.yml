@@ -217,7 +217,22 @@ jobs:
         # and localhost is also where the sessions connect by default.
         bazel build --config ci @rmw_zenoh_cpp//:rmw_zenohd
         if [ "$RUNNER_OS" = "Windows" ]; then
-          bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.bat"
+          # On Windows, Bazel 10.0.0rc4 intermittently fails the command that
+          # follows a build with "Couldn't delete action output directory:
+          # .../bazel-out/_tmp/actions/stderr-N (Permission denied)": a handle
+          # on one of the previous command's action stderr files is still
+          # open when the next command clears them, and Windows can't delete
+          # an open file. Give it a few seconds and try again.
+          for attempt in 1 2 3; do
+            if bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.bat"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            echo "::warning::bazel run for rmw_zenohd failed (attempt $attempt of 3); retrying in 10s"
+            sleep 10
+          done
           cmd //c "$(cygpath -w "$PWD/run_zenohd.bat")" >zenohd-stdout.log 2>zenohd-stderr.log </dev/null &
         else
           bazel run --config ci @rmw_zenoh_cpp//:rmw_zenohd --script_path="$PWD/run_zenohd.sh"
