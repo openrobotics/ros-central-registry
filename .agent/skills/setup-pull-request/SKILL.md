@@ -130,7 +130,7 @@ the `permit module deletion` label. CI adds that flag only for labeled PRs.
 On top of the six variant builds, CI separately builds (and tests) every
 package the PR changes. If a PR touches so many packages that this can't
 finish within GitHub's 6-hour job limit (typically a change to most packages'
-`BUILD` files), a maintainer can add the `skip-changed-packages` label and
+`BUILD` files), a maintainer can add the `skip changed packages` label and
 re-run the workflow. CI then builds and tests only the variants, including
 `desktop_full`; say in the PR description that the label is set and how the
 changed packages were tested instead.
