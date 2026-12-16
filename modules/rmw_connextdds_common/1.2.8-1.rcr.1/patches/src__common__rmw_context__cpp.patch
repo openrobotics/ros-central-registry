@@ -1,0 +1,121 @@
+--- a/src/common/rmw_context.cpp
++++ b/src/common/rmw_context.cpp
+@@ -319,6 +319,50 @@
+   return RMW_RET_OK;
+ }
+ 
++#ifdef RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
++// Bazel builds embed the free "prototype, research and non-commercial use"
++// rti_license.dat that the rti-connext-dds-*-ros Debian package installs for
++// ROS 2 (see @rti_connext_dds_cmake_module//connext:extensions.bzl), since
++// Bazel-run binaries don't source the env hook that points Connext at it.
++// It is only used when no other license has been configured, so that a
++// license file of the user's own (e.g. a commercial one) always takes
++// precedence.
++#include "rmw_connextdds_default_license.inc"
++
++static rmw_ret_t
++rmw_connextdds_assert_default_license(DDS_DomainParticipantQos * const qos)
++{
++  static const char * const license_properties[] = {
++    "dds.license.license_file",
++    "dds.license.license_string",
++  };
++  for (const char * const name : license_properties) {
++    if (nullptr != DDS_PropertyQosPolicyHelper_lookup_property(&qos->property, name)) {
++      return RMW_RET_OK;
++    }
++  }
++  static const char * const license_env_vars[] = {"RTI_LICENSE_FILE", "NDDSHOME"};
++  for (const char * const name : license_env_vars) {
++    const char * value = nullptr;
++    if (nullptr == rcutils_get_env(name, &value) && nullptr != value && '\0' != value[0]) {
++      return RMW_RET_OK;
++    }
++  }
++  if (rcutils_exists("rti_license.dat")) {
++    return RMW_RET_OK;
++  }
++  if (DDS_RETCODE_OK !=
++    DDS_PropertyQosPolicyHelper_assert_property(
++      &qos->property, "dds.license.license_string",
++      RMW_CONNEXTDDS_DEFAULT_LICENSE, RTI_FALSE))
++  {
++    RMW_CONNEXT_LOG_ERROR_SET("failed to assert the default RTI Connext DDS license")
++    return RMW_RET_ERROR;
++  }
++  return RMW_RET_OK;
++}
++#endif  // RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
++
+ rmw_ret_t
+ rmw_context_impl_s::initialize_participant_qos(DDS_DomainParticipantQos & dp_qos)
+ {
+@@ -335,6 +379,12 @@
+   {
+     return RMW_RET_ERROR;
+   }
++
++#ifdef RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
++  if (RMW_RET_OK != rmw_connextdds_assert_default_license(&dp_qos)) {
++    return RMW_RET_ERROR;
++  }
++#endif  // RMW_CONNEXTDDS_HAVE_DEFAULT_LICENSE
+ 
+   switch (this->participant_qos_override_policy) {
+     case rmw_context_impl_s::participant_qos_override_policy_t::All:
+@@ -722,6 +772,16 @@
+     return RMW_RET_ERROR;
+   }
+ 
++  // Clear local endpoint registries before deleting the participant and any
++  // contained entities (e.g. entities leaked after an RMW/rcl error), so a
++  // subsequent participant on the same context never dereferences stale
++  // DataWriter/DataReader pointers.
++  {
++    std::lock_guard<std::mutex> lock(this->local_endpoints_mutex);
++    this->local_writers.clear();
++    this->local_readers.clear();
++  }
++
+   if (nullptr != this->dds_pub) {
+     // If we are cleaning up after some RMW failure, it is possible for some
+     // DataWriter to not have been deleted.
+@@ -1481,6 +1541,37 @@
+   ctx_impl->optimize_reliability = '\0' == disable_optimize_reliability_env[0];
+ #endif /* RMW_CONNEXT_DEFAULT_RELIABILITY_OPTIMIZATIONS */
+ 
++  // Check if the user overrode how long to wait for a new endpoint to be
++  // matched with the local endpoints on the same topic.
++  const char * local_match_timeout_env = nullptr;
++  lookup_rc = rcutils_get_env(
++    RMW_CONNEXT_ENV_LOCAL_MATCH_TIMEOUT,
++    &local_match_timeout_env);
++
++  if (nullptr != lookup_rc || nullptr == local_match_timeout_env) {
++    RMW_CONNEXT_LOG_ERROR_A_SET(
++      "failed to lookup from environment: "
++      "var=%s, "
++      "rc=%s ",
++      RMW_CONNEXT_ENV_LOCAL_MATCH_TIMEOUT,
++      lookup_rc)
++    return RMW_RET_ERROR;
++  }
++  if ('\0' != local_match_timeout_env[0]) {
++    char * end = nullptr;
++    errno = 0;
++    const unsigned long long timeout_ms =  // NOLINT(runtime/int)
++      strtoull(local_match_timeout_env, &end, 10);
++    if (0 != errno || nullptr == end || '\0' != *end) {
++      RMW_CONNEXT_LOG_ERROR_A_SET(
++        "invalid value for %s: '%s' (expected a number of milliseconds)",
++        RMW_CONNEXT_ENV_LOCAL_MATCH_TIMEOUT,
++        local_match_timeout_env)
++      return RMW_RET_ERROR;
++    }
++    ctx_impl->local_match_timeout_ms = timeout_ms;
++  }
++
+   if (nullptr == RMW_Connext_gv_DomainParticipantFactory) {
+     RMW_CONNEXT_ASSERT(1 == RMW_Connext_gv_ContextCount)
+     RMW_CONNEXT_LOG_DEBUG("initializing DDS DomainParticipantFactory")
