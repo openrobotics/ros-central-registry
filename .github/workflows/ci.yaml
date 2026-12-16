@@ -78,16 +78,39 @@ jobs:
     # package touched, so distribution_compiles/test_rmw_* can build/test
     # them directly too, on top of the variant. PR-only: on a push to main,
     # there's no meaningful base to diff against here.
+    #
+    # A PR labeled `skip-changed-packages` reports no changed packages, so
+    # only the variant builds and tests run. That's for PRs touching so many
+    # packages (e.g. a change to every package's BUILD file) that building
+    # them all separately can't finish within a runner's 6-hour job limit;
+    # desktop_full is still built and tested on every platform.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: read # to read the PR's current labels.
     outputs:
       packages: ${{ steps.diff.outputs.packages }}
     steps:
+    # Read the labels from the API rather than the event payload: a re-run
+    # reuses the original event, so labeling the PR and re-running the
+    # workflow would otherwise not see the label.
+    - name: Check for the skip-changed-packages label
+      id: label
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels" --jq '.[].name' | grep -qxF skip-changed-packages; then
+          echo "::notice title=Changed packages skipped::This PR is labeled skip-changed-packages, so only the variant builds and tests run."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        fi
     - name: Checkout repository
+      if: steps.label.outputs.skip != 'true'
       uses: actions/checkout@v7
       with:
         fetch-depth: 0 # must be zero for 'git diff' against the base to work.
     - name: Setup Bazel
+      if: steps.label.outputs.skip != 'true'
       uses: bazel-contrib/setup-bazel@0.19.0
       with:
         bazelisk-cache: true
@@ -95,6 +118,7 @@ jobs:
         repository-cache: true
         bazelrc: common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
     - name: Compute changed packages
+      if: steps.label.outputs.skip != 'true'
       id: diff
       run: |
         git diff --name-status "origin/${{ github.base_ref }}...HEAD" -- modules > /tmp/diff_status.txt
