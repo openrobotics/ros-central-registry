@@ -12,59 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import json
 import shutil
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools.ci import bootstrap_release
-
-
-class TestFindExistingRelease(unittest.TestCase):
-
-    def setUp(self):
-        self.package_dir = Path(tempfile.mkdtemp())
-
-    def tearDown(self):
-        shutil.rmtree(self.package_dir)
-
-    def test_returns_none_for_brand_new_package(self):
-        self.assertIsNone(bootstrap_release.find_existing_release(self.package_dir, "1.0.0"))
-
-    def test_ignores_bare_match_without_rcr_suffix(self):
-        (self.package_dir / "1.0.0").mkdir()
-        self.assertIsNone(bootstrap_release.find_existing_release(self.package_dir, "1.0.0"))
-
-    def test_prefers_highest_patch(self):
-        (self.package_dir / "1.0.0.rcr.0").mkdir()
-        (self.package_dir / "1.0.0.rcr.2").mkdir()
-        (self.package_dir / "1.0.0.rcr.1").mkdir()
-        self.assertEqual(bootstrap_release.find_existing_release(self.package_dir, "1.0.0"), "1.0.0.rcr.2")
-
-    def test_ignores_unrelated_versions(self):
-        (self.package_dir / "2.0.0").mkdir()
-        (self.package_dir / "2.0.0.rcr.5").mkdir()
-        self.assertIsNone(bootstrap_release.find_existing_release(self.package_dir, "1.0.0"))
-
-
-class TestFindCandidatePatchVersion(unittest.TestCase):
-
-    def setUp(self):
-        self.package_dir = Path(tempfile.mkdtemp())
-
-    def tearDown(self):
-        shutil.rmtree(self.package_dir)
-
-    def test_returns_none_with_no_patches(self):
-        (self.package_dir / "1.0.0").mkdir()
-        self.assertIsNone(bootstrap_release.find_candidate_patch_version(self.package_dir))
-
-    def test_finds_most_recent_across_versions(self):
-        (self.package_dir / "1.0.0.rcr.0").mkdir()
-        (self.package_dir / "1.0.0.rcr.1").mkdir()
-        (self.package_dir / "2.0.0.rcr.0").mkdir()
-        self.assertEqual(bootstrap_release.find_candidate_patch_version(self.package_dir), "2.0.0.rcr.0")
 
 
 class TestAlreadyBootstrappedDates(unittest.TestCase):
@@ -271,66 +227,351 @@ class TestParseAndRefreshModuleDotBazel(unittest.TestCase):
             bootstrap_release.refresh_module_dot_bazel(text)
 
 
-class TestPlanExistingRelease(unittest.TestCase):
+def _module(name: str, version: str, rcr: dict, extra_after_rcr: str = "") -> str:
+    """A MODULE.bazel shaped like the registry's, with a hand edit after the RCR block."""
+    text = (
+        bootstrap_release.bzlmod_lib.get_copyright_header()
+        + "# ROS package information\n"
+        + f'module(\n    name = "{name}",\n    version = "{version}",\n    bazel_compatibility = [">=7.2.1"],\n)\n'
+        + "\n# BCR dependencies\n"
+        + 'bazel_dep(name = "rules_cc", version = "0.2.26")\n'
+        + "\n# RCR Dependencies\n"
+        + "".join(f'bazel_dep(name = "{n}", version = "{v}")\n' for n, v in sorted(rcr.items()))
+        + extra_after_rcr
+        + bootstrap_release.BOOTSTRAP_TRAILER
+    )
+    return text
+
+
+class TestEditModuleDotBazel(unittest.TestCase):
+    RCR_NAMES = {"rcl", "rclcpp", "rcutils", "rosdistro", "tracetools"}
+
+    def test_sets_version_and_repins_removes_and_adds_rcr_deps(self):
+        old = _module("rclcpp", "32.0.3-1.rcr.5", {
+            "rcl": "10.4.5-1.rcr.3", "rcutils": "7.1.3-1.rcr.2", "rosdistro": "lyrical.2026-10-05.rcr.13",
+        })
+        new = bootstrap_release.edit_module_dot_bazel(old, "32.0.7.rcr.0", {
+            "rcl": "10.4.8.rcr.0", "tracetools": "8.10.3.rcr.0", "rosdistro": "lyrical.2026-12-04.rcr.0",
+        }, self.RCR_NAMES)
+        expected = _module("rclcpp", "32.0.7.rcr.0", {
+            "rcl": "10.4.8.rcr.0", "tracetools": "8.10.3.rcr.0", "rosdistro": "lyrical.2026-12-04.rcr.0",
+        })
+        self.assertEqual(new, expected)
+
+    def test_leaves_bcr_deps_extensions_and_hand_edits_alone(self):
+        hand_edit = 'single_version_override(module_name = "rcl", version = "1")\n'
+        old = _module("foo", "1.0.0-1.rcr.0", {"rcl": "1-1.rcr.0"}, extra_after_rcr=hand_edit)
+        new = bootstrap_release.edit_module_dot_bazel(old, "1.0.1.rcr.0", {"rcl": "2.rcr.0"}, self.RCR_NAMES)
+        self.assertIn('bazel_dep(name = "rules_cc", version = "0.2.26")', new)
+        self.assertIn(hand_edit, new)
+        self.assertIn(bootstrap_release.BOOTSTRAP_TRAILER, new)
+        self.assertIn('bazel_dep(name = "rcl", version = "2.rcr.0")', new)
+
+    def test_names_outside_rcr_names_are_never_touched(self):
+        old = _module("foo", "1.0.0-1.rcr.0", {"rcl": "1-1.rcr.0"})
+        new = bootstrap_release.edit_module_dot_bazel(old, "1.0.1.rcr.0", {}, self.RCR_NAMES)
+        self.assertIn('bazel_dep(name = "rules_cc", version = "0.2.26")', new)
+        self.assertNotIn('name = "rcl"', new)
+
+    def test_keeps_extra_bazel_dep_attributes(self):
+        old = _module("foo", "1.0.0-1.rcr.0", {}).replace(
+            "# RCR Dependencies\n",
+            '# RCR Dependencies\nbazel_dep(name = "rcl", version = "1-1.rcr.0", dev_dependency = True)\n')
+        new = bootstrap_release.edit_module_dot_bazel(old, "1.0.1.rcr.0", {"rcl": "2.rcr.0"}, self.RCR_NAMES)
+        self.assertIn('bazel_dep(name = "rcl", version = "2.rcr.0", dev_dependency = True)', new)
+
+    def test_without_existing_rcr_deps_inserts_under_rcr_header(self):
+        old = _module("foo", "1.0.0-1.rcr.0", {})
+        new = bootstrap_release.edit_module_dot_bazel(old, "1.0.1.rcr.0", {"rosdistro": "r.rcr.0"}, self.RCR_NAMES)
+        self.assertIn('# RCR Dependencies\nbazel_dep(name = "rosdistro", version = "r.rcr.0")\n', new)
+
+    def test_without_rcr_header_appends_after_last_bazel_dep(self):
+        old = _module("foo", "1.0.0-1.rcr.0", {}).replace("\n# RCR Dependencies\n", "\n")
+        new = bootstrap_release.edit_module_dot_bazel(old, "1.0.1.rcr.0", {"rosdistro": "r.rcr.0"}, self.RCR_NAMES)
+        self.assertIn(
+            'bazel_dep(name = "rules_cc", version = "0.2.26")\nbazel_dep(name = "rosdistro", version = "r.rcr.0")\n', new)
+
+    def test_rejects_text_without_module_block(self):
+        with self.assertRaises(ValueError):
+            bootstrap_release.edit_module_dot_bazel("bazel_dep(name = \"x\", version = \"1\")\n", "1", {}, set())
+
+
+class TestReadRcrPins(unittest.TestCase):
+    def test_only_returns_modules_in_the_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modules = Path(tmp)
+            (modules / "rcl").mkdir()
+            module = modules / "MODULE.bazel"
+            module.write_text(_module("ros", "x", {"rcl": "1.rcr.0"}))
+            self.assertEqual(bootstrap_release.read_rcr_pins(module, modules), {"rcl": "1.rcr.0"})
+
+
+class TestVersions(unittest.TestCase):
     def setUp(self):
-        self.pkg_dir = Path(tempfile.mkdtemp()) / "foo"
-        (self.pkg_dir / "1.2.3-1.rcr.2" / "overlay").mkdir(parents=True)
-        (self.pkg_dir / "1.2.3-1.rcr.2" / "overlay" / "BUILD.bazel").write_text("# build\n")
-        (self.pkg_dir / "1.2.3-1.rcr.2" / "source.json").write_text(
-            json.dumps({"integrity": "sha256-x", "url": "u", "strip_prefix": "p", "overlay": {"BUILD.bazel": "stale"}}))
-        with open(self.pkg_dir / "metadata.json", "w") as f:
-            json.dump({"homepage": "x", "maintainers": [], "versions": ["1.2.3-1.rcr.2"], "yanked_versions": {}}, f)
+        self.tmp = Path(tempfile.mkdtemp())
 
     def tearDown(self):
-        shutil.rmtree(self.pkg_dir.parent)
+        shutil.rmtree(self.tmp)
 
-    def _write_module(self, text: str) -> None:
-        (self.pkg_dir / "1.2.3-1.rcr.2" / "MODULE.bazel").write_text(text)
-
-    def test_current_boilerplate_is_reused_as_is(self):
-        self._write_module(bootstrap_release.render_module_dot_bazel("foo", "1.2.3-1.rcr.2", RCR_PINS, "lyrical", "2026-10-05"))
-        plan = bootstrap_release.plan_existing_release(self.pkg_dir, "1.2.3-1.rcr.2")
-        self.assertEqual(plan, bootstrap_release.ExistingReleasePlan(pin="1.2.3-1.rcr.2"))
-
-    def test_stale_boilerplate_plans_a_refreshed_successor(self):
-        self._write_module(_legacy_module())
-        plan = bootstrap_release.plan_existing_release(self.pkg_dir, "1.2.3-1.rcr.2")
-        self.assertEqual(plan.pin, "1.2.3-1.rcr.3")
-        self.assertEqual(plan.refresh_from, "1.2.3-1.rcr.2")
-        self.assertIsNone(plan.warning)
-        self.assertIn('version = "1.2.3-1.rcr.3"', plan.module_dot_bazel)
-        self.assertNotIn("aspect_rules_py", plan.module_dot_bazel)
-        # RCR pins are carried over untouched (bumping them is the rollup's job).
-        self.assertIn('bazel_dep(name = "rclcpp", version = "32.0.0-1.rcr.0")', plan.module_dot_bazel)
-        self.assertIn('bazel_dep(name = "launch_ros", version = "0.29.9-1.rcr.0")', plan.module_dot_bazel)
-
-    def test_unparseable_module_is_reused_with_warning(self):
-        self._write_module(_legacy_module().replace('version = "6.8.3"', 'version = "6.9.0"'))
-        plan = bootstrap_release.plan_existing_release(self.pkg_dir, "1.2.3-1.rcr.2")
-        self.assertEqual(plan.pin, "1.2.3-1.rcr.2")
-        self.assertIsNone(plan.refresh_from)
-        self.assertIn("trailer", plan.warning)
-
-    def test_materialize_copies_everything_and_rehashes(self):
-        self._write_module(_legacy_module())
-        plan = bootstrap_release.plan_existing_release(self.pkg_dir, "1.2.3-1.rcr.2")
-        bootstrap_release.materialize_refreshed_release(self.pkg_dir, plan, "https://github.com/ros2-gbp/foo-release/x.tar.gz")
-        new_dir = self.pkg_dir / "1.2.3-1.rcr.3"
-        self.assertEqual((new_dir / "MODULE.bazel").read_text(), plan.module_dot_bazel)
-        self.assertEqual((new_dir / "overlay" / "BUILD.bazel").read_text(), "# build\n")
-        source = json.loads((new_dir / "source.json").read_text())
-        self.assertEqual(source["integrity"], "sha256-x")
+    def test_base_module_version(self):
+        self.assertEqual(bootstrap_release.base_module_version("rclcpp", "32.0.7", "lyrical", "2026-12-04"), "32.0.7")
         self.assertEqual(
-            source["overlay"]["BUILD.bazel"],
-            bootstrap_release.bzlmod_lib.calculate_integrity_hash_for_file(new_dir / "overlay" / "BUILD.bazel"),
-        )
-        with open(self.pkg_dir / "metadata.json") as f:
-            self.assertEqual(json.load(f)["versions"], ["1.2.3-1.rcr.2", "1.2.3-1.rcr.3"])
-        # The old version is untouched.
-        self.assertEqual((self.pkg_dir / "1.2.3-1.rcr.2" / "MODULE.bazel").read_text(), _legacy_module())
-        # And a second plan against the new version is a no-op reuse.
-        self.assertEqual(bootstrap_release.plan_existing_release(self.pkg_dir, "1.2.3-1.rcr.3"),
-                         bootstrap_release.ExistingReleasePlan(pin="1.2.3-1.rcr.3"))
+            bootstrap_release.base_module_version("desktop", "0.13.1", "lyrical", "2026-12-04"), "lyrical.2026-12-04")
+
+    def test_next_free_version(self):
+        pkg = self.tmp / "pkg"
+        self.assertEqual(bootstrap_release.next_free_version(pkg, "2.4.5"), "2.4.5.rcr.0")
+        for name in ("2.4.5-1.rcr.4", "1.0.0.rcr.0", "1.0.0.rcr.3"):
+            (pkg / name).mkdir(parents=True)
+        # The Debian-incremented scheme doesn't collide with the package.xml one.
+        self.assertEqual(bootstrap_release.next_free_version(pkg, "2.4.5"), "2.4.5.rcr.0")
+        self.assertEqual(bootstrap_release.next_free_version(pkg, "1.0.0"), "1.0.0.rcr.4")
+
+    def test_previous_version_prefers_the_base_release_pin(self):
+        pkg = self.tmp / "pkg"
+        for name in ("0.0.0", "1.0.0-1.rcr.0", "1.0.0-1.rcr.1"):
+            (pkg / name).mkdir(parents=True)
+            (pkg / name / "MODULE.bazel").write_text("")
+        self.assertEqual(bootstrap_release.previous_version(pkg, {"pkg": "1.0.0-1.rcr.0"}, "pkg"), "1.0.0-1.rcr.0")
+        # Not in the base release: the newest real version.
+        self.assertEqual(bootstrap_release.previous_version(pkg, {}, "pkg"), "1.0.0-1.rcr.1")
+        self.assertIsNone(bootstrap_release.previous_version(self.tmp / "new", {}, "new"))
+
+    def test_latest_release(self):
+        for name in ("0.0.0", "lyrical.2026-10-05.rcr.2", "lyrical.2026-10-05.rcr.10", "rolling.2027-01-01.rcr.0"):
+            (self.tmp / "ros" / name).mkdir(parents=True)
+        self.assertEqual(bootstrap_release.latest_release(self.tmp, "lyrical"), "lyrical.2026-10-05.rcr.10")
+        self.assertIsNone(bootstrap_release.latest_release(self.tmp, "kilted"))
+
+
+class TestFilterDependencies(unittest.TestCase):
+    def test_keeps_release_packages_and_drops_self_and_forbidden(self):
+        release = {"rcl", "rclcpp", "actionlib_msgs", "rosidl_runtime_c"}
+        deps = {"rcl", "rclcpp", "libfoo-dev", "actionlib_msgs"}
+        self.assertEqual(bootstrap_release.filter_dependencies("rclcpp", deps, release), {"rcl"})
+
+    def test_adds_extra_package_deps(self):
+        self.assertEqual(
+            bootstrap_release.filter_dependencies("rosidl_generator_c", set(), {"rosidl_runtime_c"}),
+            {"rosidl_runtime_c"})
+
+
+def _repo(**kwargs):
+    defaults = dict(
+        name="foo", release_version="1.2.3-1", release_url="https://github.com/ros2-gbp/foo-release.git",
+        release_tag_template="release/lyrical/{package}/{version}", released_packages=["foo", "foo_msgs"],
+        source_url="https://github.com/org/foo.git")
+    defaults.update(kwargs)
+    return bootstrap_release.rosdistro_lib.RepoRelease(**defaults)
+
+
+def _pkg(name, version="1.2.3"):
+    return bootstrap_release.ResolvedPackage(name, version, set(), "u", "i", "p", "foo", True, "source")
+
+
+class TestValidateReleasedPackages(unittest.TestCase):
+    def test_ok(self):
+        self.assertIsNone(bootstrap_release.validate_released_packages(
+            _repo(), [_pkg("foo"), _pkg("foo_msgs"), _pkg("test_foo", "9")]))
+
+    def test_missing_and_wrong_version(self):
+        problem = bootstrap_release.validate_released_packages(_repo(), [_pkg("foo", "1.2.2")])
+        self.assertIn("foo_msgs", problem)
+        self.assertIn("foo 1.2.2", problem)
+
+    def test_rejects_ros1_tags(self):
+        ros1 = _pkg("foo")
+        ros1.dependencies = {"rospy", "std_msgs"}
+        problem = bootstrap_release.validate_released_packages(_repo(), [ros1, _pkg("foo_msgs")])
+        self.assertIn("ROS 1 packages: foo", problem)
+
+
+class TestPlanAndWriteRelease(unittest.TestCase):
+    """End to end over a tiny registry: carry forward, new package, dropped package."""
+
+    def setUp(self):
+        self.modules = Path(tempfile.mkdtemp())
+        base = "lyrical.2026-10-05.rcr.2"
+
+        def add(name, version, module_text, overlay=False, patch=False):
+            d = self.modules / name / version
+            d.mkdir(parents=True)
+            (d / "MODULE.bazel").write_text(module_text)
+            source = {"integrity": "sha256-old", "url": "https://old", "strip_prefix": "old"}
+            if overlay:
+                (d / "overlay").mkdir()
+                (d / "overlay" / "BUILD.bazel").write_text("# build\n")
+            if patch:
+                (d / "patches").mkdir()
+                (d / "patches" / "fix.patch").write_text("--- a\n+++ b\n")
+                source["patch_strip"] = 1
+            (d / "source.json").write_text(json.dumps(source))
+            (self.modules / name / "metadata.json").write_text(json.dumps(
+                {"homepage": "h", "maintainers": [], "versions": [version], "yanked_versions": {}}))
+
+        add("rosdistro", "lyrical.2026-10-05.rcr.13", _module("rosdistro", "lyrical.2026-10-05.rcr.13", {}))
+        add("rcl", "10.4.5-1.rcr.3", _module("rcl", "10.4.5-1.rcr.3", {"rosdistro": "lyrical.2026-10-05.rcr.13"}),
+            overlay=True, patch=True)
+        add("gone", "1.0.0-1.rcr.0", _module("gone", "1.0.0-1.rcr.0", {"rosdistro": "lyrical.2026-10-05.rcr.13"}))
+        add("ros", base, _module("ros", base, {
+            "rcl": "10.4.5-1.rcr.3", "gone": "1.0.0-1.rcr.0", "rosdistro": "lyrical.2026-10-05.rcr.13"}))
+        self.base = base
+
+    def tearDown(self):
+        shutil.rmtree(self.modules)
+
+    def _resolution(self):
+        def pkg(name, version, deps):
+            return bootstrap_release.ResolvedPackage(
+                name, version, deps, f"https://github.com/org/{name}/archive/refs/tags/{version}.tar.gz",
+                "sha256-new", f"{name}-{version}", name, True, "source")
+        return bootstrap_release.SourceResolution(
+            packages={
+                "rcl": pkg("rcl", "10.4.8", {"test_rcl", "libyaml-dev"}),
+                "test_rcl": pkg("test_rcl", "10.4.8", {"rcl"}),
+            },
+            notes=[], skipped=[])
+
+    def test_plans_versions_and_writes_modules(self):
+        rosdistro_source = {"integrity": "sha256-r", "url": "https://github.com/ros/rosdistro/x.tar.gz",
+                            "strip_prefix": "rosdistro-lyrical-2026-12-04"}
+        plans, removed = bootstrap_release.plan_release(
+            self.modules, self._resolution(), self.base, "lyrical", "2026-12-04", rosdistro_source)
+        self.assertEqual(removed, ["gone"])
+        self.assertEqual(plans["rcl"].version, "10.4.8.rcr.0")
+        self.assertEqual(plans["rcl"].previous, "10.4.5-1.rcr.3")
+        self.assertEqual(plans["rcl"].rcr_deps, {"test_rcl": "10.4.8.rcr.0", "rosdistro": "lyrical.2026-12-04.rcr.0"})
+        self.assertIsNone(plans["test_rcl"].previous)
+        self.assertTrue(plans["test_rcl"].new_package)
+        self.assertEqual(plans["ros"].version, "lyrical.2026-12-04.rcr.0")
+        self.assertEqual(set(plans["ros"].rcr_deps), {"rcl", "test_rcl", "rosdistro"})
+
+        rcr_names = {"rcl", "gone", "rosdistro", "test_rcl", "ros"}
+        for plan in plans.values():
+            bootstrap_release.write_package(self.modules, plan, rcr_names, "lyrical", "2026-12-04")
+
+        rcl = self.modules / "rcl" / "10.4.8.rcr.0"
+        self.assertEqual(
+            (rcl / "MODULE.bazel").read_text(),
+            _module("rcl", "10.4.8.rcr.0", {"test_rcl": "10.4.8.rcr.0", "rosdistro": "lyrical.2026-12-04.rcr.0"}))
+        source = json.loads((rcl / "source.json").read_text())
+        self.assertEqual(source["url"], "https://github.com/org/rcl/archive/refs/tags/10.4.8.tar.gz")
+        self.assertEqual(source["strip_prefix"], "rcl-10.4.8")
+        self.assertEqual(source["patch_strip"], 1)
+        self.assertIn("fix.patch", source["patches"])
+        self.assertIn("BUILD.bazel", source["overlay"])
+        self.assertEqual(json.loads((self.modules / "rcl" / "metadata.json").read_text())["versions"],
+                         ["10.4.5-1.rcr.3", "10.4.8.rcr.0"])
+
+        test_rcl = self.modules / "test_rcl"
+        self.assertTrue((test_rcl / "0.0.0" / "MODULE.bazel").is_file())
+        self.assertFalse((test_rcl / "10.4.8.rcr.0" / "overlay").exists())
+        self.assertIn('bazel_dep(name = "rcl", version = "10.4.8.rcr.0")',
+                      (test_rcl / "10.4.8.rcr.0" / "MODULE.bazel").read_text())
+        self.assertEqual(json.loads((test_rcl / "metadata.json").read_text())["versions"], ["0.0.0", "10.4.8.rcr.0"])
+
+        ros = (self.modules / "ros" / "lyrical.2026-12-04.rcr.0" / "MODULE.bazel").read_text()
+        self.assertNotIn('"gone"', ros)
+        self.assertIn('bazel_dep(name = "test_rcl", version = "10.4.8.rcr.0")', ros)
+        rosdistro = self.modules / "rosdistro" / "lyrical.2026-12-04.rcr.0"
+        self.assertIn('version = "lyrical.2026-12-04.rcr.0"', (rosdistro / "MODULE.bazel").read_text())
+        self.assertEqual(json.loads((rosdistro / "source.json").read_text())["strip_prefix"],
+                         "rosdistro-lyrical-2026-12-04")
+
+    def test_carries_forward_hand_added_dependencies(self):
+        rosdistro_source = {"integrity": "sha256-r", "url": "https://github.com/ros/rosdistro/x.tar.gz",
+                            "strip_prefix": "rosdistro-lyrical-2026-12-04"}
+        resolution = self._resolution()
+        resolution.packages["launch_ros"] = bootstrap_release.ResolvedPackage(
+            "launch_ros", "1.0.0", set(), "u", "sha256-x", "launch_ros-1.0.0", "launch_ros", True, "source")
+        previous = {
+            "rcl": bootstrap_release.PreviousDependencies(
+                rcr_pins={"rosdistro", "launch_ros", "gone"}, package_xml={"gone"}),
+            "rosdistro": bootstrap_release.PreviousDependencies(rcr_pins={"launch_ros", "gone"}, package_xml=None),
+        }
+        plans, _ = bootstrap_release.plan_release(
+            self.modules, resolution, self.base, "lyrical", "2026-12-04", rosdistro_source, previous)
+        self.assertEqual(set(plans["rcl"].rcr_deps), {"test_rcl", "launch_ros", "rosdistro"})
+        self.assertEqual(plans["rosdistro"].rcr_deps, {"launch_ros": "1.0.0.rcr.0"})
+
+
+class TestRenderReport(unittest.TestCase):
+    def test_lists_version_regressions(self):
+        def plan(name, version, previous):
+            return bootstrap_release.PackagePlan(name, version, previous, {}, {}, "u", False)
+        plans = {
+            "a": plan("a", "0.0.1.rcr.0", "1.0.0.rcr.4"),
+            "b": plan("b", "2.0.0.rcr.0", "2.0.0-1.rcr.3"),
+        }
+        resolution = bootstrap_release.SourceResolution(packages={}, notes=[], skipped=[])
+        report = bootstrap_release.render_report("lyrical", "2026-12-04", "base", plans, [], resolution)
+        self.assertIn("- a: 1.0.0.rcr.4 -> 0.0.1.rcr.0", report)
+        self.assertNotIn("- b:", report)
+
+
+class TestMergeDependencies(unittest.TestCase):
+    def test_new_package(self):
+        self.assertEqual(bootstrap_release.merge_dependencies({"a"}, None), {"a"})
+
+    def test_keeps_hand_added_and_drops_upstream_removals(self):
+        previous = bootstrap_release.PreviousDependencies(
+            rcr_pins={"a", "b", "extra", "rosdistro"}, package_xml={"a", "b"})
+        self.assertEqual(
+            bootstrap_release.merge_dependencies({"a", "c"}, previous), {"a", "c", "extra", "rosdistro"})
+
+    def test_keeps_upstream_removals_the_overlay_still_uses(self):
+        previous = bootstrap_release.PreviousDependencies(
+            rcr_pins={"a", "b"}, package_xml={"a", "b"}, referenced={"b"})
+        self.assertEqual(bootstrap_release.merge_dependencies(set(), previous), {"b"})
+
+    def test_referenced_repos(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "overlay" / "sub").mkdir(parents=True)
+        (d / "overlay" / "sub" / "BUILD.bazel").write_text('deps = ["@rclcpp//:rclcpp", "@pip_ros//x"]')
+        (d / "patches").mkdir()
+        (d / "patches" / "a.patch").write_text('+    "@tf2_ros//:tf2_ros",')
+        self.assertEqual(bootstrap_release.referenced_repos(d), {"rclcpp", "pip_ros", "tf2_ros"})
+
+    def test_unknown_previous_package_xml_drops_nothing(self):
+        previous = bootstrap_release.PreviousDependencies(rcr_pins={"a", "b"}, package_xml=None)
+        self.assertEqual(bootstrap_release.merge_dependencies({"c"}, previous), {"a", "b", "c"})
+
+
+class TestPackageXmlDependenciesOfSource(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.cache)
+
+    def _source(self, files):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, text in files.items():
+                data = text.encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        url = "https://example.com/x.tar.gz"
+        path = bootstrap_release.archive_cache_path(self.cache, url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(buf.getvalue())
+        return url
+
+    def test_reads_package_xml_under_strip_prefix(self):
+        url = self._source({"repo-1.0/pkg/package.xml": (
+            "<package><name>pkg</name><version>1.0</version>"
+            "<depend>rclcpp</depend><test_depend>ament_cmake_gtest</test_depend></package>")})
+        self.assertEqual(
+            bootstrap_release.package_xml_dependencies_of_source(
+                {"url": url, "strip_prefix": "repo-1.0/pkg"}, self.cache),
+            {"rclcpp", "ament_cmake_gtest"})
+
+    def test_missing_package_xml(self):
+        url = self._source({"repo-1.0/README": "hi"})
+        self.assertIsNone(bootstrap_release.package_xml_dependencies_of_source(
+            {"url": url, "strip_prefix": "repo-1.0"}, self.cache))
 
 
 if __name__ == "__main__":
