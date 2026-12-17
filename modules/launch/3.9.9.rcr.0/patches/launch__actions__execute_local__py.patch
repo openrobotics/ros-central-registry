@@ -1,0 +1,56 @@
+--- a/launch/actions/execute_local.py
++++ b/launch/actions/execute_local.py
+@@ -20,6 +20,7 @@
+ import os
+ import platform
+ import signal
++import sys
+ import traceback
+ from typing import Any  # noqa: F401
+ from typing import Callable
+@@ -72,6 +73,36 @@
+ from ..utilities import perform_substitutions
+ from ..utilities.type_utils import normalize_typed_substitution
+ from ..utilities.type_utils import perform_typed_substitution
++
++
++def _shorten_windows_executable(cmd: List[Text]) -> List[Text]:
++    """
++    Return cmd with a Windows short (8.3) path for an overlong executable.
++
++    CreateProcess() fails with ERROR_FILENAME_EXCED_RANGE (WinError 206)
++    when the executable path is MAX_PATH (260) characters or longer, which
++    deeply nested build trees easily reach.
++    """
++    if sys.platform != 'win32' or not cmd:
++        return cmd
++    path = os.path.abspath(cmd[0])
++    if len(path) < 260:
++        return cmd
++    if not os.path.splitext(path)[1] and os.path.isfile(path + '.exe'):
++        path += '.exe'
++    import ctypes
++    if not path.startswith('\\\\'):
++        path = '\\\\?\\' + path
++    size = ctypes.windll.kernel32.GetShortPathNameW(path, None, 0)
++    if not size:
++        return cmd
++    buf = ctypes.create_unicode_buffer(size)
++    if not ctypes.windll.kernel32.GetShortPathNameW(path, buf, size):
++        return cmd
++    short = buf.value
++    if short.startswith('\\\\?\\'):
++        short = short[4:]
++    return [short] + list(cmd[1:])
+ 
+ 
+ class ExecuteLocal(Action):
+@@ -548,7 +579,7 @@
+         if process_event_args is None:
+             raise RuntimeError('process_event_args unexpectedly None')
+ 
+-        cmd = process_event_args['cmd']
++        cmd = _shorten_windows_executable(process_event_args['cmd'])
+         cwd = process_event_args['cwd']
+         env = process_event_args['env']
+         if self.__log_cmd:

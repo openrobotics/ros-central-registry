@@ -1,0 +1,42 @@
+--- a/src/rclpy/node.cpp
++++ b/src/rclpy/node.cpp
+@@ -468,22 +468,29 @@
+     new rcl_node_t,
+     [enable_rosout](rcl_node_t * node)
+     {
+-      rcl_ret_t ret;
++      rcl_ret_t ret = RCL_RET_OK;
+       {
++        // Release the GIL before taking the logging guard: rclpy's logging path holds
++        // the GIL and then takes the guard, so taking them in the opposite order here
++        // could deadlock against a concurrent log call.
++        py::gil_scoped_release gil_release;
+         rclpy::LoggingGuard scoped_logging_guard;
+         if (rcl_logging_rosout_enabled() && enable_rosout) {
+           ret = rcl_logging_rosout_fini_publisher_for_node(node);
+-          if (ret != RCL_RET_OK) {
+-            // Warning should use line number of the current stack frame
+-            int stack_level = 1;
+-            PyErr_WarnFormat(
+-              PyExc_RuntimeWarning, stack_level, "Failed to fini rosout publisher: %s",
+-              rcl_get_error_string().str);
+-            rcl_reset_error();
+-          }
+         }
+       }
+-      ret = rcl_node_fini(node);
++      if (ret != RCL_RET_OK) {
++        // Warning should use line number of the current stack frame
++        int stack_level = 1;
++        PyErr_WarnFormat(
++          PyExc_RuntimeWarning, stack_level, "Failed to fini rosout publisher: %s",
++          rcl_get_error_string().str);
++        rcl_reset_error();
++      }
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_node_fini(node);
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;
