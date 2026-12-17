@@ -16,14 +16,15 @@ Contributors must sign-off each commit by adding a `Signed-off-by: ...` line to 
 
 ## Adding a new distribution (automated)
 
-Upstream (`ros/rosdistro`) tags a new dated release for each distro roughly every 2-3 weeks (e.g. `lyrical/2026-06-23`). You don't need to do anything for this: `.github/workflows/nightly_bootstrap.yml` runs nightly, scans for any tag newer than what's already bootstrapped here, and for each one runs `bazel run //tools/ci:bootstrap_release -- --distro <distro>`, which:
+Upstream (`ros/rosdistro`) tags a new dated release for each distro roughly every 2-3 weeks (e.g. `lyrical/2026-06-23`). You don't need to do anything for this: `.github/workflows/nightly_bootstrap.yml` runs nightly, checks for a tag newer than what's already bootstrapped here, and if there is one runs `bazel run //tools/ci:bootstrap_release -- --distro <distro> --only-latest`, which, starting from the newest existing `ros` release:
 
-- Reads `distribution.yaml` and each package's `package.xml` directly from the tag (no `rosdep`/`rosdistro`/`rosinstall_generator` — see `docs/source/design_choices.rst`), to resolve every package's upstream version, source archive, and dependencies.
-- Creates a bare (unpatched) module version for every package whose upstream version actually changed since the last bootstrap; packages that didn't change are left referencing whatever version they're already at.
-- Creates a `0.0.0` placeholder version for any package that's never existed in the registry before (a resolvable stub with no dependencies — see `tools/ci/bootstrap_release.py`'s `render_stub_module_dot_bazel`).
-- Migrates each newly-bootstrapped package straight to a `.rcr.0`, carrying forward whatever patches/overlay applied to its previous version (so, for example, `rosdistro`'s Python/`ament`/`cc` build-rule overlay survives every new distro date without anyone re-patching it).
+- Reads `distribution.yaml` directly from the tag (no `rosdep`/`rosdistro`/`rosinstall_generator` — see `docs/source/design_choices.rst`) for each released repository's release version and upstream source URL.
+- Finds each repository's packages by scanning its upstream source archive for `package.xml` files, falling back to the ros2-gbp snapshot of the released tree where the upstream archive can't be used. Packages a repository doesn't release (e.g. test-only packages) are found too.
+- Gives every package a new `<package.xml version>.rcr.0` version (`<distro>.<date>.rcr.0` for `ros`, `rosdistro` and the variants), starting from its previous `MODULE.bazel` with only the RCR `bazel_dep` entries edited, and carrying its patches/overlay forward (so, for example, `rosdistro`'s Python/`ament`/`cc` build-rule overlay survives every new distro date without anyone re-patching it).
+- Creates a `0.0.0` placeholder plus a `MODULE.bazel`-only version for any package that's never existed in the registry before. These have no `BUILD` files yet, so they stay out of `--config all` until ported.
+- Drops packages the new tag no longer has.
 
-The workflow commits directly to `main` once `tools/ci/check_pr_modules.py`'s append-only guardrail passes — there's no PR gate here, since this is purely additive scaffolding that nothing currently-published references yet (unlike the weekly rollup below, which changes the active `ros` release pointer and does need full-CI gating). If a freshly-bootstrapped package doesn't actually build, that's a normal bug — patch it the same way as any other, per the next section.
+The workflow pushes the result to `automated/bootstrap-<distro>` and opens (or updates) a pull request whose description is the bootstrap report, once `tools/ci/check_pr_modules.py`'s append-only guardrail passes. Carried-forward patches that no longer apply to the new sources are fixed on that pull request, the same way as any other patch, per the next section.
 
 To scan a distro other than the default list (`lyrical`) once, or re-run manually, use `workflow_dispatch` with a `distro` input; to make a distro part of the permanent nightly scan, add it to the `matrix.distro` fallback list in `nightly_bootstrap.yml`.
 
