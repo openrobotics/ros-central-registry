@@ -128,6 +128,32 @@ class TestRenderBazelrc(unittest.TestCase):
         self.assertNotIn("--test_strategy=exclusive", content)
         self.assertNotIn("--strategy=TestRunner=standalone", content)
 
+    def test_ament_package_check_off_by_default(self):
+        content = setup_workspace.render_bazelrc("lyrical", "", "/tmp")
+        self.assertNotIn("ament_package_check_aspect", content)
+
+    def test_ament_package_check_rendered_into_build_options(self):
+        content = setup_workspace.render_bazelrc(
+            "lyrical", "", "/tmp", ament_package_check=setup_workspace.AMENT_PACKAGE_CHECK_FLAGS
+        )
+        self.assertIn(
+            "build --aspects=@rosdistro//ament:ament_package_check.bzl%ament_package_check_aspect\n",
+            content,
+        )
+
+    def test_ament_package_check_flags_follow_rosdistro_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp)
+            # A rosdistro version that predates the aspect gets no flag, so
+            # workspaces for older releases still analyze.
+            self.assertEqual(setup_workspace.ament_package_check_flags(overlay), "")
+            (overlay / "ament").mkdir()
+            (overlay / "ament" / "ament_package_check.bzl").write_text("")
+            self.assertEqual(
+                setup_workspace.ament_package_check_flags(overlay),
+                setup_workspace.AMENT_PACKAGE_CHECK_FLAGS,
+            )
+
     def test_portable_and_sanitizer_configs(self):
         content = setup_workspace.render_bazelrc("lyrical", "", "/tmp")
         self.assertIn("build:portable --@rosdistro//:rmw=rmw_cyclonedds_cpp", content)

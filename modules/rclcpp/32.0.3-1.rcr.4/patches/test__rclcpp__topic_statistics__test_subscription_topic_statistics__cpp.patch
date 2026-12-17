@@ -1,0 +1,51 @@
+--- a/test/rclcpp/topic_statistics/test_subscription_topic_statistics.cpp
++++ b/test/rclcpp/topic_statistics/test_subscription_topic_statistics.cpp
+@@ -31,6 +31,7 @@
+ #include "rclcpp/qos.hpp"
+ #include "rclcpp/rclcpp.hpp"
+ #include "rclcpp/subscription_options.hpp"
++#include "rmw/rmw.h"
+ 
+ #include "rclcpp/topic_statistics/subscription_topic_statistics.hpp"
+ 
+@@ -153,6 +154,11 @@
+     rmw_message_info_t rmw_message_info = rmw_get_zero_initialized_message_info();
+ 
+     auto now = this->now();
++    // The subscription stamps receipt with std::chrono::system_clock, which
++    // libc++ truncates to microseconds. Truncate the source stamp the same way
++    // so the observed message age can never come out a fraction of a
++    // microsecond short of message_age_offset_.
++    now = rclcpp::Time(now.nanoseconds() - now.nanoseconds() % 1000, now.get_clock_type());
+     auto elapsed_time = now - start_time_;
+     if (elapsed_time < transition_duration_) {
+       // Apply only to the topic statistics in the first half
+@@ -229,6 +235,18 @@
+   }
+ };
+ 
++// rmw_connextdds reports zero source timestamps on Windows (see rcl's
++// test/CMakeLists.txt, which disables its timestamp checks there), so no
++// message age can be observed with it.
++static bool rmw_timestamps_supported()
++{
++#ifdef _WIN32
++  return std::string(rmw_get_implementation_identifier()).find("rmw_connextdds") != 0;
++#else
++  return true;
++#endif
++}
++
+ /**
+  * Check if a received statistics message observed data and contains some calculation
+  * \param message_to_check
+@@ -358,6 +376,9 @@
+ 
+   // Check the collected statistics for message period.
+   for (const auto & msg : received_messages) {
++    if (msg.metrics_source == kMessageAgeSourceLabel && !rmw_timestamps_supported()) {
++      continue;
++    }
+     check_if_statistic_message_is_populated(msg);
+   }
+ }
