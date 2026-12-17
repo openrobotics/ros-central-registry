@@ -12,6 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@flex//flex:flex.bzl", _flex = "flex")
+load("@flex//:flex.bzl", _flex = "flex")
 
 flex = _flex

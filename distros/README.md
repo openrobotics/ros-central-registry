@@ -1093,6 +1093,57 @@ why, so it can be revisited.
     7.0 MB / 9,219 files); 318 runtime + 318 dev packages built on `bcr` (`.tar` + `.manifest.json`)
     and `ubuntu-resolute` (`.deb`), 178 runtime + 178 dev `ros_core` RPMs on `fedora-44`, and
     runtime-only `@rcutils//:image_load` verified via `docker run` with zero headers/CMake files.
+37. **Packaging & deduplicating transitive BCR dependencies in portable `bcr` tarballs (and how it
+    dovetails with `shims/` and `vendored/`).** On a `bcr` source build, assembling a portable
+    tarball that layers onto a barebones glibc Linux image requires collecting and deduplicating
+    all transitive third-party shared libraries (e.g. Qt6 shared across Gazebo and RViz to satisfy
+    LGPL and avoid ODR violations), helper binaries, and runtime assets (`lib/qt6/plugins`,
+    `bin/qt.conf`, `share/`, Python site-packages) under `/opt/ros/<distro>/{bin,lib,include,share}`.
+    Bzlmod does not allow redirecting another module's `bazel_dep(name = "foo")` to a different
+    module name, so we combine three pieces that already fit the repo's architecture:
+    - **Transitive interception via `distros/rosdep/shims/` + `distros/rosdep/vendored/`:**
+      For shared libraries consumed by both ROS packages and vendored BCR modules (e.g. `qt6`,
+      `assimp`, `protobuf`, `zlib`, `libpng`, `openssl`), `distros/rosdep/vendored.yaml` +
+      `//tools/dev:vendor_shims` already generates `distros/rosdep/shims/<mod>/` and wires
+      `local_path_override` in `distros/rosdep/vendored/overrides.MODULE.bazel`. Every transitive
+      `bazel_dep(name = "<mod>")` inside vendored BCR modules (`gz-*`, `sdformat`, `dartsim`,
+      `freeimage`, etc.) is routed through `cc_dynamic_facade` to the single `@rosdep-<key>`
+      proxy, guaranteeing **one shared library** across the entire DAG (zero duplicate static
+      copies, ODR- and LGPL-safe). `distros/rosdep/vendored/*.patch` stays strictly minimal
+      (upstream build/visibility/shared-library fixes only — never FHS packaging logic).
+    - **Tier 1 — Automatic aspect harvesting (`_package_deps_aspect`):** For all `bcr` targets
+      (including unshimmed leaf BCR modules), the packaging aspect in
+      `@rosdep//packaging:defs.bzl` walks `deps`, `dynamic_deps`, and `data` to collect every
+      transitive `CcSharedLibraryInfo` `.so` into `<prefix>/lib/` (deduplicated by soname/basename)
+      and, for `-dev`, `CcInfo` headers into `<prefix>/include/`, normalizing ELF `DT_RUNPATH` to
+      `$ORIGIN:$ORIGIN/../lib` so the tarball is relocatable. This handles ~95% of pure C/C++
+      transitive BCR deps with zero per-module boilerplate.
+    - **Tier 2 — Explicit FHS asset hooks (`RosdepBcrBundleInfo`) on `rosdep-*` proxies:** For
+      runtimes whose non-library assets need specific FHS paths (Qt6 plugins, QML imports,
+      `bin/qt.conf`, Python runtime, `share/` data), `rosdep-<key>/bcr/BUILD.bazel` attaches a
+      `RosdepBcrBundleInfo(files = ..., dev_files = ...)` provider mapping `(dest_relpath, File)`.
+      Because `shims/` already funnels transitive `bazel_dep`s through `@rosdep-<key>`, both
+      direct ROS consumers (RViz) and transitive vendored consumers (Gazebo via `shims/`) hit the
+      exact same `RosdepBcrBundleInfo` hook automatically.
+    - **Per-package vs. underlay/closure assembly:** Per-package `:pkg` tarballs contain only that
+      package's own files plus `.manifest.json` referencing required `rosdep-*` bundles (mirroring
+      `.deb`/`.rpm` `Depends:`); collection underlays (`ament_underlay`, e.g.
+      `//:desktop_full_runtime`) and closure-only binary images merge the ROS packages with the
+      deduplicated union of Tier 1 `.so`s and Tier 2 `RosdepBcrBundleInfo` assets, using the same
+      `is_dev_path()` runtime/dev split.
+38. **Why OS platforms must keep their native `glibc` versions (and not force path stripping).**
+    We tested unifying all 5 OS platforms on `@llvm//constraints/libc:gnu.2.34` / `gnu.2.39` +
+    `libstdcxx.14.2.0` + `build --experimental_output_paths=strip` to share cache across distros,
+    and hit two hard blockers empirically:
+    - **Distro-compiled `.so`s reference their own `glibc` symbol versions:** under
+      `lld --no-allow-shlib-undefined`, Debian 13's `libboost_unit_test_framework.so` requires
+      `__isoc23_sscanf@GLIBC_2.38` (rejecting `gnu.2.34`) and Ubuntu 26.04's `libopencv` requires
+      `sqrtf@GLIBC_2.43` (rejecting `gnu.2.39`). Each OS platform must therefore pin its own
+      `glibc` version in `distros/rosdep/rosdep/platforms/BUILD.bazel` (`bcr` stays on `gnu.2.34`).
+    - **`--experimental_output_paths=strip` breaks third-party C/Rust toolchains:** even without
+      forcing `CppCompile=+supports-path-mapping`, stripping output paths broke generated
+      `config.h` / `_virtual_includes` in `m4`, `bison`, `nasm`, `dbus`, `libice`, `xkbcommon`,
+      and `crt1.o` lookup in `rules_rs`. We reverted both and keep per-distro platforms intact.
 
 ## Decisions taken for the first version
 

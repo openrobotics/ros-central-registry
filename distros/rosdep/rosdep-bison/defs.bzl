@@ -12,6 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@bison//bison:bison.bzl", _bison = "bison")
+load("@bison//:bison.bzl", _bison = "bison")
 
 bison = _bison

@@ -96,6 +96,7 @@ PROTO_RUNTIME_PROTOS = (
 HAND_MANAGED_PROXIES = {
     "gtest",
     "python3-orjson",
+    "python3-torch",
     "python3-yaml",
     "tinyxml2",
 }
@@ -255,8 +256,8 @@ def build_spec_from_rosdep(
                 sources[source] = dict(ov[source])
             else:
                 sources[source] = resolve_rosdep_entry(entry, source, is_python=True)
-        # Skip keys that aren't mapped cleanly on at least Ubuntu/Debian/Fedora (e.g. pyside6/sip).
-        if any(sources[s].get("incompatible") for s in ("ubuntu-resolute", "debian-trixie", "fedora-44", "fedora-45")):
+        # Skip keys that aren't mapped on any of Ubuntu/Debian/Fedora (e.g. torch).
+        if all(sources[s].get("incompatible") for s in ("ubuntu-resolute", "debian-trixie", "fedora-44", "fedora-45")):
             continue
         spec[key] = {"kind": "python", "targets": targets, "sources": sources}
 
@@ -716,7 +717,7 @@ def render_cc_source_build(
             continue
 
         # Attributes in buildifier's order: name, hdrs, the rest by name, deps.
-        libs = list(tcfg.get("libraries") or [])
+        libs = list(dict.fromkeys(list(tcfg.get("libraries") or []) + list(src_cfg.get("libraries") or [])))
         t_includes = tcfg.get("includes") or includes
         t_defines = list(tcfg.get("defines") or []) + list(defines or [])
         t_deps = list(tcfg.get("deps") or []) + list(src_cfg.get("deps") or [])
@@ -733,6 +734,16 @@ def render_cc_source_build(
             lines.append("    dev_packages = [")
             for p in hdr_pkgs:
                 lines.append(f'        "{p}",')
+            lines.append("    ],")
+        compile_basenames = list(tcfg.get("compile_src_basenames") or [])
+        if compile_basenames:
+            lines.append("    compile_src_basenames = [")
+            for b in compile_basenames:
+                lines.append(f'        "{b}",')
+            lines.append("    ],")
+            lines.append("    compile_src_files = [")
+            for p in hdr_pkgs:
+                lines.append(f'        "@rosdep_{ident}//{p}:files",')
             lines.append("    ],")
         if t_defines:
             lines.append("    defines = [")
@@ -755,13 +766,16 @@ def render_cc_source_build(
             for prefix in prefixes:
                 lines.append(f'        "{prefix}",')
             lines.append("    ],")
-        if libs and runtime_pkgs:
-            lines.append("    runtime_packages = [")
-            for p in runtime_pkgs:
-                lines.append(f'        "{p}",')
-            lines.append("    ],")
+        include_dev_libs = bool(tcfg.get("include_dev_libs"))
+        effective_lib_pkgs = sorted(set(lib_pkgs) | set(hdr_pkgs)) if include_dev_libs else lib_pkgs
+        if (libs or prefixes) and (runtime_pkgs or effective_lib_pkgs):
+            if runtime_pkgs:
+                lines.append("    runtime_packages = [")
+                for p in runtime_pkgs:
+                    lines.append(f'        "{p}",')
+                lines.append("    ],")
             lines.append("    shared_libraries = [")
-            for p in lib_pkgs:
+            for p in effective_lib_pkgs:
                 lines.append(f'        "@rosdep_{ident}//{p}:libs",')
             if arch_lib_pkgs:
                 lines.append("    ] + select({")

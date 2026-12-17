@@ -34,7 +34,7 @@ def _repo_root(f):
     root = f.owner.workspace_root
     return (f.root.path + "/" + root) if f.root.path else root
 
-def _soname_file(files, name):
+def _soname_file(files, name, allow_missing = False):
     # The runtime package ships libfoo.so.N (the soname, what DT_NEEDED will
     # record) and often libfoo.so.N.M.P beside it; link the soname.
     prefix = "lib{}.so.".format(name)
@@ -50,6 +50,23 @@ def _soname_file(files, name):
             if f.basename.startswith(versioned) and ".so." in f.basename and f.basename[len(versioned)].isdigit()
         ], key = lambda f: len(f.basename))
     if not matches:
+        # Unversioned or API-versioned sonames (e.g. liblua-5.1.so on Fedora/RHEL,
+        # liblua5.1.so.0 on Debian/Ubuntu when library name is "lua").
+        plain = "lib{}.so".format(name)
+        bare = "lib{}".format(name)
+        matches = sorted([
+            f
+            for f in files
+            if f.basename == plain or (
+                f.basename.startswith(bare) and
+                len(f.basename) > len(bare) and
+                (f.basename[len(bare)] == "-" or f.basename[len(bare)].isdigit()) and
+                (f.basename.endswith(".so") or ".so." in f.basename)
+            )
+        ], key = lambda f: len(f.basename))
+    if not matches:
+        if allow_missing:
+            return None
         fail("no {}* among {}".format(prefix, [f.short_path for f in files]))
     return matches[0]
 
@@ -65,6 +82,16 @@ def _rosdep_system_library_impl(ctx):
     hdrs = ctx.files.hdrs
     roots = {}
     multiarch_inc = {}
+    include_subdirs = [
+        inc[len("usr/include/"):]
+        for inc in ctx.attr.includes
+        if inc.startswith("usr/include/") and len(inc) > len("usr/include/")
+    ]
+    nested_include_markers = (
+        "/numpy/_core/include/",
+        "/numpy/core/include/",
+        "/nanobind/include/",
+    )
     for f in hdrs:
         root = _repo_root(f)
         roots[root] = True
@@ -76,33 +103,100 @@ def _rosdep_system_library_impl(ctx):
             first = rest.split("/", 1)[0]
             if first.endswith("-linux-gnu"):
                 multiarch_inc[root + "/usr/include/" + first] = True
+
+        # Arch-specific config headers (e.g. glibconfig.h, dbus-arch-deps.h) live
+        # under usr/lib/<triplet>/<pkg>/include (Debian/Ubuntu) or
+        # usr/lib64/<pkg>/include (Fedora/RHEL).
+        for sub in include_subdirs:
+            rpm_marker = "/usr/lib64/" + sub + "/include/"
+            if rpm_marker in f.path:
+                multiarch_inc[root + "/usr/lib64/" + sub + "/include"] = True
+            lib_idx = f.path.find("/usr/lib/")
+            if lib_idx >= 0:
+                lib_rest = f.path[lib_idx + len("/usr/lib/"):]
+                triplet, sep, after = lib_rest.partition("/")
+                if sep and triplet.endswith("-linux-gnu") and after.startswith(sub + "/include/"):
+                    multiarch_inc[root + "/usr/lib/" + triplet + "/" + sub + "/include"] = True
+
+        # Python/C++ packages that ship headers under site-packages/dist-packages
+        # or usr/share (e.g. numpy, nanobind).
+        for marker in nested_include_markers:
+            m_idx = f.path.find(marker)
+            if m_idx >= 0:
+                multiarch_inc[f.path[:m_idx + len(marker) - 1]] = True
+
+        # wxWidgets places wx/setup.h under usr/lib/<triplet>/wx/include/<cfg>/
+        # (Debian/Ubuntu) or usr/lib64/wx/include/<cfg>/ (Fedora/RHEL).
+        if f.path.endswith("/wx/setup.h"):
+            multiarch_inc[f.path[:-len("/wx/setup.h")]] = True
     system_includes = [root + "/" + inc for root in roots for inc in ctx.attr.includes] + sorted(multiarch_inc.keys())
 
-    # Compiled with no sources, only to get a compilation context that carries
+    compile_srcs = []
+    compile_hdrs = []
+    compile_includes = []
+    if ctx.attr.compile_src_basenames:
+        wanted = {b: True for b in ctx.attr.compile_src_basenames}
+        for f in ctx.files.compile_src_files:
+            if f.basename in wanted:
+                compile_srcs.append(f)
+                compile_includes.append(f.dirname)
+            elif f.extension in ("h", "hh", "hpp", "hxx", "inl", "cpp", "cc", "c"):
+                compile_hdrs.append(f)
+        if not compile_srcs:
+            fail("no {} among compile_src_files".format(ctx.attr.compile_src_basenames))
+
+    # Compiled with no sources (unless compile_src_basenames is set, e.g.
+    # nanobind's nb_combined.cpp), to get a compilation context that carries
     # a module map: packages built with layering_check (the Gazebo modules)
     # reject headers from a dependency that has none. The headers are textual,
     # so a toolchain with header modules never compiles the system's headers.
-    compilation_context, _ = cc_common.compile(
+    compilation_context, compilation_outputs = cc_common.compile(
         name = ctx.label.name,
         actions = ctx.actions,
         feature_configuration = feature_configuration,
         cc_toolchain = cc_toolchain,
-        textual_hdrs = hdrs,
+        srcs = compile_srcs,
+        textual_hdrs = hdrs + compile_hdrs,
+        includes = compile_includes,
         system_includes = system_includes,
         defines = ctx.attr.defines,
         compilation_contexts = [d[CcInfo].compilation_context for d in ctx.attr.deps],
     )
 
     libs = ctx.files.shared_libraries
-    libraries_to_link = [
-        cc_common.create_library_to_link(
+    libs_by_name = {f.basename: f for f in libs}
+    libraries_to_link = []
+    if compile_srcs:
+        _, linking_outputs = cc_common.create_linking_context_from_compilation_outputs(
+            name = ctx.label.name,
             actions = ctx.actions,
             feature_configuration = feature_configuration,
             cc_toolchain = cc_toolchain,
-            dynamic_library = _soname_file(libs, name),
+            compilation_outputs = compilation_outputs,
+            disallow_dynamic_library = True,
         )
-        for name in ctx.attr.libraries
-    ]
+        if linking_outputs.library_to_link:
+            libraries_to_link.append(linking_outputs.library_to_link)
+    for name in ctx.attr.libraries:
+        so_file = _soname_file(libs, name, allow_missing = True)
+        if so_file:
+            libraries_to_link.append(cc_common.create_library_to_link(
+                actions = ctx.actions,
+                feature_configuration = feature_configuration,
+                cc_toolchain = cc_toolchain,
+                dynamic_library = so_file,
+            ))
+        else:
+            archive = libs_by_name.get("lib{}.a".format(name))
+            if not archive:
+                fail("no lib{}.so* or lib{}.a among {}".format(name, name, [f.short_path for f in libs]))
+            libraries_to_link.append(cc_common.create_library_to_link(
+                actions = ctx.actions,
+                feature_configuration = feature_configuration,
+                cc_toolchain = cc_toolchain,
+                static_library = archive,
+                alwayslink = ctx.attr.alwayslink,
+            ))
 
     # Every shared library named lib<prefix>*, where the source has any: its
     # soname file, the shortest of libfoo.so.N and libfoo.so.N.M.P.
@@ -155,17 +249,18 @@ def _rosdep_system_library_impl(ctx):
         for f in libs
         if f.extension == "so" or ".so." in f.basename
     }
-    providers = []
-    if shared:
-        # Lets the target stand in for a cc_shared_library in `dynamic_deps`:
-        # anything depending on it links the system library instead of
-        # building its own copy.
-        providers.append(CcSharedLibraryInfo(
+    providers = [
+        # Lets the target stand in for a cc_shared_library in `dynamic_deps`
+        # (including header-only libraries like asio/boost.asio that are
+        # cc_shared_library targets under bcr): anything depending on it links
+        # the system library instead of building its own copy.
+        CcSharedLibraryInfo(
             dynamic_deps = depset(),
             exports = [str(ctx.label)],
             link_once_static_libs = [],
             linker_input = linker_input,
-        ))
+        ),
+    ]
     return providers + [
         DefaultInfo(
             files = depset(shared),
@@ -200,7 +295,9 @@ cc_library facade and its cc_shared_library.""",
             doc = "Include directories, relative to the root of the repositories the headers come from.",
         ),
         "alwayslink": attr.bool(doc = "Link every object of the static libraries, as cc_library's alwayslink."),
-        "libraries": attr.string_list(doc = "Shared library names to link: 'tinyxml2' links libtinyxml2.so.N."),
+        "compile_src_basenames": attr.string_list(doc = "Basenames of C/C++ sources to compile from compile_src_files (e.g. nanobind's nb_combined.cpp)."),
+        "compile_src_files": attr.label_list(allow_files = True, doc = "Package :files targets containing sources to compile."),
+        "libraries": attr.string_list(doc = "Shared (or static fallback) library names to link: 'tinyxml2' links libtinyxml2.so.N or libtinyxml2.a."),
         "library_prefixes": attr.string_list(doc = "Also link every shared library whose name starts with one of these, if the source has any: 'absl_' links each libabsl_*.so.N (what a libprotobuf built against Abseil needs beside it)."),
         "static_library_names": attr.string_list(doc = "Static library names to link: 'gtest' links libgtest.a."),
         "static_libraries": attr.label_list(allow_files = True, doc = "Static libraries, usually a -dev package's :libs."),

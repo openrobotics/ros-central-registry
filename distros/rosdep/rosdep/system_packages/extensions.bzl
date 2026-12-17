@@ -57,7 +57,15 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "hdrs",
-    srcs = glob(["usr/include/**"], allow_empty = True),
+    srcs = glob(
+        [
+            "usr/include/**",
+            "usr/lib/**/include/**",
+            "usr/lib64/**/include/**",
+            "usr/share/**/include/**",
+        ],
+        allow_empty = True,
+    ),
 )
 
 filegroup(
