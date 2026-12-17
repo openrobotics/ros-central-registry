@@ -53,12 +53,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bazel: ${{ github.event_name == 'pull_request' && fromJSON('["9.x"]') || fromJSON('["9.x", "last_rc"]') }}
+        # TEMPORARY (bazelbuild/bazel#33501): last_rc on Windows only.
+        bazel: ["last_rc"]
         ros:
         - lyrical.2026-10-05.rcr.1
         variant:
         - perception
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025"]') || fromJSON('["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025"]') }}
+        os: ["windows-2025"]
     steps:
 
     # Pin Xcode explicitly on macOS runners.
@@ -141,6 +142,23 @@ jobs:
           common --repo_contents_cache=${{ runner.os == 'Windows' && 'D:/a/_temp' || runner.temp }}/repo_contents_cache
           startup --host_jvm_args=-Xmx${{ runner.os == 'macOS' && '3g' || '8g' }}
           ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
+
+    # TEMPORARY (bazelbuild/bazel#33501): on Windows, run Bazel 10.0.0rc4 with
+    # the fix from bazelbuild/bazel#33503 (built by _build_patched_bazel.yml)
+    # instead of the release Bazelisk downloads. GITHUB_PATH entries go ahead
+    # of Bazelisk's own, so `bazel` resolves to this binary from here on.
+    - name: Download patched Bazel (Windows)
+      if: runner.os == 'Windows'
+      uses: actions/download-artifact@v7
+      with:
+        name: patched-bazel-windows
+        path: ${{ runner.temp }}/patched-bazel
+    - name: Use patched Bazel (Windows)
+      if: runner.os == 'Windows'
+      working-directory: .
+      run: |
+        echo "$RUNNER_TEMP\\patched-bazel" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/patched-bazel/bazel.exe" --batch version | grep 'Build label: 10.0.0rc4-pr33503'
 
     # Checks examples
     - name: Analyze (examples)
