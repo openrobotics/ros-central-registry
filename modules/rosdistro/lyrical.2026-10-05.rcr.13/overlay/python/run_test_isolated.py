@@ -40,6 +40,13 @@ import sys
 PORT_BASE = 32768
 NUM_DOMAINS = 100
 
+# Tests that embed Python (e.g. rclpy's test_python_allocator) ask for a
+# PYTHONHOME through this variable rather than through PYTHONHOME itself:
+# Bazel gives the --run_under command the test's environment too, and this
+# wrapper's own interpreter (the system's python3 on Linux and macOS) fails to
+# start with PYTHONHOME pointing at a different runtime.
+PYTHONHOME_VAR = "RUN_TEST_ISOLATED_PYTHONHOME"
+
 
 def lease_domain_id():
     """Return (socket, domain_id) with the socket holding the lease for domain_id."""
@@ -102,6 +109,23 @@ def short_path(path):
     return path if len(path) < 260 else short_name(path)
 
 
+def export_python_home():
+    """Set the test's PYTHONHOME from RUN_TEST_ISOLATED_PYTHONHOME.
+
+    The value is relative to the interpreter (e.g. "<python>/bin/python3/../..").
+    CPython does not normalize PYTHONHOME, and a path through a regular file does
+    not resolve, so it is made absolute here. Returns the directory, or None.
+    """
+    value = os.environ.pop(PYTHONHOME_VAR, None)
+    if not value:
+        return None
+    python_home = os.path.abspath(value)
+    if not os.path.isdir(python_home):
+        return None
+    os.environ["PYTHONHOME"] = python_home
+    return python_home
+
+
 def main(argv):
     if not argv:
         print("usage: run_test_isolated <command> [args...]", file=sys.stderr)
@@ -126,16 +150,13 @@ def main(argv):
         lib = os.path.abspath("lib")
         if os.path.isdir(lib):
             os.environ["PATH"] = lib + os.pathsep + os.environ.get("PATH", "")
-        # Programs that embed Python get PYTHONHOME pointed at the hermetic
-        # runtime (see e.g. rclpy's test_python_allocator). Their pythonXY.dll
-        # is an import of the runtime's (system_provided) interface library,
-        # so Bazel does not copy it next to the program: it lives in the
-        # runtime's root directory, which is PYTHONHOME.
-        python_home = os.environ.get("PYTHONHOME")
+        # Programs that embed Python get a PYTHONHOME for the hermetic runtime
+        # (see export_python_home). Their pythonXY.dll is an import of the
+        # runtime's (system_provided) interface library, so Bazel does not
+        # copy it next to the program: it lives in the runtime's root
+        # directory, which is PYTHONHOME.
+        python_home = export_python_home()
         if python_home:
-            python_home = os.path.abspath(python_home)
-        if python_home and os.path.isdir(python_home):
-            os.environ["PYTHONHOME"] = python_home
             os.environ["PATH"] = python_home + os.pathsep + os.environ.get("PATH", "")
         # Bazel's test encyclopedia gives tests HOME=$TEST_TMPDIR, but native
         # Windows code looks the home directory up via USERPROFILE and treats
@@ -199,15 +220,7 @@ def main(argv):
         value = os.environ.get(var)
         if value:
             os.environ[var] = os.pathsep.join(os.path.abspath(p) if p else p for p in value.split(os.pathsep))
-    # Programs that embed Python get PYTHONHOME pointed at the hermetic
-    # runtime relative to the interpreter (e.g. "<python>/bin/python3/../..",
-    # see rclpy's test_python_allocator). CPython does not normalize it, and
-    # a path through a regular file does not resolve, so normalize it here.
-    python_home = os.environ.get("PYTHONHOME")
-    if python_home:
-        python_home = os.path.abspath(python_home)
-        if os.path.isdir(python_home):
-            os.environ["PYTHONHOME"] = python_home
+    export_python_home()
     os.execvp(argv[0], argv)
 
 
