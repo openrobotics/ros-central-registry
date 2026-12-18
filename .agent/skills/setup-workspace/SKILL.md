@@ -22,7 +22,7 @@ resolved version.
 ## Command
 
 ```shell
-bazel run //tools/ci:setup_workspace -- --release=lyrical.2026-10-05.rcr.2
+bazel run //tools/ci:setup_workspace -- --release=lyrical.2026-12-04.rcr.0
 ```
 
 Find the current release name at the top of `README.md`, or by looking for

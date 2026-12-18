@@ -71,8 +71,8 @@ same tool the workflow uses, never by hand-editing `modules/ros/`:
 ```shell
 # 1. Preview, then write. --release is the <distro>.<date> row, NOT the full
 #    .rcr.N version -- the script picks the next free .rcr.N itself.
-bazel run //tools/ci:rollup_patches -- --release=lyrical.2026-10-05 --dry-run
-bazel run //tools/ci:rollup_patches -- --release=lyrical.2026-10-05
+bazel run //tools/ci:rollup_patches -- --release=lyrical.2026-12-04 --dry-run
+bazel run //tools/ci:rollup_patches -- --release=lyrical.2026-12-04
 ```
 
 The last line of output is `Rolled up to ros version <NEW>.` It mints a new
