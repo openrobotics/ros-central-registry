@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rosdistro//cc:defs.bzl", "ros_local_defines")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
 load("@rules_cc//cc:defs.bzl", "cc_test")
 
 package(
@@ -20,69 +20,116 @@ package(
     default_visibility = ["//visibility:public"],
 )
 
-DEPENDENCIES = {
-    "@geometry_msgs//:cc_shared": "@geometry_msgs//:cc",
-    "@nav_msgs//:cc_shared": "@nav_msgs//:cc",
-    "@pluginlib//:pluginlib": "@pluginlib//:pluginlib_library",
-    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
-    "@rclcpp_lifecycle//:rclcpp_lifecycle": "@rclcpp_lifecycle//:rclcpp_lifecycle_library",
-    "@rosdistro//cc:console_bridge": "@rosdistro//cc:console_bridge_library",
-    "@rosdistro//cc:lz4": "@rosdistro//cc:lz4_library",
-    "@rosdistro//cc:orocos-kdl": "@rosdistro//cc:orocos-kdl_library",
-    "@rosdistro//cc:protobuf": "@rosdistro//cc:protobuf_library",
-    "@rosdistro//cc:tinyxml2": "@rosdistro//cc:tinyxml2_library",
-    "@rosdistro//cc:zlib": "@rosdistro//cc:zlib_library",
-    "@std_msgs//:cc_shared": "@std_msgs//:cc",
-    "@tf2//:tf2": "@tf2//:tf2_library",
-    "@tf2_geometry_msgs//:tf2_geometry_msgs": "@tf2_geometry_msgs//:tf2_geometry_msgs_library",
-    "@tf2_ros//:tf2_ros": "@tf2_ros//:tf2_ros_library",
-}
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = [
+        "//:easynav_regulated_pp_controller",
+        "@easynav_controller//:easynav_controller",
+        "@easynav_planner//:faulty_planner",
+        "@easynav_sensors//:easynav_sensors",
+    ],
+    visibility = ["//visibility:private"],
+)
 
-CC_DEPS = [
-    "@easynav_common//:easynav_common_library",
-    "@easynav_core//:easynav_core_library",
-    "@easynav_sensors//:easynav_sensors_library",
-    "@easynav_system//:easynav_system_library",
-    "@rclcpp//:node_wrapper",
-    "@rclcpp//:type_adapter",
-    "@rosdistro//cc:boost.filesystem",
-    "@rosdistro//cc:boost.iostreams",
-    "@rosdistro//cc:boost.regex",
-    "@rosdistro//cc:eigen",
-    "@rosdistro//cc:opencv_library",
-    "@rosdistro//cc:pcl_common",
-    "@rosdistro//cc:pcl_features",
-    "@rosdistro//cc:pcl_filters",
-    "@rosdistro//cc:pcl_io",
-    "@rosdistro//cc:pcl_kdtree",
-    "@rosdistro//cc:pcl_keypoints",
-    "@rosdistro//cc:pcl_ml",
-    "@rosdistro//cc:pcl_octree",
-    "@rosdistro//cc:pcl_outofcore",
-    "@rosdistro//cc:pcl_people",
-    "@rosdistro//cc:pcl_recognition",
-    "@rosdistro//cc:pcl_registration",
-    "@rosdistro//cc:pcl_sample_consensus",
-    "@rosdistro//cc:pcl_search",
-    "@rosdistro//cc:pcl_segmentation",
-    "@rosdistro//cc:pcl_surface",
-    "@rosdistro//cc:pcl_tracking",
-    "@rosdistro//cc:pcl_visualization",
-]
+filegroup(
+    name = "test_data",
+    srcs = [
+        "data/legacy_costmap.rpp.params.yaml",
+    ],
+)
 
 cc_test(
     name = "regulated_pp_controller_tests",
     srcs = ["regulated_pp_controller_tests.cpp"],
-    data = ["//:ament_index"] + ["CMakeLists.txt"],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + [
-        "EASYNAV_DEBUG_WITH_YAETS",
-        "GLAD_API_CALL_EXPORT",
-        "_FILE_OFFSET_BITS=64",
-        "kiss_fft_scalar=double",
+    data = ["//:ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        "//:easynav_regulated_pp_controller_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
     ],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
+)
+
+cc_test(
+    name = "regulated_pp_controller_reconfigure_tests",
+    srcs = ["regulated_pp_controller_reconfigure_tests.cpp"],
+    data = ["//:ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        "//:easynav_regulated_pp_controller_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "regulated_pp_controller_robot_limits_tests",
+    srcs = ["regulated_pp_controller_robot_limits_tests.cpp"],
+    data = ["//:ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        "//:easynav_regulated_pp_controller_library",
+        "@easynav_controller//:easynav_controller_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "regulated_pp_controller_legacy_params_file_tests",
+    srcs = ["regulated_pp_controller_legacy_params_file_tests.cpp"],
+    data = [
+        ":test_data",
+        "//:ament_index",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ['TEST_DATA_DIR=\\"../easynav_regulated_pp_controller+/tests/data\\"'],
+    deps = [
+        "@easynav_controller//:easynav_controller_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "regulated_pp_controller_obstacle_area_tests",
+    srcs = ["regulated_pp_controller_obstacle_area_tests.cpp"],
+    data = ["//:ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        "//:easynav_regulated_pp_controller_library",
+        "@easynav_sensors//:easynav_sensors_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "regulated_pp_faulty_planner_tests",
+    srcs = ["regulated_pp_faulty_planner_tests.cpp"],
+    data = ["//:ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        "//:easynav_regulated_pp_controller_library",
+        "@easynav_controller//:easynav_controller_library",
+        "@easynav_planner//:faulty_planner_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "regulated_pp_goal_approach_tests",
+    srcs = ["regulated_pp_goal_approach_tests.cpp"],
+    data = ["//:ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
         "//:easynav_regulated_pp_controller_library",
         "@rosdistro//cc:bazel_test_helper",
         "@rosdistro//cc:googletest",

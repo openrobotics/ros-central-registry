@@ -33,6 +33,7 @@ DEPENDENCIES = {
     "@mola_imu_preintegration//:mola_imu_preintegration": "@mola_imu_preintegration//:mola_imu_preintegration_library",
     "@mola_kernel//:mola_kernel": "@mola_kernel//:mola_kernel_library",
     "@mola_pose_list//:mola_pose_list": "@mola_pose_list//:mola_pose_list_library",
+    "@mola_relocalization//:mola_relocalization": "@mola_relocalization//:mola_relocalization_library",
     "@mola_yaml//:mola_yaml": "@mola_yaml//:mola_yaml_library",
     "@mp2p_icp//:mp2p_icp": "@mp2p_icp//:mp2p_icp_library",
     "@mp2p_icp//:mp2p_icp_common": "@mp2p_icp//:mp2p_icp_common_library",
@@ -47,11 +48,19 @@ CC_DEPS = [
 ]
 
 HEADERS = [
-    "module/include/mola_lidar_odometry/GravityMapAligner.h",
+    "module/include/mola_lidar_odometry/AdaptiveDecimation.h",
+    "module/include/mola_lidar_odometry/GravityLeveler.h",
+    "module/include/mola_lidar_odometry/IcpPrior.h",
+    "module/include/mola_lidar_odometry/ImuBiasCorrection.h",
     "module/include/mola_lidar_odometry/ImuScanSync.h",
+    "module/include/mola_lidar_odometry/KeyframeAttachments.h",
     "module/include/mola_lidar_odometry/KeyframeDecider.h",
     "module/include/mola_lidar_odometry/LidarOdometry.h",
     "module/include/mola_lidar_odometry/MapFrameRelevel.h",
+    "module/include/mola_lidar_odometry/PointTimeOutlierFilter.h",
+    "module/include/mola_lidar_odometry/PoseHistory.h",
+    "module/include/mola_lidar_odometry/SimplemapLeveling.h",
+    "module/include/mola_lidar_odometry/WallUpReader.h",
 ]
 
 DATA_FILES = [
@@ -79,6 +88,7 @@ DATA_FILES = [
     "pipelines/blocks/icp-pt2pt.yaml",
     "pipelines/blocks/imu-gravity.yaml",
     "pipelines/blocks/initial-localization.yaml",
+    "pipelines/blocks/learned-covariance.yaml",
     "pipelines/blocks/inputs.yaml",
     "pipelines/blocks/localmap-gicp.yaml",
     "pipelines/blocks/localmap-ndt.yaml",
@@ -116,12 +126,17 @@ DATA_FILES = [
 cc_library(
     name = "mola_lidar_odometry_library",
     srcs = [
-        "module/src/GravityMapAligner.cpp",
+        "module/src/AdaptiveDecimation.cpp",
+        "module/src/GravityLeveler.cpp",
+        "module/src/IcpPrior.cpp",
+        "module/src/KeyframeAttachments.cpp",
         "module/src/KeyframeDecider.cpp",
         "module/src/LidarOdometry_AdaptiveVariables.cpp",
         "module/src/LidarOdometry_GUI.cpp",
         "module/src/LidarOdometry_InitialLocalization.cpp",
         "module/src/LidarOdometry_Initialize.cpp",
+        "module/src/LidarOdometry_LearnedCovariance.cpp",
+        "module/src/LidarOdometry_LocalMapRebuild.cpp",
         "module/src/LidarOdometry_Main.cpp",
         "module/src/LidarOdometry_MapServer.cpp",
         "module/src/LidarOdometry_Parameters.cpp",
@@ -130,6 +145,9 @@ cc_library(
         "module/src/LidarOdometry_Relocalization.cpp",
         "module/src/LidarOdometry_SensorCallbacks.cpp",
         "module/src/MapFrameRelevel.cpp",
+        "module/src/PointTimeOutlierFilter.cpp",
+        "module/src/SimplemapLeveling.cpp",
+        "module/src/WallUpReader.cpp",
         "module/src/libcfgpath/cfgpath.h",
         "module/src/register.cpp",
     ],
@@ -137,7 +155,7 @@ cc_library(
     copts = ["-Wno-missing-template-arg-list-after-template-kw"],
     defines = [
         "MOLA_MAJOR_VERSION=3",
-        "MOLA_MINOR_VERSION=3",
+        "MOLA_MINOR_VERSION=7",
         "MOLA_PATCH_VERSION=0",
         "MP2P_ICP_HAS_MOLA_IMU_PREINTEGRATION",
     ],
@@ -148,7 +166,7 @@ cc_library(
     ],
     local_defines = ros_local_defines() + [
         "MOLA_LO_HAS_ONLINE_VERSION_CHECK",
-        'MOLA_LO_VERSION=\\"3.3.0\\"',
+        'MOLA_LO_VERSION=\\"3.7.0\\"',
         "MP2P_ICP_VERSION=0x030000",
         "NDEBUG",
     ],
@@ -196,7 +214,7 @@ cc_binary(
         "HAVE_MOLA_INPUT_RAWLOG",
         "HAVE_MOLA_INPUT_ROSBAG2",
         "HAVE_MOLA_SE_SIMPLE",
-        'MOLA_LO_VERSION=\\"3.3.0\\"',
+        'MOLA_LO_VERSION=\\"3.7.0\\"',
     ],
     deps = CLI_DEPENDENCIES.values() + CC_DEPS + [
         ":mola_lidar_odometry_library",
@@ -220,10 +238,17 @@ cc_binary(
         ],
     )
     for test_name in [
-        "test_gravity_map_aligner",
+        "test_adaptive_decimation",
+        "test_gravity_leveler",
+        "test_icp_prior",
+        "test_imu_bias_correction",
         "test_imu_scan_sync",
         "test_keyframe_decider",
         "test_map_frame_relevel",
+        "test_point_time_outlier_filter",
+        "test_pose_history",
+        "test_simplemap_leveling",
+        "test_wall_up_reader",
     ]
 ]
 
@@ -252,6 +277,94 @@ cc_test(
     env = {
         "LO_PIPELINE_YAML": "share/mola_lidar_odometry/pipelines/lidar3d-default.yaml",
         "LO_STATE_ESTIM_YAML": "share/mola_lidar_odometry/state-estimator-params/state-estimation-simple.yaml",
+        "MOLA_PROFILER": "false",
+    },
+    deps = CLI_DEPENDENCIES.values() + CC_DEPS + [
+        ":mola_lidar_odometry_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "test_local_map_rebuild",
+    size = "large",
+    srcs = [
+        "test/synthetic_world.h",
+        "test/test_local_map_rebuild.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    env = {
+        "LO_PIPELINE_YAML": "share/mola_lidar_odometry/pipelines/lidar3d-default.yaml",
+        "LO_STATE_ESTIM_YAML": "share/mola_lidar_odometry/state-estimator-params/state-estimation-simple.yaml",
+        "MOLA_PROFILER": "false",
+    },
+    deps = CLI_DEPENDENCIES.values() + CC_DEPS + [
+        ":mola_lidar_odometry_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "test_module_lifetime",
+    srcs = ["test/test_module_lifetime.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    env = {
+        "LO_PIPELINE_YAML": "share/mola_lidar_odometry/pipelines/lidar3d-default.yaml",
+        "LO_STATE_ESTIM_YAML": "share/mola_lidar_odometry/state-estimator-params/state-estimation-simple.yaml",
+        "MOLA_PROFILER": "false",
+    },
+    deps = CLI_DEPENDENCIES.values() + CC_DEPS + [
+        ":mola_lidar_odometry_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "test_robustness",
+    size = "large",
+    srcs = [
+        "test/synthetic_world.h",
+        "test/test_robustness.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    env = {
+        "LO_PIPELINE_YAML": "share/mola_lidar_odometry/pipelines/lidar3d-default.yaml",
+        "LO_STATE_ESTIM_YAML": "share/mola_lidar_odometry/state-estimator-params/state-estimation-simple.yaml",
+        "MOLA_PROFILER": "false",
+    },
+    deps = CLI_DEPENDENCIES.values() + CC_DEPS + [
+        ":mola_lidar_odometry_library",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "test_initial_global_search",
+    size = "enormous",
+    srcs = [
+        "test/synthetic_world.h",
+        "test/test_initial_global_search.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [
+        ":ament_index_local",
+        "@mola_state_estimation_smoother//:ament_index",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    env = {
+        "LO_PIPELINE_YAML": "share/mola_lidar_odometry/pipelines/lidar3d-default.yaml",
+        "LO_STATE_ESTIM_SIMPLE_YAML": "share/mola_lidar_odometry/state-estimator-params/state-estimation-simple.yaml",
+        "LO_STATE_ESTIM_SMOOTHER_YAML": "share/mola_state_estimation_smoother/params/state-estimation-smoother.yaml",
         "MOLA_PROFILER": "false",
     },
     deps = CLI_DEPENDENCIES.values() + CC_DEPS + [
@@ -343,8 +456,8 @@ ament_index(
     libraries = [":mola_lidar_odometry"],
     package_xml = "package.xml",
     sonames = {"mola_lidar_odometry": [
-        "libmola_lidar_odometry.so.0.10",
-        "libmola_lidar_odometry.so.0.10.0",
+        "libmola_lidar_odometry.so.3.7",
+        "libmola_lidar_odometry.so.3.7.0",
     ]},
     deps = [
         "@mola_bridge_ros2//:ament_index",
@@ -378,8 +491,8 @@ ament_index(
     libraries = [":mola_lidar_odometry"],
     package_xml = "package.xml",
     sonames = {"mola_lidar_odometry": [
-        "libmola_lidar_odometry.so.0.10",
-        "libmola_lidar_odometry.so.0.10.0",
+        "libmola_lidar_odometry.so.3.7",
+        "libmola_lidar_odometry.so.3.7.0",
     ]},
     deps = [
         "@mola_bridge_ros2//:ament_index",

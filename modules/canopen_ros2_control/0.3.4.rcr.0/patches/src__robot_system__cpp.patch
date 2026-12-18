@@ -1,0 +1,107 @@
+--- a/src/robot_system.cpp
++++ b/src/robot_system.cpp
+@@ -173,28 +173,46 @@
+   return CallbackReturn::SUCCESS;
+ }
+ 
+-std::vector<hardware_interface::StateInterface> RobotSystem::export_state_interfaces()
+-{
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++std::vector<hardware_interface::InterfaceDescription>
++RobotSystem::export_unlisted_state_interface_descriptions()
++{
++  std::vector<hardware_interface::InterfaceDescription> all_descriptions;
+ 
+   // Iterate over joints in xacro
+   for (canopen_ros2_control::Cia402Data & data : robot_motor_data_)
+   {
+-    data.export_state_interface(state_interfaces);
+-  }
+-  return state_interfaces;
+-}
+-
+-std::vector<hardware_interface::CommandInterface> RobotSystem::export_command_interfaces()
+-{
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
++    data.export_state_interface(all_descriptions);
++  }
++  std::vector<hardware_interface::InterfaceDescription> unlisted;
++  for (const auto & desc : all_descriptions)
++  {
++    if (joint_state_interfaces_.find(desc.get_name()) == joint_state_interfaces_.end())
++    {
++      unlisted.push_back(desc);
++    }
++  }
++  return unlisted;
++}
++
++std::vector<hardware_interface::InterfaceDescription>
++RobotSystem::export_unlisted_command_interface_descriptions()
++{
++  std::vector<hardware_interface::InterfaceDescription> all_descriptions;
+ 
+   // Iterate over joints in xacro
+   for (canopen_ros2_control::Cia402Data & data : robot_motor_data_)
+   {
+-    data.export_command_interface(command_interfaces);
+-  }
+-  return command_interfaces;
++    data.export_command_interface(all_descriptions);
++  }
++  std::vector<hardware_interface::InterfaceDescription> unlisted;
++  for (const auto & desc : all_descriptions)
++  {
++    if (joint_command_interfaces_.find(desc.get_name()) == joint_command_interfaces_.end())
++    {
++      unlisted.push_back(desc);
++    }
++  }
++  return unlisted;
+ }
+ 
+ hardware_interface::return_type RobotSystem::read(
+@@ -204,6 +222,21 @@
+   for (canopen_ros2_control::Cia402Data & data : robot_motor_data_)
+   {
+     data.read_state();
++    const auto pos_if = data.joint_name + "/" + hardware_interface::HW_IF_POSITION;
++    const auto vel_if = data.joint_name + "/" + hardware_interface::HW_IF_VELOCITY;
++    const auto eff_if = data.joint_name + "/" + hardware_interface::HW_IF_EFFORT;
++    if (has_state(pos_if))
++    {
++      set_state(pos_if, data.actual_position);
++    }
++    if (has_state(vel_if))
++    {
++      set_state(vel_if, data.actual_velocity);
++    }
++    if (has_state(eff_if))
++    {
++      set_state(eff_if, data.actual_effort);
++    }
+   }
+ 
+   return hardware_interface::return_type::OK;
+@@ -214,6 +247,21 @@
+ {
+   for (canopen_ros2_control::Cia402Data & data : robot_motor_data_)
+   {
++    const auto pos_if = data.joint_name + "/" + hardware_interface::HW_IF_POSITION;
++    const auto vel_if = data.joint_name + "/" + hardware_interface::HW_IF_VELOCITY;
++    const auto eff_if = data.joint_name + "/" + hardware_interface::HW_IF_EFFORT;
++    if (has_command(pos_if))
++    {
++      data.target_position = get_command<double>(pos_if);
++    }
++    if (has_command(vel_if))
++    {
++      data.target_velocity = get_command<double>(vel_if);
++    }
++    if (has_command(eff_if))
++    {
++      data.target_torque = get_command<double>(eff_if);
++    }
+     data.write_target();
+   }
+   return hardware_interface::return_type::OK;

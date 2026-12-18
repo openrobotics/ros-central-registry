@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rclcpp_components//:defs.bzl", "rclcpp_components_register_node")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library")
 load("@rules_license//rules:license.bzl", "license")
 
 package(
@@ -34,10 +35,12 @@ DEPENDENCIES = {
     "@mrpt_libros_bridge//:mrpt_libros_bridge": "@mrpt_libros_bridge//:mrpt_libros_bridge_library",
     "@mrpt_maps//:mrpt_maps": "@mrpt_maps//:mrpt_maps_library",
     "@mrpt_math//:mrpt_math": "@mrpt_math//:mrpt_math_library",
+    "@mrpt_nav_interfaces//:cc_shared": "@mrpt_nav_interfaces//:cc",
     "@mrpt_path_planning_core//:mrpt_path_planning": "@mrpt_path_planning_core//:mrpt_path_planning_library",
     "@mrpt_system//:mrpt_system": "@mrpt_system//:mrpt_system_library",
     "@nav_msgs//:cc_shared": "@nav_msgs//:cc",
     "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
+    "@rclcpp_components//:rclcpp_components": "@rclcpp_components//:rclcpp_components_library",
     "@rosdistro//cc:console_bridge": "@rosdistro//cc:console_bridge_library",
     "@rosdistro//cc:orocos-kdl": "@rosdistro//cc:orocos-kdl_library",
     "@rosdistro//cc:tinyxml2": "@rosdistro//cc:tinyxml2_library",
@@ -55,32 +58,66 @@ CC_DEPS = [
     "@rclcpp//:type_adapter",
 ]
 
+HEADERS = [
+    "include/mrpt_trajectory_follower/mrpt_trajectory_follower_node.hpp",
+]
+
+### COMPONENT
+
+cc_library(
+    name = "mrpt_trajectory_follower_component_library",
+    srcs = ["src/mrpt_trajectory_follower_component.cpp"],
+    hdrs = HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = ["include"],
+    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
+    deps = DEPENDENCIES.values() + CC_DEPS,
+    alwayslink = True,
+)
+
+cc_shared_library(
+    name = "mrpt_trajectory_follower_component",
+    dynamic_deps = DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    deps = [":mrpt_trajectory_follower_component_library"],
+)
+
+rclcpp_components_register_node(
+    name = "mrpt_trajectory_follower_composable",
+    component = ":mrpt_trajectory_follower_component",
+    data = [":ament_index_local"],
+    node_name = "mrpt_trajectory_follower_composable",
+    plugin = "mrpt_trajectory_follower::TrajectoryFollowerNode",
+)
+
+### EXECUTABLE
+
 collect_transitive_dynamic_deps(
     name = "transitive_dynamic_deps",
-    dynamic_deps = DEPENDENCIES.keys(),
+    dynamic_deps = DEPENDENCIES.keys() + [":mrpt_trajectory_follower_component"],
 )
 
 cc_binary(
     name = "mrpt_trajectory_follower_node",
-    srcs = ["src/mrpt_trajectory_follower_node.cpp"],
-    copts = [
-        "-Wno-missing-template-arg-list-after-template-kw",
-    ],
-    data = [
-        ":ament_index_local",
-    ],
+    srcs = ["src/main.cpp"],
+    data = [":ament_index_local"],
     dynamic_deps = [":transitive_dynamic_deps"],
-    includes = ["_gen/include"],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS,
+    local_defines = ros_local_defines(),
+    deps = [":mrpt_trajectory_follower_component_library"],
 )
+
+### PACKAGING
 
 ament_index(
     name = "ament_index_local",
+    components = [":mrpt_trajectory_follower_composable_record"],
     data = [
         "configs/params/follower-params.yaml",
         "//launch:launch_files",
     ],
+    libraries = [":mrpt_trajectory_follower_component"],
     package_xml = "package.xml",
     deps = [
         "@ament_cmake//:ament_index",
@@ -92,10 +129,12 @@ ament_index(
         "@mrpt_libros_bridge//:ament_index",
         "@mrpt_maps//:ament_index",
         "@mrpt_math//:ament_index",
+        "@mrpt_nav_interfaces//:ament_index",
         "@mrpt_path_planning_core//:ament_index",
         "@mrpt_system//:ament_index",
         "@nav_msgs//:ament_index",
         "@rclcpp//:ament_index",
+        "@rclcpp_components//:ament_index",
         "@sensor_msgs//:ament_index",
         "@std_msgs//:ament_index",
         "@tf2//:ament_index",
@@ -106,13 +145,16 @@ ament_index(
 
 ament_index(
     name = "ament_index",
+    components = [":mrpt_trajectory_follower_composable_record"],
     data = [
         "configs/params/follower-params.yaml",
         "//launch:launch_files",
     ],
     executables = [
+        ":mrpt_trajectory_follower_composable",
         ":mrpt_trajectory_follower_node",
     ],
+    libraries = [":mrpt_trajectory_follower_component"],
     package_xml = "package.xml",
     deps = [
         "@ament_cmake//:ament_index",
@@ -124,10 +166,12 @@ ament_index(
         "@mrpt_libros_bridge//:ament_index",
         "@mrpt_maps//:ament_index",
         "@mrpt_math//:ament_index",
+        "@mrpt_nav_interfaces//:ament_index",
         "@mrpt_path_planning_core//:ament_index",
         "@mrpt_system//:ament_index",
         "@nav_msgs//:ament_index",
         "@rclcpp//:ament_index",
+        "@rclcpp_components//:ament_index",
         "@sensor_msgs//:ament_index",
         "@std_msgs//:ament_index",
         "@tf2//:ament_index",
@@ -141,9 +185,14 @@ ament_package(
     cmake_export_include_directories = False,
     cmake_export_libraries = False,
     cmake_export_targets = False,
+    components = [":mrpt_trajectory_follower_composable_record"],
     executables = [
+        ":mrpt_trajectory_follower_composable",
         ":mrpt_trajectory_follower_node",
     ],
+    headers = HEADERS,
+    include_prefix = "",
+    libraries = [":mrpt_trajectory_follower_component"],
     package_xml = "package.xml",
     deps = [":ament_index"] + [
         "@ament_cmake//:ament_package",
@@ -155,10 +204,12 @@ ament_package(
         "@mrpt_libros_bridge//:ament_package",
         "@mrpt_maps//:ament_package",
         "@mrpt_math//:ament_package",
+        "@mrpt_nav_interfaces//:ament_package",
         "@mrpt_path_planning_core//:ament_package",
         "@mrpt_system//:ament_package",
         "@nav_msgs//:ament_package",
         "@rclcpp//:ament_package",
+        "@rclcpp_components//:ament_package",
         "@sensor_msgs//:ament_package",
         "@std_msgs//:ament_package",
         "@tf2//:ament_package",

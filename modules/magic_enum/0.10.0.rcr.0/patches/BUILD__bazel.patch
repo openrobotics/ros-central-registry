@@ -1,7 +1,13 @@
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -1,13 +1,175 @@
+@@ -1,13 +1,417 @@
 -load("@rules_cc//cc:defs.bzl", "cc_library")
+-
+-licenses(["notice"])
+-
+-exports_files(["LICENSE"])
+-
+-package(default_visibility = ["//visibility:public"])
 +# Copyright 2026 Open Source Robotics Foundation, Inc.
 +#
 +# Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,21 +21,18 @@
 +# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 +# See the License for the specific language governing permissions and
 +# limitations under the License.
- 
--licenses(["notice"])
++
 +load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 +load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
 +load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 +load("@rules_license//rules:license.bzl", "license")
 +load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
- 
--exports_files(["LICENSE"])
++
 +package(
 +    default_applicable_licenses = [":package_license"],
 +    default_visibility = ["//visibility:public"],
 +)
- 
--package(default_visibility = ["//visibility:public"])
++
 +license(
 +    name = "package_license",
 +    license_kinds = [
@@ -41,6 +44,19 @@
 +DEPENDENCIES = {
 +}
 +
++HEADERS = [
++    "include/magic_enum/magic_enum.hpp",
++    "include/magic_enum/magic_enum_all.hpp",
++    "include/magic_enum/magic_enum_bitwise.hpp",
++    "include/magic_enum/magic_enum_containers.hpp",
++    "include/magic_enum/magic_enum_flags.hpp",
++    "include/magic_enum/magic_enum_format.hpp",
++    "include/magic_enum/magic_enum_fuse.hpp",
++    "include/magic_enum/magic_enum_iostream.hpp",
++    "include/magic_enum/magic_enum_switch.hpp",
++    "include/magic_enum/magic_enum_utility.hpp",
++]
++
 +CC_DEPS = [
 +    "@rosdistro//cc:fmt",
 +]
@@ -49,20 +65,9 @@
 -    name = "magic_enum",
 -    hdrs = glob(["include/magic_enum/*.hpp"]),
 -    includes = ["include"],
+-)
 +    name = "magic_enum_library",
-+    hdrs = glob(
-+        [
-+            "**/*.h",
-+            "**/*.hh",
-+            "**/*.hpp",
-+            "**/*.hxx",
-+            "**/*.ipp",
-+            "**/*.inl",
-+            "**/*.txx",
-+            "**/*.tcc",
-+        ],
-+        allow_empty = True,
-+    ),
++    hdrs = HEADERS,
 +    copts = [
 +        "-std=c++23",
 +        "-Wno-missing-template-arg-list-after-template-kw",
@@ -70,10 +75,9 @@
 +    includes = [
 +        "include",
 +        "include/magic_enum",
-+        "test/3rdparty",
 +    ],
 +    deps = DEPENDENCIES.values() + CC_DEPS,
- )
++)
 +
 +collect_transitive_dynamic_deps(
 +    name = "transitive_dynamic_deps",
@@ -115,47 +119,301 @@
 +    package_xml = "package.xml",
 +)
 +
-+# Mirrors test/CMakeLists.txt: every test source is built once per supported
-+# C++ standard (plus test_range for C++17 only). REPO.bazel ignores test/ as a
-+# package, so the doctest header and test helpers are listed explicitly.
++# Mirrors test/CMakeLists.txt (the runtime tests; the compile-fail tests driven
++# by check_compile_fail.cmake, the C++ module tests and the clang/gcc std
++# reflection variants are CMake-only). REPO.bazel ignores test/ as a package,
++# so the doctest header and test helpers are listed explicitly.
 +MAGIC_ENUM_TEST_HDRS = [
-+    "test/3rdparty/doctest/doctest.h",
 +    "test/aliases.hpp",
++    "test/magic_enum_test_config.hpp",
++    "test/test_adl.hpp",
++    "test/test_auto_flags.hpp",
++    "test/test_enums.hpp",
++    "test/test_fixed_string.hpp",
++    "test/test_flags_enums.hpp",
 +    "test/test_helpers.hpp",
++    "test/test_operators.hpp",
++    "test/test_shared_config.hpp",
 +]
 +
++MAGIC_ENUM_TEST_STANDARDS = [
++    "17",
++    "20",
++    "23",
++    "26",
++]
++
++# clang spells C++26 as c++2c.
++STD_COPTS = {
++    "17": "-std=c++17",
++    "20": "-std=c++20",
++    "23": "-std=c++23",
++    "26": "-std=c++2c",
++}
++
++# test_main.cpp provides doctest's main() for the doctest-based suites, built
++# once per C++ standard (test_doctest-cpp<std> upstream).
++[
++    cc_library(
++        name = "test_doctest-cpp{}".format(std),
++        testonly = True,
++        srcs = ["test/test_main.cpp"],
++        hdrs = ["test/3rdparty/doctest/doctest.h"],
++        copts = [
++            STD_COPTS[std],
++            "-Wno-c2y-extensions",
++        ],
++        defines = ["DOCTEST_CONFIG_USE_STD_HEADERS"],
++        includes = ["test/3rdparty"],
++        visibility = ["//visibility:private"],
++    )
++    for std in MAGIC_ENUM_TEST_STANDARDS
++]
++
++# MAGIC_ENUM_TEST_SOURCES and their extra sources.
++MAGIC_ENUM_TEST_SOURCES = {
++    "test": ["test/test_global_names.cpp"],
++    "test_aliases": [],
++    "test_containers": [],
++    "test_flags": [],
++    "test_format": [],
++    "test_operators": ["test/test_operators_other.cpp"],
++    "test_switch": [],
++    "test_utility": [],
++    "test_wchar_t": [],
++}
++
++MAGIC_ENUM_TEST_HASH_SOURCES = [
++    "test",
++    "test_flags",
++    "test_operators",
++    "test_switch",
++]
++
++# (name, srcs, C++ standard, local defines, uses doctest main, extra copts)
 +MAGIC_ENUM_TESTS = [
-+    (test, std)
-+    for test in [
-+        "test",
-+        "test_aliases",
-+        "test_containers",
-+        "test_flags",
-+        "test_wchar_t",
-+    ]
-+    for std in [
++    (
++        "{}-cpp{}".format(test, std),
++        ["test/{}.cpp".format(test)] + extra,
++        std,
++        [],
++        True,
++        [],
++    )
++    for std in MAGIC_ENUM_TEST_STANDARDS
++    for test, extra in MAGIC_ENUM_TEST_SOURCES.items()
++] + [
++    (
++        "{}-hash-cpp17".format(test),
++        ["test/{}.cpp".format(test)] + MAGIC_ENUM_TEST_SOURCES[test],
 +        "17",
++        ["MAGIC_ENUM_ENABLE_HASH=1"],
++        True,
++        [],
++    )
++    for test in MAGIC_ENUM_TEST_HASH_SOURCES
++] + [
++    (
++        "test_format-{}".format(mode),
++        ["test/test_format.cpp"],
 +        "20",
-+        "23",
-+        "26",
++        defines,
++        True,
++        [],
++    )
++    for mode, defines in [
++        (
++            "no-std",
++            ["MAGIC_ENUM_NO_STD_FORMAT"],
++        ),
++        (
++            "no-fmt",
++            ["MAGIC_ENUM_NO_FMT_FORMAT"],
++        ),
++        (
++            "no-format",
++            [
++                "MAGIC_ENUM_NO_STD_FORMAT",
++                "MAGIC_ENUM_NO_FMT_FORMAT",
++            ],
++        ),
 +    ]
-+] + [("test_range", "17")]
++] + [
++    (
++        "test_operators-no-auto-cpp17",
++        [
++            "test/test_operators.cpp",
++            "test/test_operators_other.cpp",
++        ],
++        "17",
++        [
++            "MAGIC_ENUM_NO_AUTO_IS_FLAGS",
++            "MAGIC_ENUM_TEST_NO_AUTO_IS_FLAGS",
++        ],
++        True,
++        [],
++    ),
++    (
++        "test_no_named_zero_in_flags-cpp17",
++        ["test/test_no_named_zero_in_flags.cpp"],
++        "17",
++        ["MAGIC_ENUM_NO_NAMED_ZERO_IN_FLAGS"],
++        True,
++        [],
++    ),
++    (
++        "test_no_check_out_of_range-cpp17",
++        ["test/test_no_check_out_of_range.cpp"],
++        "17",
++        ["MAGIC_ENUM_NO_CHECK_OUT_OF_RANGE"],
++        True,
++        [],
++    ),
++    (
++        "test_no_check_multibit_flags-cpp17",
++        ["test/test_no_check_multibit_flags.cpp"],
++        "17",
++        ["MAGIC_ENUM_NO_CHECK_MULTIBIT_FLAGS"],
++        True,
++        [],
++    ),
++    (
++        "test_range-cpp17",
++        ["test/test_range.cpp"],
++        "17",
++        [],
++        True,
++        [],
++    ),
++    (
++        "test-no-typesafe-enum-fuse-cpp17",
++        ["test/test_fuse.cpp"],
++        "17",
++        ["MAGIC_ENUM_NO_TYPESAFE_ENUM_FUSE=1"],
++        False,
++        [],
++    ),
++    (
++        "test_fuse-cpp17",
++        ["test/test_fuse.cpp"],
++        "17",
++        [],
++        False,
++        [],
++    ),
++    (
++        "test_shared_config-cpp17",
++        [
++            "test/test_shared_config.cpp",
++            "test/test_shared_config_other.cpp",
++        ],
++        "17",
++        [],
++        False,
++        [],
++    ),
++    (
++        "test_shared_config-hash-cpp17",
++        [
++            "test/test_shared_config.cpp",
++            "test/test_shared_config_other.cpp",
++        ],
++        "17",
++        ["MAGIC_ENUM_ENABLE_HASH=1"],
++        False,
++        [],
++    ),
++    (
++        "test_containers_no_exceptions-cpp17",
++        ["test/test_containers_no_exceptions.cpp"],
++        "17",
++        [],
++        False,
++        ["-fno-exceptions"],
++    ),
++    (
++        "test_nonascii-cpp17",
++        ["test/test_nonascii.cpp"],
++        "17",
++        [],
++        False,
++        [],
++    ),
++    (
++        "test_resharper-cpp17",
++        ["test/test_resharper.cpp"],
++        "17",
++        [],
++        False,
++        [],
++    ),
++    (
++        "test_resharper-cpp20",
++        ["test/test_resharper.cpp"],
++        "20",
++        [],
++        False,
++        [],
++    ),
++    (
++        "test_enum_count-cpp17",
++        ["test/test_configuration_compile_fail.cpp"],
++        "17",
++        ["MAGIC_ENUM_CONFIGURATION_COMPILE_FAIL_CASE=6"],
++        False,
++        [],
++    ),
++    (
++        "test_enum_count-no-check-cpp17",
++        ["test/test_configuration_compile_fail.cpp"],
++        "17",
++        [
++            "MAGIC_ENUM_CONFIGURATION_COMPILE_FAIL_CASE=6",
++            "MAGIC_ENUM_NO_CHECK_REFLECTED_ENUM",
++        ],
++        False,
++        [],
++    ),
++    (
++        "test_enum_count-no-check-hash-cpp17",
++        ["test/test_configuration_compile_fail.cpp"],
++        "17",
++        [
++            "MAGIC_ENUM_CONFIGURATION_COMPILE_FAIL_CASE=6",
++            "MAGIC_ENUM_NO_CHECK_REFLECTED_ENUM",
++            "MAGIC_ENUM_ENABLE_HASH",
++        ],
++        False,
++        [],
++    ),
++    (
++        "test_enum_count-no-check-cpp20",
++        ["test/test_configuration_compile_fail.cpp"],
++        "20",
++        [
++            "MAGIC_ENUM_CONFIGURATION_COMPILE_FAIL_CASE=6",
++            "MAGIC_ENUM_NO_CHECK_REFLECTED_ENUM",
++        ],
++        False,
++        [],
++    ),
++]
 +
 +[
 +    cc_test(
-+        name = "{}-cpp{}".format(test, std),
-+        srcs = ["test/{}.cpp".format(test)] + MAGIC_ENUM_TEST_HDRS,
++        name = name,
++        srcs = srcs + MAGIC_ENUM_TEST_HDRS,
 +        copts = [
-+            # clang spells C++26 as c++2c.
-+            "-std=c++2c" if std == "26" else "-std=c++" + std,
++            STD_COPTS[std],
 +            "-Wno-c2y-extensions",
-+        ],
++        ] + copts,
 +        data = [":ament_index"],
-+        includes = ["test/3rdparty"],
-+        local_defines = ros_local_defines() + ["DOCTEST_CONFIG_USE_STD_HEADERS"],
-+        deps = [":magic_enum_library"],
++        local_defines = ros_local_defines() + defines,
++        deps = [":magic_enum_library"] + (
++            [":test_doctest-cpp{}".format(std)] if doctest else []
++        ),
 +    )
-+    for test, std in MAGIC_ENUM_TESTS
++    for name, srcs, std, defines, doctest, copts in MAGIC_ENUM_TESTS
 +]
 +
 +ament_package(
@@ -164,19 +422,7 @@
 +    cmake_export_include_directories = True,
 +    cmake_export_libraries = False,
 +    cmake_export_targets = True,
-+    headers = glob(
-+        [
-+            "include/**/*.h",
-+            "include/**/*.hh",
-+            "include/**/*.hpp",
-+            "include/**/*.hxx",
-+            "include/**/*.ipp",
-+            "include/**/*.inl",
-+            "include/**/*.txx",
-+            "include/**/*.tcc",
-+        ],
-+        allow_empty = True,
-+    ),
++    headers = HEADERS,
 +    include_prefix = "",
 +    install = [":magic_enum_pc_files"],
 +    package_xml = "package.xml",

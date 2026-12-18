@@ -23,7 +23,7 @@ foxglove_bridge actually uses: the wrapper statically bundles libfoxglove.a
 never see the Rust static lib on their own link line.
 """
 
-_VERSION = "0.28.0"
+_VERSION = "0.32.0"
 
 _ARCH_MAP = {
     "amd64": "x86_64",
@@ -37,19 +37,19 @@ _ARCH_MAP = {
 _PLATFORMS = {
     ("linux", "x86_64"): struct(
         triple = "x86_64-unknown-linux-gnu",
-        sha256 = "1a0d8e03a885f01ae7cfb08dc9076090ba2cf8a15b7f46dda11451e2e2758978",
+        sha256 = "a2ab8ad8268bb08c236b35e17352fc2fef2c16d71a38a838016b53c335908d37",
     ),
     ("linux", "aarch64"): struct(
         triple = "aarch64-unknown-linux-gnu",
-        sha256 = "9c6efdf3bbc491be3fc5f33a6e2467469786ccb3465554c793a59ee2676c9b57",
+        sha256 = "030ce9a7c136bf2df99d2f66c0dbbf8bc9af0098a6c4cab370b1cc69e3765e5a",
     ),
     ("darwin", "x86_64"): struct(
         triple = "x86_64-apple-darwin",
-        sha256 = "5bae49cac58fb423217e9214452c22faa95b51f5bda7c04469fb1649f8b74ce5",
+        sha256 = "d38324633c1a7c16b9d85197ae85ee0d7b478b9e5b42b464bcb2ed639d291182",
     ),
     ("darwin", "aarch64"): struct(
         triple = "aarch64-apple-darwin",
-        sha256 = "7b7a86a659a86544f23bed793b7913ad71c3f6c595233bbdb20d3968a3ce5a3a",
+        sha256 = "53b325f1e49a091e6fdff3ad0764bd310d82cd4afb96ddbab8297c07ddda4752",
     ),
 }
 

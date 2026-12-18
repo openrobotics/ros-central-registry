@@ -14,7 +14,7 @@
 
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library", "cc_test")
 load("@rules_license//rules:license.bzl", "license")
 
 package(
@@ -29,7 +29,6 @@ license(
 )
 
 DEPENDENCIES = {
-    "@cv_bridge//:cv_bridge": "@cv_bridge//:cv_bridge_library",
     "@gps_msgs//:cc_shared": "@gps_msgs//:cc",
     "@mola_kernel//:mola_kernel": "@mola_kernel//:mola_kernel_library",
     "@mrpt_libros_bridge//:mrpt_libros_bridge": "@mrpt_libros_bridge//:mrpt_libros_bridge_library",
@@ -44,6 +43,21 @@ DEPENDENCIES = {
 HEADERS = ["include/mola_input_rosbag2/Rosbag2Dataset.h"]
 
 cc_library(
+    name = "_rgbd_assembler",
+    srcs = ["src/RgbdAssembler.cpp"],
+    hdrs = ["src/RgbdAssembler.h"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    local_defines = ros_local_defines(),
+    visibility = ["//visibility:private"],
+    deps = [
+        "@mrpt_libros_bridge//:mrpt_libros_bridge_library",
+        "@mrpt_obs//:mrpt_obs_library",
+        "@sensor_msgs//:cc",
+        "@tf2_geometry_msgs//:tf2_geometry_msgs_library",
+    ],
+)
+
+cc_library(
     name = "mola_input_rosbag2_library",
     srcs = ["src/Rosbag2Dataset.cpp"],
     hdrs = HEADERS,
@@ -54,27 +68,61 @@ cc_library(
         "src",
     ],
     local_defines = ros_local_defines() + [
-        "CV_BRIDGE_VERSION=0x040100",
         "HAS_GPS_MSGS",
         "MOLA_MAJOR_VERSION=3",
-        "MOLA_MINOR_VERSION=3",
+        "MOLA_MINOR_VERSION=7",
         "MOLA_PATCH_VERSION=0",
-        "MRPT_ROS2_BRIDGE_VERSION=0x040000",
         "NDEBUG",
     ],
-    deps = DEPENDENCIES.values(),
+    deps = DEPENDENCIES.values() + [":_rgbd_assembler"],
 )
 
 cc_shared_library(
     name = "mola_input_rosbag2",
     dynamic_deps = DEPENDENCIES.keys(),
-    exports_filter = ["//:__subpackages__"],
+    exports_filter = [":mola_input_rosbag2_library"],
     deps = [":mola_input_rosbag2_library"],
 )
 
 collect_transitive_dynamic_deps(
     name = "transitive_dynamic_deps",
-    dynamic_deps = DEPENDENCIES.keys() + [":mola_input_rosbag2"],
+    dynamic_deps = DEPENDENCIES.keys() + [
+        ":mola_input_rosbag2",
+        "@rosdistro//cc:cli11_shared",
+    ],
+)
+
+cc_binary(
+    name = "mola-sm-attach-from-rosbag2",
+    srcs = ["apps/mola-sm-attach-from-rosbag2.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [":ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + [
+        ":mola_input_rosbag2_library",
+        "@rosdistro//cc:cli11",
+    ],
+)
+
+collect_transitive_dynamic_deps(
+    name = "test_transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+cc_test(
+    name = "test-mola_input_rosbag2_rgbd_assembler",
+    srcs = ["tests/test-rgbd-assembler.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [":ament_index"],
+    dynamic_deps = [":test_transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + [
+        ":_rgbd_assembler",
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
 )
 
 ### PACKAGING
@@ -84,11 +132,10 @@ ament_index(
     libraries = [":mola_input_rosbag2"],
     package_xml = "package.xml",
     sonames = {"mola_input_rosbag2": [
-        "libmola_input_rosbag2.so.3.3",
-        "libmola_input_rosbag2.so.3.3.0",
+        "libmola_input_rosbag2.so.3.7",
+        "libmola_input_rosbag2.so.3.7.0",
     ]},
     deps = [
-        "@cv_bridge//:ament_index",
         "@gps_msgs//:ament_index",
         "@mola_kernel//:ament_index",
         "@mrpt_libros_bridge//:ament_index",
@@ -108,6 +155,7 @@ ament_package(
     cmake_export_include_directories = False,
     cmake_export_libraries = False,
     cmake_export_targets = False,
+    executables = [":mola-sm-attach-from-rosbag2"],
     headers = HEADERS,
     include_prefix = "",
     install_package_xml = False,
@@ -115,7 +163,6 @@ ament_package(
     package_xml = "package.xml",
     deps = [
         ":ament_index",
-        "@cv_bridge//:ament_package",
         "@gps_msgs//:ament_package",
         "@mola_kernel//:ament_package",
         "@mrpt_libros_bridge//:ament_package",

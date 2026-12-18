@@ -1,0 +1,38 @@
+--- a/test/fake_lifecycle_node.hpp
++++ b/test/fake_lifecycle_node.hpp
+@@ -39,6 +39,7 @@
+   explicit FakeLifecycleNode(const std::string & name)
+   : Node(name + "_fake")
+   {
++    cb_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+     get_state_ = create_service<lifecycle_msgs::srv::GetState>(
+       name + "/get_state",
+       [this](
+@@ -47,7 +48,8 @@
+         get_state_calls++;
+         std::this_thread::sleep_for(get_state_delay.load());
+         response->current_state.id = state;
+-      });
++      },
++      rclcpp::ServicesQoS(), cb_group_);
+     change_state_ = create_service<lifecycle_msgs::srv::ChangeState>(
+       name + "/change_state",
+       [this](
+@@ -65,7 +67,8 @@
+         lifecycle_msgs::srv::ChangeState::Response response;
+         response.success = change_state_success;
+         service->send_response(*header, response);
+-      });
++      },
++      rclcpp::ServicesQoS(), cb_group_);
+   }
+ 
+   std::atomic<uint8_t> state {lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED};
+@@ -77,6 +80,7 @@
+   std::atomic<int> get_state_calls {0};
+ 
+ private:
++  rclcpp::CallbackGroup::SharedPtr cb_group_;
+   rclcpp::Service<lifecycle_msgs::srv::GetState>::SharedPtr get_state_;
+   rclcpp::Service<lifecycle_msgs::srv::ChangeState>::SharedPtr change_state_;
+ };

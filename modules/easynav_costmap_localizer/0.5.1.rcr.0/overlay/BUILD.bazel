@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rosdistro//ament:ament_resource.bzl", "register_ament_resource")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
@@ -29,6 +30,7 @@ license(
 )
 
 DEPENDENCIES = {
+    "@easynav_common//:yaets": "@easynav_common//:yaets_library",
     "@easynav_core//:easynav_core": "@easynav_core//:easynav_core_library",
     "@easynav_costmap_common//:easynav_costmap_common": "@easynav_costmap_common//:easynav_costmap_common_library",
     "@easynav_localizer//:easynav_localizer": "@easynav_localizer//:easynav_localizer_library",
@@ -107,25 +109,90 @@ cc_shared_library(
     deps = [":easynav_costmap_localizer_library"],
 )
 
+# Recovery plugins for easynav_diagnostic_recovery.
+RECOVERY_DEPENDENCIES = {
+    "@diagnostic_msgs//:cc_shared": "@diagnostic_msgs//:cc",
+    "@easynav_common//:yaets": "@easynav_common//:yaets_library",
+    "@easynav_core//:easynav_core": "@easynav_core//:easynav_core_library",
+    "@easynav_diagnostic_recovery//:easynav_diagnostic_recovery": "@easynav_diagnostic_recovery//:easynav_diagnostic_recovery_library",
+    "@geometry_msgs//:cc_shared": "@geometry_msgs//:cc",
+    "@pluginlib//:pluginlib": "@pluginlib//:pluginlib_library",
+}
+
+cc_library(
+    name = "amcl_convergence_evaluator_library",
+    srcs = ["src/easynav_costmap_localizer/AmclConvergenceEvaluator.cpp"],
+    hdrs = ["include/easynav_costmap_localizer/AmclConvergenceEvaluator.hpp"],
+    includes = ["include"],
+    local_defines = ros_local_defines(),
+    deps = RECOVERY_DEPENDENCIES.values() + ["@easynav_common//:easynav_common_library"],
+)
+
+cc_shared_library(
+    name = "amcl_convergence_evaluator",
+    dynamic_deps = RECOVERY_DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    deps = [":amcl_convergence_evaluator_library"],
+)
+
+cc_library(
+    name = "amcl_relocalize_mitigation_library",
+    srcs = ["src/easynav_costmap_localizer/AmclRelocalizeMitigation.cpp"],
+    hdrs = ["include/easynav_costmap_localizer/AmclRelocalizeMitigation.hpp"],
+    includes = ["include"],
+    local_defines = ros_local_defines(),
+    deps = RECOVERY_DEPENDENCIES.values() + ["@easynav_common//:easynav_common_library"],
+)
+
+cc_shared_library(
+    name = "amcl_relocalize_mitigation",
+    dynamic_deps = RECOVERY_DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    deps = [":amcl_relocalize_mitigation_library"],
+)
+
+# pluginlib_export_plugin_description_file(
+#   easynav_diagnostic_recovery easynav_costmap_localizer_recovery_plugins.xml)
+register_ament_resource(
+    name = "res_easynav_diagnostic_recovery__pluginlib__plugin",
+    category = "easynav_diagnostic_recovery__pluginlib__plugin",
+    content = "share/easynav_costmap_localizer/easynav_costmap_localizer_recovery_plugins.xml\n",
+)
+
 collect_transitive_dynamic_deps(
     name = "transitive_dynamic_deps",
-    dynamic_deps = DEPENDENCIES.keys() + [":easynav_costmap_localizer"],
+    dynamic_deps = sorted({
+        k: None
+        for k in DEPENDENCIES.keys() + RECOVERY_DEPENDENCIES.keys() + [
+            ":amcl_convergence_evaluator",
+            ":amcl_relocalize_mitigation",
+            ":easynav_costmap_localizer",
+        ]
+    }.keys()),
 )
 
 ament_index(
     name = "ament_index",
-    libraries = [":easynav_costmap_localizer"],
+    data = ["easynav_costmap_localizer_recovery_plugins.xml"],
+    libraries = [
+        ":amcl_convergence_evaluator",
+        ":amcl_relocalize_mitigation",
+        ":easynav_costmap_localizer",
+    ],
     package_xml = "package.xml",
     plugin_category = "easynav_core",
     plugins = ["easynav_costmap_localizer_plugins.xml"],
     deps = [
+        ":res_easynav_diagnostic_recovery__pluginlib__plugin",
         "@ament_cmake//:ament_index",
         "@ament_cmake_gtest//:ament_index",
         "@ament_lint_auto//:ament_index",
         "@ament_lint_common//:ament_index",
+        "@diagnostic_msgs//:ament_index",
         "@easynav_common//:ament_index",
         "@easynav_core//:ament_index",
         "@easynav_costmap_common//:ament_index",
+        "@easynav_diagnostic_recovery//:ament_index",
         "@easynav_localizer//:ament_index",
         "@easynav_sensors//:ament_index",
         "@geometry_msgs//:ament_index",
@@ -146,8 +213,10 @@ ament_package(
         "easynav_common",
         "easynav_core",
         "easynav_costmap_common",
+        "easynav_diagnostic_recovery",
         "easynav_localizer",
         "easynav_sensors",
+        "diagnostic_msgs",
         "geometry_msgs",
         "nav_msgs",
         "pluginlib",
@@ -157,17 +226,27 @@ ament_package(
         "tf2_ros",
     ],
     cmake_export_name = "export_easynav_costmap_localizer",
-    headers = ["include/easynav_costmap_localizer/AMCLLocalizer.hpp"],
-    libraries = [":easynav_costmap_localizer"],
+    headers = [
+        "include/easynav_costmap_localizer/AMCLLocalizer.hpp",
+        "include/easynav_costmap_localizer/AmclConvergenceEvaluator.hpp",
+        "include/easynav_costmap_localizer/AmclRelocalizeMitigation.hpp",
+    ],
+    libraries = [
+        ":amcl_convergence_evaluator",
+        ":amcl_relocalize_mitigation",
+        ":easynav_costmap_localizer",
+    ],
     package_xml = "package.xml",
     deps = [":ament_index"] + [
         "@ament_cmake//:ament_package",
         "@ament_cmake_gtest//:ament_package",
         "@ament_lint_auto//:ament_package",
         "@ament_lint_common//:ament_package",
+        "@diagnostic_msgs//:ament_package",
         "@easynav_common//:ament_package",
         "@easynav_core//:ament_package",
         "@easynav_costmap_common//:ament_package",
+        "@easynav_diagnostic_recovery//:ament_package",
         "@easynav_localizer//:ament_package",
         "@easynav_sensors//:ament_package",
         "@geometry_msgs//:ament_package",
