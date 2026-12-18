@@ -1,0 +1,284 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE",
+)
+
+exports_files(["LICENSE"])
+
+# Equivalent of CMake's generate_export_header(kairos BASE_NAME KAIROS EXPORT_MACRO_NAME KAIROS_API).
+write_file(
+    name = "gen_export_hpp",
+    out = "_gen/include/kairos/export.hpp",
+    content = [
+        "#ifndef KAIROS_EXPORT_H",
+        "#define KAIROS_EXPORT_H",
+        "",
+        "#ifdef KAIROS_STATIC_DEFINE",
+        "#  define KAIROS_API",
+        "#  define KAIROS_NO_EXPORT",
+        "#else",
+        "#  ifndef KAIROS_API",
+        "#    if defined(_WIN32)",
+        "#      ifdef kairos_EXPORTS",
+        "#        define KAIROS_API __declspec(dllexport)",
+        "#      else",
+        "#        define KAIROS_API __declspec(dllimport)",
+        "#      endif",
+        "#    else",
+        "#      define KAIROS_API __attribute__((visibility(\"default\")))",
+        "#    endif",
+        "#  endif",
+        "#  ifndef KAIROS_NO_EXPORT",
+        "#    if defined(_WIN32)",
+        "#      define KAIROS_NO_EXPORT",
+        "#    else",
+        "#      define KAIROS_NO_EXPORT __attribute__((visibility(\"hidden\")))",
+        "#    endif",
+        "#  endif",
+        "#endif",
+        "",
+        "#endif  // KAIROS_EXPORT_H",
+        "",
+    ],
+)
+
+# configure_file(include/kairos/version.hpp.in ... @ONLY), with the version from package.xml.
+expand_template(
+    name = "gen_version_hpp",
+    out = "_gen/include/kairos/version.hpp",
+    substitutions = {
+        "@PROJECT_VERSION_MAJOR@": "1",
+        "@PROJECT_VERSION_MINOR@": "0",
+        "@PROJECT_VERSION_PATCH@": "6",
+        "@PROJECT_VERSION@": "1.0.6",
+    },
+    template = "include/kairos/version.hpp.in",
+)
+
+HEADERS = [
+    "include/kairos/check.hpp",
+    "include/kairos/diagnostics.hpp",
+    "include/kairos/kairos.hpp",
+    "include/kairos/log.hpp",
+    "include/kairos/plan.hpp",
+    "include/kairos/planner.hpp",
+    "include/kairos/result.hpp",
+    "include/kairos/validate.hpp",
+]
+
+GENERATED_HEADERS = [
+    ":gen_export_hpp",
+    ":gen_version_hpp",
+]
+
+# Internal module headers (src/<module>/*.hpp). Not installed upstream; only
+# visible to the library's own sources and to the package's unit tests.
+cc_library(
+    name = "kairos_internal_headers",
+    hdrs = [
+        "src/core/budget.hpp",
+        "src/core/id.hpp",
+        "src/core/logger.hpp",
+        "src/core/memory_info.hpp",
+        "src/core/suggest.hpp",
+        "src/core/symbol_table.hpp",
+        "src/ground/datalog.hpp",
+        "src/ground/grounder.hpp",
+        "src/ground/task.hpp",
+        "src/heuristics/heuristic.hpp",
+        "src/heuristics/landmarks.hpp",
+        "src/heuristics/relaxed.hpp",
+        "src/lift/lift.hpp",
+        "src/normalize/normalizer.hpp",
+        "src/normalize/task.hpp",
+        "src/orchestrator/explain.hpp",
+        "src/orchestrator/orchestrator.hpp",
+        "src/pddl/ast.hpp",
+        "src/pddl/dialect.hpp",
+        "src/pddl/lexer.hpp",
+        "src/pddl/parser.hpp",
+        "src/pddl/printer.hpp",
+        "src/sas/invariants.hpp",
+        "src/sas/symmetry.hpp",
+        "src/sas/task.hpp",
+        "src/sas/translate.hpp",
+        "src/search/goals.hpp",
+        "src/search/novelty.hpp",
+        "src/search/search.hpp",
+        "src/semantic/analyzer.hpp",
+        "src/semantic/features.hpp",
+        "src/semantic/model.hpp",
+        "src/state/eval.hpp",
+        "src/state/packing.hpp",
+        "src/state/registry.hpp",
+        "src/state/successors.hpp",
+        "src/temporal/access.hpp",
+        "src/temporal/compress.hpp",
+        "src/temporal/durations.hpp",
+        "src/temporal/hybrid.hpp",
+        "src/temporal/profile.hpp",
+        "src/temporal/snap.hpp",
+        "src/temporal/stn.hpp",
+        "src/temporal/untimed.hpp",
+        "src/validate/validator.hpp",
+    ],
+    includes = ["src"],
+    visibility = ["//:__subpackages__"],
+)
+
+# Upstream builds each src/<module> as an object library and links all of
+# them (plus src/api) into the single public libkairos.
+cc_library(
+    name = "kairos_library",
+    srcs = [
+        "src/api/check.cpp",
+        "src/api/planner.cpp",
+        "src/api/validate.cpp",
+        "src/api/version.cpp",
+        "src/core/budget.cpp",
+        "src/core/diagnostics.cpp",
+        "src/core/log.cpp",
+        "src/core/memory_info.cpp",
+        "src/core/suggest.cpp",
+        "src/core/symbol_table.cpp",
+        "src/ground/datalog.cpp",
+        "src/ground/grounder.cpp",
+        "src/heuristics/heuristic.cpp",
+        "src/heuristics/landmarks.cpp",
+        "src/heuristics/relaxed.cpp",
+        "src/lift/lift.cpp",
+        "src/normalize/normalizer.cpp",
+        "src/orchestrator/explain.cpp",
+        "src/orchestrator/orchestrator.cpp",
+        "src/pddl/dialect.cpp",
+        "src/pddl/lexer.cpp",
+        "src/pddl/parser.cpp",
+        "src/pddl/printer.cpp",
+        "src/plan/plan.cpp",
+        "src/sas/invariants.cpp",
+        "src/sas/symmetry.cpp",
+        "src/sas/translate.cpp",
+        "src/search/goals.cpp",
+        "src/search/novelty.cpp",
+        "src/search/search.cpp",
+        "src/semantic/analyzer.cpp",
+        "src/semantic/features.cpp",
+        "src/semantic/model.cpp",
+        "src/state/eval.cpp",
+        "src/state/packing.cpp",
+        "src/state/registry.cpp",
+        "src/state/successors.cpp",
+        "src/temporal/compress.cpp",
+        "src/temporal/durations.cpp",
+        "src/temporal/hybrid.cpp",
+        "src/temporal/profile.cpp",
+        "src/temporal/snap.cpp",
+        "src/temporal/stn.cpp",
+        "src/temporal/untimed.cpp",
+        "src/validate/validator.cpp",
+    ],
+    hdrs = HEADERS + GENERATED_HEADERS,
+    implementation_deps = [":kairos_internal_headers"],
+    includes = [
+        "_gen/include",
+        "include",
+    ],
+    local_defines = ["kairos_EXPORTS"],
+)
+
+cc_shared_library(
+    name = "kairos",
+    exports_filter = ["//:__subpackages__"],
+    deps = [":kairos_library"],
+)
+
+# Example PDDL files used as test data by //tests.
+filegroup(
+    name = "example_pddls",
+    testonly = True,
+    srcs = [
+        "docs/examples/pddls/battery_domain.pddl",
+        "docs/examples/pddls/battery_problem_long.pddl",
+        "docs/examples/pddls/battery_problem_medium.pddl",
+        "docs/examples/pddls/battery_problem_simple.pddl",
+        "docs/examples/pddls/cooking_cost_domain.pddl",
+        "docs/examples/pddls/cooking_cost_problem_long.pddl",
+        "docs/examples/pddls/cooking_cost_problem_medium.pddl",
+        "docs/examples/pddls/cooking_cost_problem_simple.pddl",
+        "docs/examples/pddls/cooking_domain.pddl",
+        "docs/examples/pddls/cooking_problem_huge.pddl",
+        "docs/examples/pddls/cooking_problem_long.pddl",
+        "docs/examples/pddls/cooking_problem_simple.pddl",
+        "docs/examples/pddls/domain_charging.pddl",
+        "docs/examples/pddls/domain_simple.pddl",
+        "docs/examples/pddls/domain_simple_2.pddl",
+        "docs/examples/pddls/domain_simple_problem_1.pddl",
+        "docs/examples/pddls/domain_simple_problem_2.pddl",
+        "docs/examples/pddls/domain_simple_problem_3.pddl",
+        "docs/examples/pddls/elevator_domain.pddl",
+        "docs/examples/pddls/elevator_problem.pddl",
+        "docs/examples/pddls/factory.pddl",
+        "docs/examples/pddls/factory2.pddl",
+        "docs/examples/pddls/factory3.pddl",
+        "docs/examples/pddls/factory4.pddl",
+        "docs/examples/pddls/factory_problem_1.pddl",
+        "docs/examples/pddls/matchcellar.pddl",
+        "docs/examples/pddls/road_trip_domain.pddl",
+        "docs/examples/pddls/road_trip_problem.pddl",
+        "docs/examples/pddls/simple_example.pddl",
+        "docs/examples/pddls/simple_move_example.pddl",
+        "docs/examples/pddls/stn_test.pddl",
+        "docs/examples/pddls/suave_domain.pddl",
+        "docs/examples/pddls/suave_problem.pddl",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = [":kairos"],
+    visibility = ["//:__subpackages__"],
+)
+
+ament_index(
+    name = "ament_index",
+    executables = ["//src/cli:kairos"],
+    libraries = [":kairos"],
+    package_xml = "package.xml",
+)
+
+ament_package(
+    executables = ["//src/cli:kairos"],
+    headers = HEADERS + GENERATED_HEADERS,
+    include_prefix = "",
+    libraries = [":kairos"],
+    package_xml = "package.xml",
+    deps = [":ament_index"],
+)

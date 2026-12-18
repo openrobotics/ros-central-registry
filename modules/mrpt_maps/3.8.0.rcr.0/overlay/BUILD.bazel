@@ -36,7 +36,9 @@ license(
 DEPENDENCIES = {
     "@mrpt_graphs//:mrpt_graphs": "@mrpt_graphs//:mrpt_graphs_library",
     "@mrpt_obs//:mrpt_obs": "@mrpt_obs//:mrpt_obs_library",
+    "@rosdistro//cc:lz4": "@rosdistro//cc:lz4_library",
     "@rosdistro//cc:octomap_shared": "@rosdistro//cc:octomap",
+    "@rosdistro//cc:zstd": "@rosdistro//cc:zstd_library",
 }
 
 CC_DEPS = [
@@ -44,6 +46,54 @@ CC_DEPS = [
     "@rosdistro//cc:pybind11",
     "@rules_python//python/cc:current_py_cc_headers",
 ]
+
+# Embedded Cloudini (3rdparty/cloudini/cloudini_lib), built as a static,
+# private library linked into mrpt_maps, as upstream's
+# cmake/script_cloudini.cmake does (PCL conversions disabled).
+cc_library(
+    name = "_cloudini_lib",
+    srcs = [
+        "3rdparty/cloudini/cloudini_lib/src/chunk_writer.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/chunk_writer.hpp",
+        "3rdparty/cloudini/cloudini_lib/src/cloudini.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/codec_common.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/codec_common.hpp",
+        "3rdparty/cloudini/cloudini_lib/src/field_decoder.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/field_encoder.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/ros_msg_utils.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/v4_codec.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/v4_codec.hpp",
+        "3rdparty/cloudini/cloudini_lib/src/v5_codec.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/v5_codec.hpp",
+        "3rdparty/cloudini/cloudini_lib/src/v6_codec.cpp",
+        "3rdparty/cloudini/cloudini_lib/src/v6_codec.hpp",
+    ],
+    hdrs = [
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/basic_types.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/cloudini.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/contrib/ankerl/stl.h",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/contrib/ankerl/unordered_dense.h",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/contrib/nanocdr.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/contrib/span.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/encoding_utils.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/field_decoder.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/field_encoder.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/intrinsics.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/ros_message_definitions.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/ros_msg_utils.hpp",
+        "3rdparty/cloudini/cloudini_lib/include/cloudini_lib/yaml_parser.hpp",
+    ],
+    copts = ["-O3"] + select({
+        "@platforms//cpu:x86_64": ["-msse4.1"],
+        "//conditions:default": [],
+    }),
+    includes = ["3rdparty/cloudini/cloudini_lib/include"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "@rosdistro//cc:lz4_library",
+        "@rosdistro//cc:zstd_library",
+    ],
+)
 
 cc_library(
     name = "mrpt_maps_library",
@@ -80,6 +130,10 @@ cc_library(
         "src/maps/CVoxelMapOccupancyBase.cpp",
         "src/maps/CVoxelMapRGB.cpp",
         "src/maps/CWirelessPowerGridMap2D.cpp",
+        "src/maps/cloudini_codec.cpp",
+        "src/maps/cloudini_codec.h",
+        "src/maps/points_cloudini_io.cpp",
+        "src/maps/points_cloudini_io.h",
         "src/obs/CObservationPointCloud.cpp",
         "src/obs/customizable_obs_viz.cpp",
         "src/registerAllClasses.cpp",
@@ -139,8 +193,8 @@ cc_library(
         "include",
         "src",
     ],
-    local_defines = ros_local_defines(),
-    deps = DEPENDENCIES.values() + CC_DEPS,
+    local_defines = ros_local_defines() + ["MRPT_MAPS_HAS_CLOUDINI=1"],
+    deps = DEPENDENCIES.values() + CC_DEPS + [":_cloudini_lib"],
 )
 
 cc_shared_library(
@@ -242,8 +296,8 @@ ament_index(
     package_xml = "package.xml",
     sonames = {
         "mrpt_maps": [
-            "libmrpt_maps.so.3.3",
-            "libmrpt_maps.so.3.3.1",
+            "libmrpt_maps.so.3.8",
+            "libmrpt_maps.so.3.8.0",
         ],
     },
     deps = [

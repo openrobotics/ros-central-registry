@@ -72,6 +72,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -125,6 +126,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -151,6 +153,30 @@ cc_library(
     deps = DEPENDENCIES.values() + CC_DEPS,
 )
 
+# Mirrors upstream's configure_file() that embeds src/btcpp4_schematron.sch
+# as a C++ string constant in schematron_template.gen.h.
+genrule(
+    name = "schematron_template_gen",
+    srcs = [
+        "src/btcpp4_schematron.sch",
+        "src/schematron_template.h.in",
+    ],
+    outs = ["generated/schematron_template.gen.h"],
+    cmd = "awk -v f=$(location src/btcpp4_schematron.sch) " +
+          "'{ i = index($$0, \"@BTCPP_SCHEMATRON_TEMPLATE@\"); " +
+          "if (i) { printf \"%s\", substr($$0, 1, i - 1); " +
+          "while ((getline l < f) > 0) print l; " +
+          "print substr($$0, i + 27) } else print }' " +
+          "$(location src/schematron_template.h.in) > $@",
+)
+
+cc_library(
+    name = "schematron_template",
+    hdrs = [":generated/schematron_template.gen.h"],
+    includes = ["generated"],
+    visibility = ["//visibility:private"],
+)
+
 cc_library(
     name = "behaviortree_cpp_library",
     srcs = [
@@ -165,6 +191,7 @@ cc_library(
         "src/condition_node.cpp",
         "src/control_node.cpp",
         "src/controls/fallback_node.cpp",
+        "src/controls/finally_node.cpp",
         "src/controls/if_then_else_node.cpp",
         "src/controls/parallel_all_node.cpp",
         "src/controls/parallel_node.cpp",
@@ -229,6 +256,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -282,6 +310,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -290,6 +319,11 @@ cc_library(
         "sample_nodes/dummy_nodes.h",
         "sample_nodes/movebase_node.h",
     ],
+    # Upstream builds with CMAKE_CXX_STANDARD 17, where contrib/expected.hpp
+    # uses its own nonstd::expected. Under this toolchain's newer -std it would
+    # alias std::expected instead (different what() messages and ABI), so pin
+    # the upstream implementation for this library and all its consumers.
+    defines = ["nsel_CONFIG_SELECT_EXPECTED=nsel_EXPECTED_NONSTD"],
     includes = [
         "3rdparty/cppzmq",
         "3rdparty/flatbuffers",
@@ -302,11 +336,14 @@ cc_library(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "USING_ROS2",
         "_FILE_OFFSET_BITS=64",
     ],
-    deps = DEPENDENCIES.values() + CC_DEPS + [":minitrace_library"],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":minitrace_library",
+        ":schematron_template",
+    ],
 )
 
 cc_shared_library(
@@ -354,6 +391,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -407,6 +445,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -427,7 +466,7 @@ cc_library(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "USING_ROS2",
     ],
     deps = DEPENDENCIES.values() + CC_DEPS,
@@ -467,6 +506,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -520,6 +560,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -540,7 +581,7 @@ cc_library(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "BT_PLUGIN_EXPORT",
         "USING_ROS2",
     ],
@@ -588,6 +629,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -641,6 +683,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -661,7 +704,7 @@ cc_library(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "BT_PLUGIN_EXPORT",
         "USING_ROS2",
     ],
@@ -709,6 +752,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -762,6 +806,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -782,7 +827,7 @@ cc_library(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "BT_PLUGIN_EXPORT",
         "USING_ROS2",
     ],
@@ -830,6 +875,7 @@ cc_library(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -883,6 +929,7 @@ cc_library(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -903,7 +950,7 @@ cc_library(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "BT_PLUGIN_EXPORT",
         "USING_ROS2",
     ],
@@ -943,7 +990,7 @@ cc_binary(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "USING_ROS2",
     ],
     deps = DEPENDENCIES.values() + CC_DEPS + [":behaviortree_cpp_library"],
@@ -965,7 +1012,51 @@ cc_binary(
         "tests/include",
     ],
     local_defines = ros_local_defines() + [
-        'BTCPP_LIBRARY_VERSION=\\"4.10.0\\"',
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
+        "USING_ROS2",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [":behaviortree_cpp_library"],
+)
+
+cc_binary(
+    name = "bt4_generate_xsd",
+    srcs = ["tools/generate_xsd.cpp"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "3rdparty/cppzmq",
+        "3rdparty/flatbuffers",
+        "3rdparty/minicoro",
+        "3rdparty/minitrace",
+        "include",
+        "include/behaviortree_cpp",
+        "sample_nodes",
+        "tests",
+        "tests/include",
+    ],
+    local_defines = ros_local_defines() + [
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
+        "USING_ROS2",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [":behaviortree_cpp_library"],
+)
+
+cc_binary(
+    name = "bt4_generate_schematron",
+    srcs = ["tools/generate_schematron.cpp"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "3rdparty/cppzmq",
+        "3rdparty/flatbuffers",
+        "3rdparty/minicoro",
+        "3rdparty/minitrace",
+        "include",
+        "include/behaviortree_cpp",
+        "sample_nodes",
+        "tests",
+        "tests/include",
+    ],
+    local_defines = ros_local_defines() + [
+        'BTCPP_LIBRARY_VERSION=\\"4.11.1\\"',
         "USING_ROS2",
     ],
     deps = DEPENDENCIES.values() + CC_DEPS + [":behaviortree_cpp_library"],
@@ -1039,6 +1130,7 @@ ament_package(
         "include/behaviortree_cpp/contrib/magic_enum.hpp",
         "include/behaviortree_cpp/control_node.h",
         "include/behaviortree_cpp/controls/fallback_node.h",
+        "include/behaviortree_cpp/controls/finally_node.h",
         "include/behaviortree_cpp/controls/if_then_else_node.h",
         "include/behaviortree_cpp/controls/manual_node.h",
         "include/behaviortree_cpp/controls/parallel_all_node.h",
@@ -1093,6 +1185,7 @@ ament_package(
         "include/behaviortree_cpp/utils/signal.h",
         "include/behaviortree_cpp/utils/simple_string.hpp",
         "include/behaviortree_cpp/utils/strcat.hpp",
+        "include/behaviortree_cpp/utils/thread_safe_signal.h",
         "include/behaviortree_cpp/utils/timer_queue.h",
         "include/behaviortree_cpp/utils/wakeup_signal.hpp",
         "include/behaviortree_cpp/utils/wildcards.hpp",
@@ -1102,6 +1195,8 @@ ament_package(
     libraries = [":behaviortree_cpp"],
     package_xml = "package.xml",
     programs = [
+        ":bt4_generate_schematron",
+        ":bt4_generate_xsd",
         ":bt4_nodes_model",
         ":bt4_plugin_manifest",
     ],

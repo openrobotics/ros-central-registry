@@ -1,0 +1,89 @@
+--- a/test/rrbot/rrbot_system.cpp
++++ b/test/rrbot/rrbot_system.cpp
+@@ -29,12 +29,16 @@
+ hardware_interface::CallbackReturn RRBotSystem::on_init(
+   const hardware_interface::HardwareComponentInterfaceParams & params)
+ {
+-  info_ = params.hardware_info;
++  if (hardware_interface::SystemInterface::on_init(params) != CallbackReturn::SUCCESS) {
++    return CallbackReturn::ERROR;
++  }
+ #else
+ hardware_interface::CallbackReturn RRBotSystem::on_init(
+   const hardware_interface::HardwareInfo & info)
+ {
+-  info_ = info;
++  if (hardware_interface::SystemInterface::on_init(info) != CallbackReturn::SUCCESS) {
++    return CallbackReturn::ERROR;
++  }
+ #endif
+   position_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+   velocity_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+@@ -93,44 +97,43 @@
+   return CallbackReturn::SUCCESS;
+ }
+ 
+-std::vector<hardware_interface::StateInterface>
+-RRBotSystem::export_state_interfaces()
++std::vector<hardware_interface::InterfaceDescription>
++RRBotSystem::export_unlisted_state_interface_descriptions()
+ {
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++  std::vector<hardware_interface::InterfaceDescription> descriptions;
+   for (uint i = 0; i < info_.joints.size(); i++) {
+-    state_interfaces.emplace_back(
+-      hardware_interface::StateInterface(
+-        info_.joints[i].name, hardware_interface::HW_IF_POSITION, &position_states_[i]));
+-
+-    state_interfaces.emplace_back(
+-      hardware_interface::StateInterface(
+-        info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &velocity_states_[i]));
++    hardware_interface::InterfaceInfo vel_info;
++    vel_info.name = hardware_interface::HW_IF_VELOCITY;
++    vel_info.data_type = "double";
++    descriptions.emplace_back(info_.joints[i].name, vel_info);
+   }
+-  return state_interfaces;
++  return descriptions;
+ }
+-
+-std::vector<hardware_interface::CommandInterface>
+-RRBotSystem::export_command_interfaces()
+-{
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
+-  for (uint i = 0; i < info_.joints.size(); i++) {
+-    command_interfaces.emplace_back(
+-      hardware_interface::CommandInterface(
+-        info_.joints[i].name, hardware_interface::HW_IF_POSITION, &position_commands_[i]));
+-  }
+-  return command_interfaces;
+-}
+-
+ 
+ hardware_interface::return_type RRBotSystem::read(
+   const rclcpp::Time & /*time*/,
+   const rclcpp::Duration & /*period*/)
+ {
+   for (uint i = 0; i < position_states_.size(); i++) {
++    const auto pos_if = info_.joints[i].name + "/" + hardware_interface::HW_IF_POSITION;
++    const auto vel_if = info_.joints[i].name + "/" + hardware_interface::HW_IF_VELOCITY;
++    if (has_command(pos_if)) {
++      const double cmd = get_command<double>(pos_if);
++      if (!std::isnan(cmd)) {
++        position_commands_[i] = cmd;
++      }
++    }
+     position_states_[i] = position_commands_[i];
+ 
+     /// @todo emulate some velocity here?
+     velocity_states_[i] = 0.0;
++
++    if (has_state(pos_if)) {
++      set_state(pos_if, position_states_[i]);
++    }
++    if (has_state(vel_if)) {
++      set_state(vel_if, velocity_states_[i]);
++    }
+   }
+   return hardware_interface::return_type::OK;
+ }

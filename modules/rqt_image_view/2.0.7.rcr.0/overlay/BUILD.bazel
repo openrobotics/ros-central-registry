@@ -15,7 +15,7 @@
 load("@qt//:qt.bzl", "qt_cc_library", "qt_ui_library")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package", "register_ament_files")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_shared_library")
+load("@rules_cc//cc:defs.bzl", "cc_shared_library", "cc_test")
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_python//python:defs.bzl", "py_binary")
 
@@ -34,9 +34,11 @@ license(
 
 ### LIBRARIES
 
+# Installed headers (upstream installs include/ excluding detail/).
 HEADERS = [
     "include/rqt_image_view/image_view.h",
     "include/rqt_image_view/image_view.hpp",
+    "include/rqt_image_view/linear_to_srgb.hpp",
     "include/rqt_image_view/ratio_layouted_frame.h",
     "include/rqt_image_view/ratio_layouted_frame.hpp",
 ]
@@ -69,15 +71,16 @@ qt_ui_library(
 qt_cc_library(
     name = "rqt_image_view_library",
     srcs = [
+        "src/rqt_image_view/detail/framerate_estimator.cpp",
+        "src/rqt_image_view/detail/pixel_format.cpp",
+        "src/rqt_image_view/detail/pixel_mapping.cpp",
         "src/rqt_image_view/image_view.cpp",
         "src/rqt_image_view/ratio_layouted_frame.cpp",
     ],
-    hdrs = [
-        "include/rqt_image_view/image_view.hpp",
-        "include/rqt_image_view/ratio_layouted_frame.hpp",
-    ] + [
-        "include/rqt_image_view/image_view.h",
-        "include/rqt_image_view/ratio_layouted_frame.h",
+    hdrs = HEADERS + [
+        "include/rqt_image_view/detail/framerate_estimator.hpp",
+        "include/rqt_image_view/detail/pixel_format.hpp",
+        "include/rqt_image_view/detail/pixel_mapping.hpp",
     ],
     includes = [
         ".",
@@ -114,6 +117,50 @@ collect_transitive_dynamic_deps(
     ],
     visibility = ["//visibility:private"],
 )
+
+### TESTS
+
+TEST_DEPENDENCIES = DEPENDENCIES | {
+    ":rqt_image_view": ":rqt_image_view_library",
+}
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps_test",
+    dynamic_deps = TEST_DEPENDENCIES.keys() + [
+        "@qtbase//:widgets_shared",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+cc_test(
+    name = "test_linear_to_srgb",
+    srcs = ["test/test_linear_to_srgb.cpp"],
+    data = [":ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps_test"],
+    local_defines = ros_local_defines(),
+    deps = [
+        ":rqt_image_view_library",
+        "@rosdistro//cc:googletest",
+        "@rosdistro//cc:opencv_library",
+    ],
+)
+
+[
+    cc_test(
+        name = "test_{}".format(suite),
+        srcs = ["test/test_{}.cpp".format(suite)],
+        data = [":ament_index"],
+        dynamic_deps = [":transitive_dynamic_deps_test"],
+        local_defines = ros_local_defines(),
+        deps = TEST_DEPENDENCIES.values() + [
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for suite in [
+        "pixel_format",
+        "pixel_mapping",
+    ]
+]
 
 ### DATA
 

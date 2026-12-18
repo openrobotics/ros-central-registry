@@ -16,7 +16,7 @@ load("@launch_ros//:defs.bzl", "launch_ros_binary")
 load("@rclcpp_components//:defs.bzl", "rclcpp_components_register_node")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library", "cc_test")
 load("@rules_license//rules:license.bzl", "license")
 
 package(
@@ -46,11 +46,27 @@ DEPENDENCIES = {
     "@tf2_ros//:tf2_ros": "@tf2_ros//:tf2_ros_library",
 }
 
+HEADERS = [
+    "include/mrpt_pointcloud_pipeline/ObstacleConfirmation.h",
+    "include/mrpt_pointcloud_pipeline/ObstacleMemory.h",
+    "include/mrpt_pointcloud_pipeline/mrpt_pointcloud_pipeline_node.h",
+]
+
 cc_library(
     name = "mrpt_pointcloud_pipeline_headers",
-    hdrs = ["include/mrpt_pointcloud_pipeline/mrpt_pointcloud_pipeline_node.h"],
+    hdrs = HEADERS,
     includes = ["include"],
     deps = DEPENDENCIES.values(),
+)
+
+cc_library(
+    name = "mrpt_pointcloud_pipeline_obstacles",
+    srcs = [
+        "src/ObstacleConfirmation.cpp",
+        "src/ObstacleMemory.cpp",
+    ],
+    local_defines = ros_local_defines(),
+    deps = [":mrpt_pointcloud_pipeline_headers"],
 )
 
 ### COMPONENT
@@ -59,7 +75,10 @@ cc_library(
     name = "mrpt_pointcloud_pipeline_component_library",
     srcs = ["src/mrpt_pointcloud_pipeline_component.cpp"],
     local_defines = ros_local_defines(),
-    deps = [":mrpt_pointcloud_pipeline_headers"],
+    deps = [
+        ":mrpt_pointcloud_pipeline_headers",
+        ":mrpt_pointcloud_pipeline_obstacles",
+    ],
     alwayslink = True,
 )
 
@@ -100,6 +119,61 @@ cc_binary(
     deps = [
         ":mrpt_pointcloud_pipeline_component_source",
         ":mrpt_pointcloud_pipeline_headers",
+        ":mrpt_pointcloud_pipeline_obstacles",
+    ],
+)
+
+### TESTS
+
+cc_test(
+    name = "test_obstacle_memory",
+    srcs = [
+        "src/ObstacleMemory.cpp",
+        "test/test_obstacle_memory.cpp",
+    ],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        ":mrpt_pointcloud_pipeline_headers",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "test_obstacle_confirmation",
+    srcs = [
+        "src/ObstacleConfirmation.cpp",
+        "test/test_obstacle_confirmation.cpp",
+    ],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        ":mrpt_pointcloud_pipeline_headers",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "test_pose_at_stamp",
+    srcs = [
+        "src/ObstacleConfirmation.cpp",
+        "src/ObstacleMemory.cpp",
+        "src/mrpt_pointcloud_pipeline_component.cpp",
+        "test/test_pose_at_stamp.cpp",
+    ],
+    data = [
+        "params/point-cloud-pipeline.yaml",
+        ":ament_index_local",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + [
+        'TEST_PIPELINE_YAML=\\"$(rootpath params/point-cloud-pipeline.yaml)\\"',
+    ],
+    deps = [
+        ":mrpt_pointcloud_pipeline_headers",
+        "@rosdistro//cc:googletest",
     ],
 )
 
@@ -153,7 +227,7 @@ ament_package(
         ":mrpt_pointcloud_pipeline_composable",
         ":mrpt_pointcloud_pipeline_node",
     ],
-    headers = ["include/mrpt_pointcloud_pipeline/mrpt_pointcloud_pipeline_node.h"],
+    headers = HEADERS,
     include_prefix = "",
     libraries = [":mrpt_pointcloud_pipeline_component"],
     package_xml = "package.xml",

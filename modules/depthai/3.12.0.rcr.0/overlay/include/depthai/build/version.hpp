@@ -8,9 +8,9 @@ namespace dai
 {
 namespace build
 {
-    constexpr static const char* VERSION = "3.10.0";
+    constexpr static const char* VERSION = "3.12.0";
     constexpr static const int VERSION_MAJOR = 3;
-    constexpr static const int VERSION_MINOR = 10;
+    constexpr static const int VERSION_MINOR = 12;
     constexpr static const int VERSION_PATCH = 0;
     constexpr static const char* PRE_RELEASE_TYPE = "";
     constexpr static const int PRE_RELEASE_VERSION = 0;
@@ -19,9 +19,9 @@ namespace build
     constexpr static const char* COMMIT_DATETIME = "2026-09-07 12:58:34 +0200";
     constexpr static const char* BUILD_DATETIME = "2026-10-12 18:21:37 +0000";
 
-    constexpr static const char* DEVICE_VERSION = "40f5e0b83ee8148d5871e08a74521f05ee0760cd";
+    constexpr static const char* DEVICE_VERSION = "711e3afb3414982d4d41b2a762f426c2348f6ac8";
     constexpr static const char* BOOTLOADER_VERSION = "0.0.29";
     constexpr static const char* DEVICE_RVC3_VERSION = "0.0.1+462021e2f146d868dfe59cdf9230c3b733bef115";
-    constexpr static const char* DEVICE_RVC4_VERSION = "0.0.1+71b86d25a6d031b508784bd12d98b4623d613afa";
+    constexpr static const char* DEVICE_RVC4_VERSION = "0.0.1+280e85c74c5f8bc7507d5e3d666fca3e58a8e1f7";
 } // namespace build
 } // namespace dai

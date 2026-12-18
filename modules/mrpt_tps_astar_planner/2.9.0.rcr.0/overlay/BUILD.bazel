@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rclcpp_components//:defs.bzl", "rclcpp_components_register_node")
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library", "cc_test")
 load("@rules_license//rules:license.bzl", "license")
 
 package(
@@ -47,7 +48,8 @@ DEPENDENCIES = {
     "@mrpt_viz//:mrpt_viz": "@mrpt_viz//:mrpt_viz_library",
     "@nav_msgs//:cc_shared": "@nav_msgs//:cc",
     "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
-    "@rclcpp_components//:component_manager": "@rclcpp_components//:component_manager_library",
+    "@rclcpp_action//:rclcpp_action": "@rclcpp_action//:rclcpp_action_library",
+    "@rclcpp_components//:rclcpp_components": "@rclcpp_components//:rclcpp_components_library",
     "@rosdistro//cc:console_bridge": "@rosdistro//cc:console_bridge_library",
     "@rosdistro//cc:orocos-kdl": "@rosdistro//cc:orocos-kdl_library",
     "@rosdistro//cc:tinyxml2": "@rosdistro//cc:tinyxml2_library",
@@ -67,36 +69,113 @@ CC_DEPS = [
     "@rosdistro//cc:eigen",
 ]
 
+HEADERS = [
+    "include/mrpt_tps_astar_planner/goal_frame.hpp",
+    "include/mrpt_tps_astar_planner/mrpt_tps_astar_planner_node.hpp",
+    "include/mrpt_tps_astar_planner/navigation_status.hpp",
+    "include/mrpt_tps_astar_planner/obstacle_regions.hpp",
+    "include/mrpt_tps_astar_planner/path_validation.hpp",
+]
+
+cc_library(
+    name = "mrpt_tps_astar_planner_headers",
+    hdrs = HEADERS,
+    includes = ["include"],
+    deps = DEPENDENCIES.values() + CC_DEPS,
+)
+
+### COMPONENT
+
+cc_library(
+    name = "mrpt_tps_astar_planner_component_library",
+    srcs = [
+        "src/goal_frame.cpp",
+        "src/goal_manager.cpp",
+        "src/mrpt_tps_astar_planner_component.cpp",
+        "src/navigation_status.cpp",
+        "src/obstacle_regions.cpp",
+    ],
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
+    deps = [":mrpt_tps_astar_planner_headers"],
+    alwayslink = True,
+)
+
+cc_shared_library(
+    name = "mrpt_tps_astar_planner_component",
+    dynamic_deps = DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    deps = [":mrpt_tps_astar_planner_component_library"],
+)
+
+rclcpp_components_register_node(
+    name = "mrpt_tps_astar_planner_composable",
+    component = ":mrpt_tps_astar_planner_component",
+    data = [":ament_index_local"],
+    node_name = "mrpt_tps_astar_planner_composable",
+    plugin = "mrpt_tps_astar_planner::TPS_Astar_Planner_Node",
+)
+
+### EXECUTABLE
+
 collect_transitive_dynamic_deps(
     name = "transitive_dynamic_deps",
-    dynamic_deps = DEPENDENCIES.keys(),
+    dynamic_deps = DEPENDENCIES.keys() + [":mrpt_tps_astar_planner_component"],
 )
 
 cc_binary(
     name = "mrpt_tps_astar_planner_node",
-    srcs = ["src/mrpt_tps_astar_planner_node.cpp"],
-    copts = [
-        "-Wno-missing-template-arg-list-after-template-kw",
-    ],
+    srcs = ["src/main.cpp"],
     data = [
         ":ament_index_local",
     ],
     dynamic_deps = [":transitive_dynamic_deps"],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS,
+    local_defines = ros_local_defines(),
+    deps = [":mrpt_tps_astar_planner_component_library"],
 )
+
+### TESTS (test_node_goal_frame is not ported: it needs the absolute source
+### path of configs/ via MRPT_TPS_ASTAR_PLANNER_CONFIGS_DIR)
+
+[
+    cc_test(
+        name = test_name,
+        srcs = ["test/" + test_name + ".cpp"] + extra_srcs,
+        copts = [
+            "-Wno-missing-template-arg-list-after-template-kw",
+        ],
+        data = [":ament_index_local"],
+        dynamic_deps = [":transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = [
+            ":mrpt_tps_astar_planner_headers",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for test_name, extra_srcs in {
+        "test_goal_frame": ["src/goal_frame.cpp"],
+        "test_navigation_status": ["src/navigation_status.cpp"],
+        "test_obstacle_regions": ["src/obstacle_regions.cpp"],
+        "test_path_validation": [],
+    }.items()
+]
+
+### PACKAGING
 
 ament_index(
     name = "ament_index_local",
+    components = [":mrpt_tps_astar_planner_composable_record"],
     data = [
         "configs/ini/barn-pf-localization.ini",
         "configs/ini/ptgs_jackal.ini",
         "configs/params/costmap-obstacles.yaml",
         "configs/params/costmap-prefer-waypoints.yaml",
-        "configs/params/nav-engine-params.yaml",
         "configs/params/planner-params.yaml",
         "//launch:launch_files",
     ],
+    libraries = [":mrpt_tps_astar_planner_component"],
     package_xml = "package.xml",
     deps = [
         "@ament_cmake//:ament_index",
@@ -120,6 +199,7 @@ ament_index(
         "@mrpt_viz//:ament_index",
         "@nav_msgs//:ament_index",
         "@rclcpp//:ament_index",
+        "@rclcpp_action//:ament_index",
         "@rclcpp_components//:ament_index",
         "@sensor_msgs//:ament_index",
         "@std_msgs//:ament_index",
@@ -132,18 +212,20 @@ ament_index(
 
 ament_index(
     name = "ament_index",
+    components = [":mrpt_tps_astar_planner_composable_record"],
     data = [
         "configs/ini/barn-pf-localization.ini",
         "configs/ini/ptgs_jackal.ini",
         "configs/params/costmap-obstacles.yaml",
         "configs/params/costmap-prefer-waypoints.yaml",
-        "configs/params/nav-engine-params.yaml",
         "configs/params/planner-params.yaml",
         "//launch:launch_files",
     ],
     executables = [
+        ":mrpt_tps_astar_planner_composable",
         ":mrpt_tps_astar_planner_node",
     ],
+    libraries = [":mrpt_tps_astar_planner_component"],
     package_xml = "package.xml",
     deps = [
         "@ament_cmake//:ament_index",
@@ -167,6 +249,7 @@ ament_index(
         "@mrpt_viz//:ament_index",
         "@nav_msgs//:ament_index",
         "@rclcpp//:ament_index",
+        "@rclcpp_action//:ament_index",
         "@rclcpp_components//:ament_index",
         "@sensor_msgs//:ament_index",
         "@std_msgs//:ament_index",
@@ -182,9 +265,14 @@ ament_package(
     cmake_export_include_directories = False,
     cmake_export_libraries = False,
     cmake_export_targets = False,
+    components = [":mrpt_tps_astar_planner_composable_record"],
     executables = [
+        ":mrpt_tps_astar_planner_composable",
         ":mrpt_tps_astar_planner_node",
     ],
+    headers = HEADERS,
+    include_prefix = "",
+    libraries = [":mrpt_tps_astar_planner_component"],
     package_xml = "package.xml",
     deps = [":ament_index"] + [
         "@ament_cmake//:ament_package",
@@ -208,6 +296,7 @@ ament_package(
         "@mrpt_viz//:ament_package",
         "@nav_msgs//:ament_package",
         "@rclcpp//:ament_package",
+        "@rclcpp_action//:ament_package",
         "@rclcpp_components//:ament_package",
         "@sensor_msgs//:ament_package",
         "@std_msgs//:ament_package",

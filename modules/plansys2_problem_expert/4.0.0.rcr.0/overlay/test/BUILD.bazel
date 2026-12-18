@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rosdistro//cc:defs.bzl", "ros_local_defines")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
 load("@rules_cc//cc:defs.bzl", "cc_test")
 
 package(
@@ -20,68 +20,171 @@ package(
     default_visibility = ["//visibility:public"],
 )
 
-DEPENDENCIES = {
-    "@ament_index_cpp//:ament_index_cpp": "@ament_index_cpp//:ament_index_cpp_library",
-    "@lifecycle_msgs//:cc_shared": "@lifecycle_msgs//:cc",
-    "@plansys2_domain_expert//:plansys2_domain_expert": "@plansys2_domain_expert//:plansys2_domain_expert_library",
-    "@plansys2_msgs//:cc_shared": "@plansys2_msgs//:cc",
-    "@plansys2_pddl_parser//:plansys2_pddl_parser": "@plansys2_pddl_parser//:plansys2_pddl_parser_library",
-    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
-    "@rclcpp_lifecycle//:rclcpp_lifecycle": "@rclcpp_lifecycle//:rclcpp_lifecycle_library",
-    "@std_msgs//:cc_shared": "@std_msgs//:cc",
-}
-
-CC_DEPS = [
-    "@rclcpp//:node_wrapper",
-    "@rclcpp//:type_adapter",
-]
-
-exports_files([
-    "CMakeLists.txt",
-    "pddl/domain_charging.pddl",
-    "pddl/domain_exists.pddl",
-    "pddl/domain_simple.pddl",
-    "pddl/domain_simple_constants.pddl",
-    "pddl/domain_simple_derived.pddl",
-    "pddl/problem_charging.pddl",
-    "pddl/problem_empty_domain.pddl",
-    "pddl/problem_simple_1.pddl",
-    "pddl/problem_simple_constants_1.pddl",
-    "pddl/problem_simple_constants_2.pddl",
-    "pddl/problem_unexpected_syntax.pddl",
-    "unit/CMakeLists.txt",
-    "unit/problem_expert_node_test.cpp",
-    "unit/problem_expert_test.cpp",
-    "unit/utils_test.cpp",
-])
-
-cc_test(
-    name = "problem_expert_node_test",
-    srcs = ["unit/problem_expert_node_test.cpp"],
-    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
-    data = ["//:ament_index_local"] + [
-        "CMakeLists.txt",
+filegroup(
+    name = "pddl_files",
+    srcs = [
         "pddl/domain_charging.pddl",
+        "pddl/domain_deep_types.pddl",
         "pddl/domain_exists.pddl",
+        "pddl/domain_quantifiers.pddl",
         "pddl/domain_simple.pddl",
         "pddl/domain_simple_constants.pddl",
         "pddl/domain_simple_derived.pddl",
+        "pddl/domain_simple_v2_extra_requirement.pddl",
+        "pddl/domain_simple_v3_removed_predicate.pddl",
+        "pddl/domain_simple_v4_removed_function.pddl",
+        "pddl/domain_simple_v5_removed_type.pddl",
+        "pddl/domain_totally_different.pddl",
+        "pddl/domain_when.pddl",
         "pddl/problem_charging.pddl",
         "pddl/problem_empty_domain.pddl",
+        "pddl/problem_malformed_truncated.pddl",
+        "pddl/problem_quantifiers.pddl",
         "pddl/problem_simple_1.pddl",
         "pddl/problem_simple_constants_1.pddl",
         "pddl/problem_simple_constants_2.pddl",
         "pddl/problem_unexpected_syntax.pddl",
-        "unit/CMakeLists.txt",
     ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["unit"],
-    local_defines = ros_local_defines() + [
-        "GTEST_HAS_PTHREAD=1",
-        "PLUGINLIB__DISABLE_BOOST_FUNCTIONS",
+)
+
+TEST_DEPENDENCIES = {
+    "//:plansys2_problem_expert": "//:plansys2_problem_expert_library",
+    "@kairos//:kairos": "@kairos//:kairos_library",
+    "@ament_index_cpp//:ament_index_cpp": "@ament_index_cpp//:ament_index_cpp_library",
+}
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = TEST_DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+cc_test(
+    name = "utils_test",
+    srcs = ["unit/utils_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
     ],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:plansys2_problem_expert_library",
+)
+
+cc_test(
+    name = "client_no_answer_test",
+    timeout = "long",
+    srcs = ["unit/client_no_answer_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "check_in_expert_test",
+    srcs = ["unit/check_in_expert_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "domain_change_test",
+    srcs = ["unit/domain_change_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "effect_undo_test",
+    srcs = ["unit/effect_undo_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "derived_test",
+    srcs = ["unit/derived_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "constraints_test",
+    srcs = ["unit/constraints_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "object_fluents_test",
+    srcs = ["unit/object_fluents_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "dynamics_test",
+    srcs = ["unit/dynamics_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "timed_facts_test",
+    srcs = ["unit/timed_facts_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
         "@rosdistro//cc:bazel_test_helper",
         "@rosdistro//cc:googletest",
     ],
@@ -91,61 +194,106 @@ cc_test(
     name = "problem_expert_test",
     srcs = ["unit/problem_expert_test.cpp"],
     copts = ["-Wno-missing-template-arg-list-after-template-kw"],
-    data = ["//:ament_index_local"] + [
-        "CMakeLists.txt",
-        "pddl/domain_charging.pddl",
-        "pddl/domain_exists.pddl",
-        "pddl/domain_simple.pddl",
-        "pddl/domain_simple_constants.pddl",
-        "pddl/domain_simple_derived.pddl",
-        "pddl/problem_charging.pddl",
-        "pddl/problem_empty_domain.pddl",
-        "pddl/problem_simple_1.pddl",
-        "pddl/problem_simple_constants_1.pddl",
-        "pddl/problem_simple_constants_2.pddl",
-        "pddl/problem_unexpected_syntax.pddl",
-        "unit/CMakeLists.txt",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["unit"],
-    local_defines = ros_local_defines() + [
-        "GTEST_HAS_PTHREAD=1",
-        "PLUGINLIB__DISABLE_BOOST_FUNCTIONS",
-    ],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:plansys2_problem_expert_library",
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
         "@rosdistro//cc:bazel_test_helper",
         "@rosdistro//cc:googletest",
     ],
 )
 
 cc_test(
-    name = "utils_test",
-    srcs = ["unit/utils_test.cpp"],
+    name = "problem_expert_node_test",
+    srcs = ["unit/problem_expert_node_test.cpp"],
     copts = ["-Wno-missing-template-arg-list-after-template-kw"],
-    data = ["//:ament_index_local"] + [
-        "CMakeLists.txt",
-        "pddl/domain_charging.pddl",
-        "pddl/domain_exists.pddl",
-        "pddl/domain_simple.pddl",
-        "pddl/domain_simple_constants.pddl",
-        "pddl/domain_simple_derived.pddl",
-        "pddl/problem_charging.pddl",
-        "pddl/problem_empty_domain.pddl",
-        "pddl/problem_simple_1.pddl",
-        "pddl/problem_simple_constants_1.pddl",
-        "pddl/problem_simple_constants_2.pddl",
-        "pddl/problem_unexpected_syntax.pddl",
-        "unit/CMakeLists.txt",
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
     ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["unit"],
-    local_defines = ros_local_defines() + [
-        "GTEST_HAS_PTHREAD=1",
-        "PLUGINLIB__DISABLE_BOOST_FUNCTIONS",
+)
+
+cc_test(
+    name = "quantifier_test",
+    srcs = ["unit/quantifier_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
     ],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:plansys2_problem_expert_library",
+)
+
+cc_test(
+    name = "problem_expert_misc_test",
+    srcs = ["unit/problem_expert_misc_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "problem_expert_state_test",
+    timeout = "moderate",
+    srcs = ["unit/problem_expert_state_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "malformed_pddl_test",
+    srcs = ["unit/malformed_pddl_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "tree_node_ids_test",
+    srcs = ["unit/tree_node_ids_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = ["//:ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
+        "@rosdistro//cc:bazel_test_helper",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+cc_test(
+    name = "bank_roundtrip_test",
+    timeout = "moderate",
+    srcs = ["unit/bank_roundtrip_test.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    data = [
+        "//:ament_index_local",
+        "@plansys2_pddl_parser//:ament_index",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["PLUGINLIB__DISABLE_BOOST_FUNCTIONS"],
+    deps = TEST_DEPENDENCIES.values() + [
         "@rosdistro//cc:bazel_test_helper",
         "@rosdistro//cc:googletest",
     ],

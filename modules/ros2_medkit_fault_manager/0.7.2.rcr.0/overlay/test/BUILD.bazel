@@ -14,324 +14,120 @@
 
 load("@launch_testing_ros//:defs.bzl", "launch_ros_test")
 load("@rosdistro//cc:defs.bzl", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rosdistro//python:defs.bzl", "py_pytest")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 package(
     default_applicable_licenses = ["//:package_license"],
     default_visibility = ["//visibility:public"],
 )
 
-DEPENDENCIES = {
-    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
-    "@ros2_medkit_msgs//:cc_shared": "@ros2_medkit_msgs//:cc",
-    "@ros2_medkit_serialization//:ros2_medkit_serialization": "@ros2_medkit_serialization//:ros2_medkit_serialization_library",
-    "@rosbag2_cpp//:rosbag2_cpp": "@rosbag2_cpp//:rosbag2_cpp_library",
-    "@rosbag2_storage//:rosbag2_storage": "@rosbag2_storage//:rosbag2_storage_library",
-    "@rosdistro//cc:console_bridge": "@rosdistro//cc:console_bridge_library",
-    "@rosdistro//cc:sqlite3": "@rosdistro//cc:sqlite3_library",
-    "@rosdistro//cc:tinyxml2": "@rosdistro//cc:tinyxml2_library",
-    "@rosdistro//cc:yaml-cpp": "@rosdistro//cc:yaml-cpp_library",
-    "@sensor_msgs//:cc_shared": "@sensor_msgs//:cc",
-    "@std_msgs//:cc_shared": "@std_msgs//:cc",
-}
+# Upstream installs test/ into share/ros2_medkit_fault_manager/test; the
+# launch tests read these configs from there.
+filegroup(
+    name = "share_data",
+    srcs = [
+        "test_correlation.yaml",
+        "test_entity_thresholds.yaml",
+        "test_fault_thresholds.yaml",
+        "test_snapshots.yaml",
+    ],
+)
 
-CC_DEPS = [
-    "@rclcpp//:node_wrapper",
-    "@rclcpp//:type_adapter",
-    "@rosdistro//cc:nlohmann_json",
+cc_library(
+    name = "test_log_sink",
+    testonly = True,
+    hdrs = ["test_log_sink.hpp"],
+    includes = ["."],
+    deps = ["//:fault_manager_lib_library"],
+)
+
+# Tests linking fault_manager_lib (ROS node layer).
+LIB_TESTS = [
+    "test_capture_thread_pool",
+    "test_correlation_config_parser",
+    "test_correlation_engine",
+    "test_entity_thresholds",
+    "test_fault_audit_log",
+    "test_fault_code_thresholds",
+    "test_fault_manager",
+    "test_pattern_matcher",
+    "test_pending_topic_watcher",
+    "test_rosbag_capture",
+    "test_rosbag_storage_parity",
+    "test_snapshot_capture",
+    "test_sqlite_storage",
 ]
 
-exports_files([
-    "test_capture_thread_pool.cpp",
-    "test_correlation.yaml",
-    "test_correlation_config_parser.cpp",
-    "test_correlation_engine.cpp",
-    "test_entity_thresholds.cpp",
-    "test_entity_thresholds.yaml",
-    "test_entity_thresholds_integration.test.py",
-    "test_fault_manager.cpp",
-    "test_integration.test.py",
-    "test_pattern_matcher.cpp",
-    "test_rosbag_capture.cpp",
-    "test_rosbag_entity_scope.test.py",
-    "test_rosbag_integration.test.py",
-    "test_snapshot_capture.cpp",
-    "test_snapshots.yaml",
-    "test_sqlite_storage.cpp",
-])
+[
+    cc_test(
+        name = name,
+        srcs = [name + ".cpp"],
+        data = ["//:ament_index_local"],
+        dynamic_deps = ["//:transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = [
+            ":test_log_sink",
+            "//:fault_manager_lib_library",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for name in LIB_TESTS
+]
 
-cc_test(
-    name = "test_capture_thread_pool",
-    srcs = ["test_capture_thread_pool.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
+# Plain C++ core tests, no ROS node.
+[
+    cc_test(
+        name = name,
+        srcs = [name + ".cpp"],
+        deps = [
+            "//:fault_manager_core",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for name in [
+        "test_fault_manager_core_concurrency",
+        "test_recording_manifest",
+    ]
+]
+
+py_pytest(
+    name = "test_rosbag_storage_dependency",
+    srcs = ["test_rosbag_storage_dependency.py"],
+    data = ["//:package.xml"],
 )
 
-cc_test(
-    name = "test_correlation_config_parser",
-    srcs = ["test_correlation_config_parser.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
+LAUNCH_TESTS = [
+    "test_auto_confirm_visibility",
+    "test_debounce_and_healing",
+    "test_entity_thresholds_integration",
+    "test_fault_code_healing_restart",
+    "test_fault_code_thresholds_integration",
+    "test_integration",
+    "test_rosbag_boundary",
+    "test_rosbag_boundary_scope",
+    "test_rosbag_default_format",
+    "test_rosbag_entity_scope",
+    "test_rosbag_history",
+    "test_rosbag_integration",
+]
 
-cc_test(
-    name = "test_correlation_engine",
-    srcs = ["test_correlation_engine.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-cc_test(
-    name = "test_entity_thresholds",
-    srcs = ["test_entity_thresholds.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-cc_test(
-    name = "test_fault_manager",
-    srcs = ["test_fault_manager.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-cc_test(
-    name = "test_pattern_matcher",
-    srcs = ["test_pattern_matcher.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-cc_test(
-    name = "test_rosbag_capture",
-    srcs = ["test_rosbag_capture.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-cc_test(
-    name = "test_snapshot_capture",
-    srcs = ["test_snapshot_capture.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-cc_test(
-    name = "test_sqlite_storage",
-    srcs = ["test_sqlite_storage.cpp"],
-    data = ["//:ament_index_local"] + [
-        "test_correlation.yaml",
-        "test_entity_thresholds.yaml",
-        "test_entity_thresholds_integration.test.py",
-        "test_integration.test.py",
-        "test_rosbag_entity_scope.test.py",
-        "test_rosbag_integration.test.py",
-        "test_snapshots.yaml",
-    ],
-    dynamic_deps = ["//:transitive_dynamic_deps"],
-    includes = ["."],
-    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
-    deps = DEPENDENCIES.values() + CC_DEPS + [
-        "//:fault_manager_lib_library",
-        "@rosdistro//cc:bazel_test_helper",
-        "@rosdistro//cc:googletest",
-    ],
-)
-
-launch_ros_test(
-    name = "test_integration",
-    src = "test_integration.test.py",
-    data = [
-        "//:ament_index_local",
-    ],
-    deps = [
-        "//:fault_manager_node",
-        "@ament_index_python",
-        "@launch//:test_support",
-        "@rclpy",
-        "@ros2_medkit_msgs//:py",
-        "@rosbag2_py",
-        "@rosbag2_storage_mcap//:ros2bag_mcap_cli",
-        "@sensor_msgs//:py",
-        "@std_msgs//:py",
-    ],
-)
-
-launch_ros_test(
-    name = "test_rosbag_integration",
-    src = "test_rosbag_integration.test.py",
-    data = [
-        "//:ament_index_local",
-    ],
-    # Flaky under parallel test load (passes when run alone), so run it exclusively.
-    tags = ["exclusive"],
-    deps = [
-        "//:fault_manager_node",
-        "@ament_index_python",
-        "@launch//:test_support",
-        "@rclpy",
-        "@ros2_medkit_msgs//:py",
-        "@rosbag2_py",
-        "@rosbag2_storage_mcap//:ros2bag_mcap_cli",
-        "@sensor_msgs//:py",
-        "@std_msgs//:py",
-    ],
-)
-
-launch_ros_test(
-    name = "test_entity_thresholds_integration",
-    src = "test_entity_thresholds_integration.test.py",
-    data = [
-        "//:ament_index_local",
-    ],
-    deps = [
-        "//:fault_manager_node",
-        "@ament_index_python",
-        "@launch//:test_support",
-        "@rclpy",
-        "@ros2_medkit_msgs//:py",
-        "@rosbag2_py",
-        "@rosbag2_storage_mcap//:ros2bag_mcap_cli",
-        "@sensor_msgs//:py",
-        "@std_msgs//:py",
-    ],
-)
-
-launch_ros_test(
-    name = "test_rosbag_entity_scope",
-    src = "test_rosbag_entity_scope.test.py",
-    data = [
-        "//:ament_index_local",
-    ],
-    deps = [
-        "//:fault_manager_node",
-        "@ament_index_python",
-        "@launch//:test_support",
-        "@rclpy",
-        "@ros2_medkit_msgs//:py",
-        "@rosbag2_py",
-        "@rosbag2_storage_mcap//:ros2bag_mcap_cli",
-        "@sensor_msgs//:py",
-        "@std_msgs//:py",
-    ],
-)
+[
+    launch_ros_test(
+        name = name,
+        src = "integration/" + name + ".test.py",
+        data = ["//:ament_index"],
+        # Timing-sensitive under parallel test load, so run exclusively.
+        tags = ["exclusive"],
+        deps = [
+            "//:fault_manager_node",
+            "@ament_index_python",
+            "@rclpy",
+            "@ros2_medkit_msgs//:py",
+            "@rosbag2_py",
+            "@sensor_msgs//:py",
+            "@std_msgs//:py",
+        ],
+    )
+    for name in LAUNCH_TESTS
+]

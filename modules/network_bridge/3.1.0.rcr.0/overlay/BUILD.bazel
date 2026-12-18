@@ -14,7 +14,7 @@
 
 load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
 load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library", "cc_test")
 load("@rules_license//rules:license.bzl", "license")
 
 package(
@@ -30,6 +30,7 @@ license(
 
 HEADERS = [
     "include/network_bridge/network_bridge.hpp",
+    "include/network_bridge/packet_header.hpp",
     "include/network_bridge/subscription_manager.hpp",
     "include/network_bridge/subscription_manager_tf.hpp",
     "include/network_bridge/thrift_stream.hpp",
@@ -37,6 +38,7 @@ HEADERS = [
     "include/network_interfaces/network_interface_base.hpp",
     "include/network_interfaces/tcp_interface.hpp",
     "include/network_interfaces/udp_interface.hpp",
+    "include/network_interfaces/zmq_interface.hpp",
 ]
 
 DEPENDENCIES = {
@@ -57,25 +59,43 @@ cc_library(
         "@rosdistro//cc:boost.array",
         "@rosdistro//cc:boost.asio",
         "@rosdistro//cc:boost.bind",
+        "@rosdistro//cc:boost.format",
     ],
 )
+
+INTERFACE_DEPENDENCIES = {
+    "tcp": {},
+    "udp": {},
+    "zmq": {
+        "@rosdistro//cc:zmq": "@rosdistro//cc:zmq_library",
+    },
+}
+
+INTERFACE_CC_DEPS = {
+    "tcp": [],
+    "udp": [],
+    "zmq": ["@rosdistro//cc:cppzmq"],
+}
 
 [(
     cc_library(
         name = "{}_interface_library".format(proto),
         srcs = ["src/network_interfaces/{}_interface.cpp".format(proto)],
         local_defines = ros_local_defines(),
-        deps = DEPENDENCIES.values() + [":network_bridge_headers"],
+        deps = DEPENDENCIES.values() + INTERFACE_DEPENDENCIES[proto].values() + INTERFACE_CC_DEPS[proto] + [
+            ":network_bridge_headers",
+        ],
     ),
     cc_shared_library(
         name = "{}_interface".format(proto),
-        dynamic_deps = DEPENDENCIES.keys(),
+        dynamic_deps = DEPENDENCIES.keys() + INTERFACE_DEPENDENCIES[proto].keys(),
         exports_filter = ["//:__subpackages__"],
         deps = [":{}_interface_library".format(proto)],
     ),
 ) for proto in [
     "tcp",
     "udp",
+    "zmq",
 ]]
 
 BINARY_DEPENDENCIES = DEPENDENCIES | {
@@ -105,11 +125,60 @@ cc_binary(
     ],
 )
 
+### TESTS
+
+cc_test(
+    name = "test_core",
+    timeout = "short",
+    srcs = ["test/test_core.cpp"],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        ":network_bridge_headers",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
+# zmq_interface_library is linked statically: the plugin's shared library
+# bundles (and does not export) Boost.Asio, which the test also uses directly.
+ZMQ_TEST_DEPENDENCIES = DEPENDENCIES | INTERFACE_DEPENDENCIES["zmq"]
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps_zmq_test",
+    dynamic_deps = ZMQ_TEST_DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+cc_test(
+    name = "test_zmq_interface",
+    timeout = "short",
+    srcs = ["test/test_zmq_interface.cpp"],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps_zmq_test"],
+    local_defines = ros_local_defines(),
+    deps = ZMQ_TEST_DEPENDENCIES.values() + [
+        ":network_bridge_headers",
+        ":zmq_interface_library",
+        "@rosdistro//cc:googletest",
+    ],
+)
+
 DATA = [
     "config/Tcp1.yaml",
     "config/Tcp2.yaml",
     "config/Udp1.yaml",
     "config/Udp2.yaml",
+    "config/Zmq1.yaml",
+    "config/Zmq1PushPull.yaml",
+    "config/Zmq2.yaml",
+    "config/Zmq2PushPull.yaml",
+    "demo/demo_server.launch.py",
+    "demo/demo_server.yaml",
+    "demo/tcp_demo_client.launch.py",
+    "demo/tcp_demo_client.yaml",
+    "demo/udp_demo_client.launch.py",
+    "demo/udp_demo_client.yaml",
 ] + ["//launch:launch_files"]
 
 ament_index(
@@ -118,6 +187,7 @@ ament_index(
     libraries = [
         ":tcp_interface",
         ":udp_interface",
+        ":zmq_interface",
     ],
     package_xml = "package.xml",
     plugins = ["network_interface_plugins.xml"],
@@ -132,6 +202,7 @@ ament_index(
     libraries = [
         ":tcp_interface",
         ":udp_interface",
+        ":zmq_interface",
     ],
     package_xml = "package.xml",
     plugins = ["network_interface_plugins.xml"],
@@ -149,6 +220,7 @@ ament_package(
     libraries = [
         ":tcp_interface",
         ":udp_interface",
+        ":zmq_interface",
     ],
     package_xml = "package.xml",
     deps = [
