@@ -1,0 +1,257 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@pip_ros//:requirements.bzl", "requirement")
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rosdistro//python:defs.bzl", "py_pytest")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+load("@rules_python//python:defs.bzl", "py_library")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = ["@rules_license//licenses/spdx:MIT"],
+    license_text = "LICENSE",
+)
+
+# tinyxml2 and tl-expected come from the distro (upstream only falls back to
+# the copies under third_party/ when they are not found).
+DEPENDENCIES = {
+    "@pinocchio//:pinocchio_collision": "@pinocchio//:pinocchio_collision_library",
+    "@pinocchio//:pinocchio_default": "@pinocchio//:pinocchio_default_library",
+    "@pinocchio//:pinocchio_parsers": "@pinocchio//:pinocchio_parsers_library",
+    "@rosdistro//cc:console_bridge": "@rosdistro//cc:console_bridge_library",
+    "@rosdistro//cc:tinyxml2": "@rosdistro//cc:tinyxml2_library",
+    "@rosdistro//cc:yaml-cpp": "@rosdistro//cc:yaml-cpp_library",
+}
+
+CC_DEPS = [
+    "@rosdistro//cc:eigen",
+    "@rosdistro//cc:tl_expected",
+]
+
+# Compile definitions exported by pinocchio's CMake config.
+PINOCCHIO_DEFINES = [
+    "COAL_HAS_OCTOMAP",
+    "COAL_HAVE_OCTOMAP",
+    "OCTOMAP_MAJOR_VERSION=1",
+    "OCTOMAP_MINOR_VERSION=10",
+    "OCTOMAP_PATCH_VERSION=0",
+    "PINOCCHIO_URDFDOM_HEADERS_MAJOR_VERSION=3",
+    "PINOCCHIO_URDFDOM_HEADERS_MINOR_VERSION=0",
+    "PINOCCHIO_URDFDOM_HEADERS_PATCH_VERSION=0",
+    "PINOCCHIO_WITH_COLLISION",
+    "PINOCCHIO_WITH_HPP_FCL",
+    "PINOCCHIO_WITH_URDFDOM",
+]
+
+HEADERS = [
+    "include/roboplan/core/constraints.hpp",
+    "include/roboplan/core/geometry_wrappers.hpp",
+    "include/roboplan/core/math_utils.hpp",
+    "include/roboplan/core/path_utils.hpp",
+    "include/roboplan/core/pose_utils.hpp",
+    "include/roboplan/core/robot_body_filter.hpp",
+    "include/roboplan/core/scene.hpp",
+    "include/roboplan/core/scene_context.hpp",
+    "include/roboplan/core/scene_utils.hpp",
+    "include/roboplan/core/types.hpp",
+    "include/roboplan/filters/se3_low_pass_filter.hpp",
+    "include/roboplan_bindings/expected.hpp",
+]
+
+cc_library(
+    name = "roboplan_library",
+    srcs = [
+        "src/core/constraints.cpp",
+        "src/core/path_utils.cpp",
+        "src/core/pose_utils.cpp",
+        "src/core/robot_body_filter.cpp",
+        "src/core/scene.cpp",
+        "src/core/scene_context.cpp",
+        "src/core/scene_utils.cpp",
+        "src/core/types.cpp",
+        "src/filters/se3_low_pass_filter.cpp",
+    ],
+    hdrs = HEADERS,
+    copts = ["-std=c++20"],
+    defines = PINOCCHIO_DEFINES,
+    includes = ["include"],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + CC_DEPS,
+)
+
+cc_shared_library(
+    name = "roboplan",
+    dynamic_deps = DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    deps = [":roboplan_library"],
+)
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys() + [":roboplan"],
+    visibility = ["//:__subpackages__"],
+)
+
+# Python bindings (nanobind modules roboplan.core._core_ext and
+# roboplan.filters._filters_ext).
+PY_EXT_DEPS = [
+    "@rosdistro//cc:nanobind",
+    "@rosdistro//cc:nanobind_eigen",
+    "@rules_python//python/cc:current_py_cc_headers",
+]
+
+BINDINGS_HEADERS = [
+    "bindings/include/roboplan_bindings/core.hpp",
+    "bindings/include/roboplan_bindings/filters.hpp",
+]
+
+[
+    cc_library(
+        name = "_{}_ext_library".format(ext),
+        srcs = [
+            "bindings/src/{}.cpp".format(ext),
+            "bindings/src/{}_ext.cpp".format(ext),
+        ],
+        hdrs = BINDINGS_HEADERS,
+        copts = ["-std=c++20"],
+        includes = ["bindings/include"],
+        local_defines = ['ROBOPLAN_VERSION=\\"0.8.0\\"'],
+        deps = PY_EXT_DEPS + [":roboplan_library"],
+    )
+    for ext in [
+        "core",
+        "filters",
+    ]
+]
+
+[
+    cc_shared_library(
+        name = "_{}_ext".format(ext),
+        dynamic_deps = DEPENDENCIES.keys() + [":roboplan"],
+        shared_lib_name = select({
+            # Python only imports extension modules named *.pyd on Windows.
+            "@platforms//os:windows": "bindings/python/roboplan/{0}/_{0}_ext.pyd".format(ext),
+            "//conditions:default": "bindings/python/roboplan/{0}/_{0}_ext.so".format(ext),
+        }),
+        user_link_flags = select({
+            "@platforms//os:osx": [
+                "-undefined",
+                "dynamic_lookup",
+            ],
+            "//conditions:default": [],
+        }),
+        deps = [":_{}_ext_library".format(ext)],
+    )
+    for ext in [
+        "core",
+        "filters",
+    ]
+]
+
+py_library(
+    name = "roboplan_py",
+    srcs = [
+        "bindings/python/roboplan/core/__init__.py",
+        "bindings/python/roboplan/filters/__init__.py",
+        "bindings/python/roboplan/interpolation.py",
+        "bindings/python/roboplan/visualization.py",
+    ],
+    data = [
+        ":_core_ext",
+        ":_filters_ext",
+    ],
+    imports = ["bindings/python"],
+    deps = [
+        "@pinocchio//:pinocchio_py",
+        "@roboplan_common",
+        requirement("numpy"),
+    ],
+)
+
+ament_index(
+    name = "ament_index",
+    libraries = [":roboplan"],
+    package_xml = "package.xml",
+    deps = [
+        "@ament_cmake//:ament_index",
+        "@ament_cmake_python//:ament_index",
+        "@pinocchio//:ament_index",
+        "@roboplan_common//:ament_index",
+        "@tinyxml2_vendor//:ament_index",
+        "@yaml_cpp_vendor//:ament_index",
+    ],
+)
+
+[
+    py_pytest(
+        name = name,
+        srcs = ["bindings/test/{}.py".format(name)],
+        data = [
+            ":ament_index",
+            "@roboplan_example_models//:ament_index",
+        ],
+        deps = [
+            ":roboplan_py",
+            "@roboplan_example_models//:roboplan",
+            requirement("packaging"),
+        ],
+    )
+    for name in [
+        "test_filters",
+        "test_import",
+        "test_robot_body_filter",
+        "test_scene",
+    ]
+]
+
+ament_package(
+    name = "ament_package",
+    cmake_export_dependencies = False,
+    cmake_export_include_directories = False,
+    cmake_export_libraries = False,
+    cmake_export_targets = False,
+    egg_info = False,
+    headers = HEADERS,
+    include_prefix = "",
+    libraries = [":roboplan"],
+    package_xml = "package.xml",
+    python = [
+        ":roboplan_py",
+        ":_core_ext",
+        ":_filters_ext",
+        "bindings/python/roboplan/core/_core_ext.pyi",
+        "bindings/python/roboplan/core/py.typed",
+        "bindings/python/roboplan/filters/_filters_ext.pyi",
+        "bindings/python/roboplan/filters/py.typed",
+    ],
+    python_env_hook = False,
+    python_strip_prefix = "bindings/python",
+    deps = [
+        ":ament_index",
+        "@ament_cmake//:ament_package",
+        "@ament_cmake_python//:ament_package",
+        "@pinocchio//:ament_package",
+        "@roboplan_common//:ament_package",
+        "@tinyxml2_vendor//:ament_package",
+        "@yaml_cpp_vendor//:ament_package",
+    ],
+)

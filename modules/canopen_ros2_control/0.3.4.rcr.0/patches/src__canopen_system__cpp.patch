@@ -1,0 +1,224 @@
+--- a/src/canopen_system.cpp
++++ b/src/canopen_system.cpp
+@@ -165,9 +165,74 @@
+   RCLCPP_INFO(device_container_->get_logger(), "Initialisation successful.");
+ }
+ 
+-std::vector<hardware_interface::StateInterface> CanopenSystem::export_state_interfaces()
+-{
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++void CanopenSystem::add_state_binding(
++  std::vector<hardware_interface::InterfaceDescription> & descriptions,
++  const std::string & prefix, const std::string & interface_name, double * ptr)
++{
++  const std::string full_name = prefix + "/" + interface_name;
++  state_bindings_.emplace_back(full_name, ptr);
++  if (joint_state_interfaces_.find(full_name) == joint_state_interfaces_.end())
++  {
++    hardware_interface::InterfaceInfo if_info;
++    if_info.name = interface_name;
++    if_info.data_type = "double";
++    descriptions.emplace_back(prefix, if_info);
++  }
++}
++
++void CanopenSystem::add_command_binding(
++  std::vector<hardware_interface::InterfaceDescription> & descriptions,
++  const std::string & prefix, const std::string & interface_name, double * ptr)
++{
++  const std::string full_name = prefix + "/" + interface_name;
++  command_bindings_.emplace_back(full_name, ptr);
++  if (joint_command_interfaces_.find(full_name) == joint_command_interfaces_.end())
++  {
++    hardware_interface::InterfaceInfo if_info;
++    if_info.name = interface_name;
++    if_info.data_type = "double";
++    descriptions.emplace_back(prefix, if_info);
++  }
++}
++
++void CanopenSystem::sync_states_to_interfaces()
++{
++  for (const auto & [name, ptr] : state_bindings_)
++  {
++    if (has_state(name))
++    {
++      set_state(name, *ptr);
++    }
++  }
++}
++
++void CanopenSystem::sync_commands_from_interfaces()
++{
++  for (const auto & [name, ptr] : command_bindings_)
++  {
++    if (has_command(name))
++    {
++      *ptr = get_command<double>(name);
++    }
++  }
++}
++
++void CanopenSystem::sync_commands_to_interfaces()
++{
++  for (const auto & [name, ptr] : command_bindings_)
++  {
++    if (has_command(name))
++    {
++      set_command(name, *ptr);
++    }
++  }
++}
++
++std::vector<hardware_interface::InterfaceDescription>
++CanopenSystem::export_unlisted_state_interface_descriptions()
++{
++  state_bindings_.clear();
++  std::vector<hardware_interface::InterfaceDescription> descriptions;
+   for (uint i = 0; i < info_.joints.size(); i++)
+   {
+     if (info_.joints[i].parameters.find("node_id") == info_.joints[i].parameters.end())
+@@ -176,50 +241,31 @@
+       continue;
+     }
+     const uint8_t node_id = static_cast<uint8_t>(std::stoi(info_.joints[i].parameters["node_id"]));
+-    //      RCLCPP_INFO(kLogger, "node id on export state interface for joint: '%s' is '%s'",
+-    //      info_.joints[i].name.c_str(), info_.joints[i].parameters["node_id"].c_str());
+ 
+     // rpdo index
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "rpdo/index", &canopen_data_[node_id].rpdo_data.index));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "rpdo/subindex", &canopen_data_[node_id].rpdo_data.subindex));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "rpdo/data", &canopen_data_[node_id].rpdo_data.data));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "nmt/state", &canopen_data_[node_id].nmt_state.state));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/error_code", &canopen_data_[node_id].emcy_data.error_code));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/error_register",
+-      &canopen_data_[node_id].emcy_data.error_register));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code1",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code1));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code2",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code2));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code3",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code3));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code4",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code4));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code5",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code5));
+-  }
+-
+-  return state_interfaces;
+-}
+-
+-std::vector<hardware_interface::CommandInterface> CanopenSystem::export_command_interfaces()
+-{
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
++    add_state_binding(descriptions, info_.joints[i].name, "rpdo/index", &canopen_data_[node_id].rpdo_data.index);
++    add_state_binding(descriptions, info_.joints[i].name, "rpdo/subindex", &canopen_data_[node_id].rpdo_data.subindex);
++    add_state_binding(descriptions, info_.joints[i].name, "rpdo/data", &canopen_data_[node_id].rpdo_data.data);
++
++    add_state_binding(descriptions, info_.joints[i].name, "nmt/state", &canopen_data_[node_id].nmt_state.state);
++
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/error_code", &canopen_data_[node_id].emcy_data.error_code);
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/error_register", &canopen_data_[node_id].emcy_data.error_register);
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/manufacturer_error_code1", &canopen_data_[node_id].emcy_data.manufacturer_error_code1);
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/manufacturer_error_code2", &canopen_data_[node_id].emcy_data.manufacturer_error_code2);
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/manufacturer_error_code3", &canopen_data_[node_id].emcy_data.manufacturer_error_code3);
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/manufacturer_error_code4", &canopen_data_[node_id].emcy_data.manufacturer_error_code4);
++    add_state_binding(descriptions, info_.joints[i].name, "emcy/manufacturer_error_code5", &canopen_data_[node_id].emcy_data.manufacturer_error_code5);
++  }
++
++  return descriptions;
++}
++
++std::vector<hardware_interface::InterfaceDescription>
++CanopenSystem::export_unlisted_command_interface_descriptions()
++{
++  command_bindings_.clear();
++  std::vector<hardware_interface::InterfaceDescription> descriptions;
+   for (uint i = 0; i < info_.joints.size(); i++)
+   {
+     if (info_.joints[i].parameters.find("node_id") == info_.joints[i].parameters.end())
+@@ -230,30 +276,19 @@
+ 
+     const uint8_t node_id = static_cast<uint8_t>(std::stoi(info_.joints[i].parameters["node_id"]));
+ 
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/index", &canopen_data_[node_id].tpdo_data.index));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/subindex", &canopen_data_[node_id].tpdo_data.subindex));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/data", &canopen_data_[node_id].tpdo_data.data));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/ons", &canopen_data_[node_id].tpdo_data.one_shot));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/reset", &canopen_data_[node_id].nmt_state.reset_ons));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/reset_fbk", &canopen_data_[node_id].nmt_state.reset_fbk));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/start", &canopen_data_[node_id].nmt_state.start_ons));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/start_fbk", &canopen_data_[node_id].nmt_state.start_fbk));
+-  }
+-
+-  return command_interfaces;
++    add_command_binding(descriptions, info_.joints[i].name, "tpdo/index", &canopen_data_[node_id].tpdo_data.index);
++    add_command_binding(descriptions, info_.joints[i].name, "tpdo/subindex", &canopen_data_[node_id].tpdo_data.subindex);
++    add_command_binding(descriptions, info_.joints[i].name, "tpdo/data", &canopen_data_[node_id].tpdo_data.data);
++    add_command_binding(descriptions, info_.joints[i].name, "tpdo/ons", &canopen_data_[node_id].tpdo_data.one_shot);
++
++    add_command_binding(descriptions, info_.joints[i].name, "nmt/reset", &canopen_data_[node_id].nmt_state.reset_ons);
++    add_command_binding(descriptions, info_.joints[i].name, "nmt/reset_fbk", &canopen_data_[node_id].nmt_state.reset_fbk);
++
++    add_command_binding(descriptions, info_.joints[i].name, "nmt/start", &canopen_data_[node_id].nmt_state.start_ons);
++    add_command_binding(descriptions, info_.joints[i].name, "nmt/start_fbk", &canopen_data_[node_id].nmt_state.start_fbk);
++  }
++
++  return descriptions;
+ }
+ 
+ hardware_interface::CallbackReturn CanopenSystem::on_activate(
+@@ -296,12 +331,16 @@
+     }
+   }
+ 
++  sync_states_to_interfaces();
++
+   return hardware_interface::return_type::OK;
+ }
+ 
+ hardware_interface::return_type CanopenSystem::write(
+   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
+ {
++  sync_commands_from_interfaces();
++
+   // TODO(anyone): write robot's commands'
+   auto drivers = device_container_->get_registered_drivers();
+ 
+@@ -342,6 +381,8 @@
+     }
+   }
+ 
++  sync_commands_to_interfaces();
++
+   return hardware_interface::return_type::OK;
+ }
+ 

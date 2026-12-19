@@ -1,0 +1,583 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:BSD-3-Clause",
+    ],
+    license_text = "LICENSE",
+)
+
+# Only the packages declared in package.xml are visible here; the other MRPT
+# libraries upstream's apps link (mrpt_gui, mrpt_slam, mrpt_maps, ...) are
+# reached transitively through them, as with upstream's CMake targets:
+#   mrpt_libapps_gui -> mrpt_gui (+ nanogui), mrpt_libapps_cli
+#   mrpt_libapps_cli -> mrpt_hwdrivers, mrpt_slam, mrpt_topography
+#   mrpt_graphslam   -> mrpt_gui, mrpt_slam
+#   mrpt_nav         -> mrpt_maps, mrpt_kinematics
+#   mrpt_imgui       -> mrpt_opengl, mrpt_imgui_vendor
+DEPENDENCIES = {
+    "@mrpt_graphslam//:mrpt_graphslam": "@mrpt_graphslam//:mrpt_graphslam_library",
+    "@mrpt_imgui//:mrpt_imgui": "@mrpt_imgui//:mrpt_imgui_library",
+    "@mrpt_imgui_vendor//:mrpt_imgui_vendor": "@mrpt_imgui_vendor//:mrpt_imgui_vendor_library",
+    "@mrpt_kinematics//:mrpt_kinematics": "@mrpt_kinematics//:mrpt_kinematics_library",
+    "@mrpt_libapps_cli//:mrpt_libapps_cli": "@mrpt_libapps_cli//:mrpt_libapps_cli_library",
+    "@mrpt_libapps_gui//:mrpt_libapps_gui": "@mrpt_libapps_gui//:mrpt_libapps_gui_library",
+    "@mrpt_nav//:mrpt_nav": "@mrpt_nav//:mrpt_nav_library",
+    "@rosdistro//cc:cli11_shared": "@rosdistro//cc:cli11",
+    "@rosdistro//cc:glfw": "@rosdistro//cc:glfw_library",
+    "@rosdistro//cc:wxwidgets": "@rosdistro//cc:wxwidgets_library",
+}
+
+GRAPHSLAM = DEPENDENCIES["@mrpt_graphslam//:mrpt_graphslam"]
+
+IMGUI = [
+    DEPENDENCIES["@mrpt_imgui//:mrpt_imgui"],
+    DEPENDENCIES["@mrpt_imgui_vendor//:mrpt_imgui_vendor"],
+]
+
+KINEMATICS = DEPENDENCIES["@mrpt_kinematics//:mrpt_kinematics"]
+
+LIBAPPS_CLI = DEPENDENCIES["@mrpt_libapps_cli//:mrpt_libapps_cli"]
+
+LIBAPPS_GUI = DEPENDENCIES["@mrpt_libapps_gui//:mrpt_libapps_gui"]
+
+NAV = DEPENDENCIES["@mrpt_nav//:mrpt_nav"]
+
+CLI11 = DEPENDENCIES["@rosdistro//cc:cli11_shared"]
+
+GLFW = DEPENDENCIES["@rosdistro//cc:glfw"]
+
+WXWIDGETS = DEPENDENCIES["@rosdistro//cc:wxwidgets"]
+
+EIGEN = "@rosdistro//cc:eigen"
+
+WX_DEFINES = [
+    "WXUSINGDLL",
+    "_FILE_OFFSET_BITS=64",
+]
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys(),
+    visibility = ["//visibility:private"],
+)
+
+# Internal static library shared by the ImGui apps (imgui-common/).
+cc_library(
+    name = "imgui_common",
+    srcs = [
+        "imgui-common/src/ObservationPanelRegistry.cpp",
+        "imgui-common/src/panel_utils.h",
+        "imgui-common/src/panels_images.cpp",
+        "imgui-common/src/panels_scene.cpp",
+        "imgui-common/src/panels_text.cpp",
+    ],
+    hdrs = ["imgui-common/include/mrpt/apps_imgui/ObservationPanels.h"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    includes = ["imgui-common/include"],
+    local_defines = ros_local_defines(),
+    visibility = ["//visibility:private"],
+    deps = IMGUI + [NAV],
+)
+
+# XPM images and data headers that the apps #include from source (e.g.
+# "../wx-common/mrpt_logo.xpm", "imgs/main_icon.xpm"); C source fragments,
+# not compiled on their own.
+cc_library(
+    name = "app_resources",
+    textual_hdrs = [
+        "GridmapNavSimul/virtual_map1.xpm",
+        "ReactiveNav3D-Demo/map2_1.xpm",
+        "ReactiveNav3D-Demo/map2_2.xpm",
+        "ReactiveNav3D-Demo/map2_3.xpm",
+        "ReactiveNavigationDemo/DEFAULT_GRIDMAP_DATA.h",
+        "ReactiveNavigationDemo/imgs/main_icon.xpm",
+        "ptg-configurator/imgs/main_icon.xpm",
+        "robotic-arm-kinematics/imgs/main_icon.xpm",
+        "wx-common/mrpt_logo.xpm",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+# The RawLogViewer document model, shared by the app and its unit test.
+cc_library(
+    name = "rawlog_document",
+    srcs = ["RawLogViewer/RawlogDocument.cpp"],
+    hdrs = ["RawLogViewer/RawlogDocument.h"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    includes = ["RawLogViewer"],
+    local_defines = ros_local_defines(),
+    visibility = ["//visibility:private"],
+    deps = [LIBAPPS_CLI],
+)
+
+cc_binary(
+    name = "_bin/2d-slam-demo",
+    srcs = [
+        "2d-slam-demo/2d-slam-demo_main.cpp",
+        "2d-slam-demo/SlamDemoApp.cpp",
+        "2d-slam-demo/SlamDemoApp.h",
+        "2d-slam-demo/SlamDemoSimulator.cpp",
+        "2d-slam-demo/SlamDemoSimulator.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = IMGUI + [
+        CLI11,
+        GLFW,
+        LIBAPPS_CLI,
+    ],
+)
+
+cc_binary(
+    name = "_bin/3d-rotation-converter",
+    srcs = ["3d-rotation-converter/3d-rotation-converter_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        EIGEN,
+        GLFW,
+        LIBAPPS_GUI,
+    ],
+)
+
+cc_binary(
+    name = "_bin/GridmapNavSimul",
+    srcs = ["GridmapNavSimul/GridmapNavSimul_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [":app_resources"] + IMGUI + [
+        CLI11,
+        GLFW,
+        KINEMATICS,
+        NAV,
+    ],
+)
+
+cc_binary(
+    name = "_bin/RawLogViewer",
+    srcs = [
+        "RawLogViewer/RawLogViewerApp.cpp",
+        "RawLogViewer/RawLogViewerApp.h",
+        "RawLogViewer/RawLogViewerApp_common.h",
+        "RawLogViewer/RawLogViewerApp_panels.cpp",
+        "RawLogViewer/RawLogViewer_main.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = IMGUI + [
+        ":imgui_common",
+        ":rawlog_document",
+        CLI11,
+        GLFW,
+        LIBAPPS_CLI,
+    ],
+)
+
+cc_binary(
+    name = "_bin/ReactiveNav3D-Demo",
+    srcs = [
+        "ReactiveNav3D-Demo/ReactiveNav3D_demo.h",
+        "ReactiveNav3D-Demo/ReactiveNav3D_demo_main.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [":app_resources"] + [
+        LIBAPPS_GUI,
+        NAV,
+    ],
+)
+
+cc_binary(
+    name = "_bin/ReactiveNavigationDemo",
+    srcs = [
+        "ReactiveNavigationDemo/reactive_navigator_demoApp.cpp",
+        "ReactiveNavigationDemo/reactive_navigator_demoApp.h",
+        "ReactiveNavigationDemo/reactive_navigator_demoMain.cpp",
+        "ReactiveNavigationDemo/reactive_navigator_demoMain.h",
+        "wx-common/MyGLCanvas.cpp",
+        "wx-common/MyGLCanvas.h",
+        "wxThings/src/toggle.cpp",
+        "wxThings/wx/things/thingdef.h",
+        "wxThings/wx/things/toggle.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "wx-common",
+        "wxThings",
+    ],
+    local_defines = ros_local_defines() + WX_DEFINES,
+    deps = [":app_resources"] + [
+        KINEMATICS,
+        LIBAPPS_GUI,
+        NAV,
+        WXWIDGETS,
+    ],
+)
+
+cc_binary(
+    name = "_bin/SceneViewer3D",
+    srcs = [
+        "SceneViewer3D/SceneViewer3D_main.cpp",
+        "SceneViewer3D/SceneViewerApp.cpp",
+        "SceneViewer3D/SceneViewerApp.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = IMGUI + [
+        CLI11,
+        GLFW,
+        NAV,
+    ],
+)
+
+cc_binary(
+    name = "_bin/graph-slam",
+    srcs = [
+        "graph-slam/display_graph.cpp",
+        "graph-slam/graph-slam_main.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        CLI11,
+        GRAPHSLAM,
+    ],
+)
+
+cc_binary(
+    name = "_bin/holonomic-navigator-demo",
+    srcs = ["holonomic-navigator-demo/holonomic-navigator-demo_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [":app_resources"] + IMGUI + [
+        CLI11,
+        GLFW,
+        NAV,
+    ],
+)
+
+cc_binary(
+    name = "_bin/icp-slam",
+    srcs = ["icp-slam/icp-slam_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/icp-slam-live",
+    srcs = ["icp-slam-live/icp-slam-live_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/kf-slam",
+    srcs = ["kf-slam/kf-slam_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/map-partition",
+    srcs = ["map-partition/map-partition.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/mrpt-performance",
+    srcs = [
+        "mrpt-performance/common.h",
+        "mrpt-performance/graph_slam_levmarq_test_common.h",
+        "mrpt-performance/perf-CObservation3DRangeScan.cpp",
+        "mrpt-performance/perf-atan2lut.cpp",
+        "mrpt-performance/perf-graph.cpp",
+        "mrpt-performance/perf-graphslam.cpp",
+        "mrpt-performance/perf-gridmap3D.cpp",
+        "mrpt-performance/perf-gridmaps.cpp",
+        "mrpt-performance/perf-icp.cpp",
+        "mrpt-performance/perf-images.cpp",
+        "mrpt-performance/perf-main.cpp",
+        "mrpt-performance/perf-math.cpp",
+        "mrpt-performance/perf-matrix1.cpp",
+        "mrpt-performance/perf-matrix2.cpp",
+        "mrpt-performance/perf-octomap.cpp",
+        "mrpt-performance/perf-pointmaps.cpp",
+        "mrpt-performance/perf-pose-interp.cpp",
+        "mrpt-performance/perf-poses.cpp",
+        "mrpt-performance/perf-random.cpp",
+        "mrpt-performance/perf-scan_matching.cpp",
+        "mrpt-performance/perf-strings.cpp",
+        "mrpt-performance/perf-system.cpp",
+        "mrpt-performance/perf-yaml.cpp",
+        "mrpt-performance/run_build_tables.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines() + ["MRPT_DOC_PERF_DIR=\\\".\\\""],
+    deps = [
+        CLI11,
+        EIGEN,
+        GRAPHSLAM,
+    ],
+)
+
+cc_binary(
+    name = "_bin/navlog-viewer",
+    srcs = [
+        "navlog-viewer/main.cpp",
+        "navlog-viewer/navlog-viewer-ui.cpp",
+        "navlog-viewer/navlog-viewer-ui.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = IMGUI + [
+        CLI11,
+        GLFW,
+        NAV,
+    ],
+)
+
+cc_binary(
+    name = "_bin/pf-localization",
+    srcs = ["pf-localization/pf_localization_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/ptg-configurator",
+    srcs = [
+        "ptg-configurator/ptgConfiguratorApp.cpp",
+        "ptg-configurator/ptgConfiguratorApp.h",
+        "ptg-configurator/ptgConfiguratorMain.cpp",
+        "ptg-configurator/ptgConfiguratorMain.h",
+        "wx-common/MyGLCanvas.cpp",
+        "wx-common/MyGLCanvas.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = ["wx-common"],
+    local_defines = ros_local_defines() + WX_DEFINES,
+    deps = [":app_resources"] + [
+        LIBAPPS_GUI,
+        NAV,
+        WXWIDGETS,
+    ],
+)
+
+cc_binary(
+    name = "_bin/rbpf-slam",
+    srcs = ["rbpf-slam/rbpf-slam.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/ro-localization",
+    srcs = [
+        "ro-localization/CPosePDFParticlesExtended.cpp",
+        "ro-localization/CPosePDFParticlesExtended.h",
+        "ro-localization/ro-localization_main.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/robotic-arm-kinematics",
+    srcs = [
+        "robotic-arm-kinematics/CAboutBox.cpp",
+        "robotic-arm-kinematics/CAboutBox.h",
+        "robotic-arm-kinematics/PanelDOF.cpp",
+        "robotic-arm-kinematics/PanelDOF.h",
+        "robotic-arm-kinematics/robotic_arm_kinematicsApp.cpp",
+        "robotic-arm-kinematics/robotic_arm_kinematicsApp.h",
+        "robotic-arm-kinematics/robotic_arm_kinematicsMain.cpp",
+        "robotic-arm-kinematics/robotic_arm_kinematicsMain.h",
+        "wx-common/MyGLCanvas.cpp",
+        "wx-common/MyGLCanvas.h",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = ["wx-common"],
+    local_defines = ros_local_defines() + WX_DEFINES,
+    deps = [":app_resources"] + [
+        KINEMATICS,
+        LIBAPPS_GUI,
+        WXWIDGETS,
+    ],
+)
+
+cc_binary(
+    name = "_bin/simul-landmarks",
+    srcs = ["simul-landmarks/simul-landmarks-main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [LIBAPPS_GUI],
+)
+
+cc_binary(
+    name = "_bin/velodyne-view",
+    srcs = ["velodyne-view/velodyne-view_main.cpp"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [
+        CLI11,
+        LIBAPPS_GUI,
+    ],
+)
+
+TEST_DEPS = [
+    "@mrpt_common//:mrpt_test_common",
+    "@rosdistro//cc:googletest",
+]
+
+cc_test(
+    name = "test_mrpt_apps_imgui_common",
+    srcs = [
+        "imgui-common/tests/ObservationPanels_unittest.cpp",
+        "@mrpt_common//:common_sources/mrpt_test_main.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ["CMAKE_UNITTEST_BASEDIR=\\\".\\\""],
+    # xfail: @rosdistro//cc:openni2 (pulled in through mrpt_hwdrivers) fails to
+    # load: "libopenni2.so: undefined symbol: _ZN3xnl9Matrix3x38IdentityEv".
+    tags = [
+        "manual",
+        "xfail",
+    ],
+    deps = TEST_DEPS + IMGUI + [":imgui_common"],
+)
+
+cc_test(
+    name = "test_RawLogViewer",
+    srcs = [
+        "RawLogViewer/tests/RawlogDocument_unittest.cpp",
+        "@mrpt_common//:common_sources/mrpt_test_main.cpp",
+    ],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ["CMAKE_UNITTEST_BASEDIR=\\\".\\\""],
+    # xfail: @rosdistro//cc:openni2 (pulled in through mrpt_hwdrivers) fails to
+    # load: "libopenni2.so: undefined symbol: _ZN3xnl9Matrix3x38IdentityEv".
+    tags = [
+        "manual",
+        "xfail",
+    ],
+    deps = TEST_DEPS + [
+        ":rawlog_document",
+        LIBAPPS_CLI,
+    ],
+)
+
+ament_index(
+    name = "ament_index",
+    package_xml = "package.xml",
+    deps = [
+        "@mrpt_common//:ament_index",
+        "@mrpt_graphslam//:ament_index",
+        "@mrpt_imgui//:ament_index",
+        "@mrpt_imgui_vendor//:ament_index",
+        "@mrpt_kinematics//:ament_index",
+        "@mrpt_libapps_cli//:ament_index",
+        "@mrpt_libapps_gui//:ament_index",
+        "@mrpt_nav//:ament_index",
+    ],
+)
+
+ament_package(
+    build_type = "cmake",
+    cmake_export_dependencies = False,
+    cmake_export_include_directories = False,
+    cmake_export_libraries = False,
+    cmake_export_targets = False,
+    cmake_prefix_path_hook = False,
+    install_package_xml = False,
+    package_xml = "package.xml",
+    programs = [
+        ":_bin/2d-slam-demo",
+        ":_bin/3d-rotation-converter",
+        ":_bin/GridmapNavSimul",
+        ":_bin/RawLogViewer",
+        ":_bin/ReactiveNav3D-Demo",
+        ":_bin/ReactiveNavigationDemo",
+        ":_bin/SceneViewer3D",
+        ":_bin/graph-slam",
+        ":_bin/holonomic-navigator-demo",
+        ":_bin/icp-slam",
+        ":_bin/icp-slam-live",
+        ":_bin/kf-slam",
+        ":_bin/map-partition",
+        ":_bin/mrpt-performance",
+        ":_bin/navlog-viewer",
+        ":_bin/pf-localization",
+        ":_bin/ptg-configurator",
+        ":_bin/rbpf-slam",
+        ":_bin/ro-localization",
+        ":_bin/robotic-arm-kinematics",
+        ":_bin/simul-landmarks",
+        ":_bin/velodyne-view",
+    ],
+    deps = [":ament_index"] + [
+        "@mrpt_common//:ament_package",
+        "@mrpt_graphslam//:ament_package",
+        "@mrpt_imgui//:ament_package",
+        "@mrpt_imgui_vendor//:ament_package",
+        "@mrpt_kinematics//:ament_package",
+        "@mrpt_libapps_cli//:ament_package",
+        "@mrpt_libapps_gui//:ament_package",
+        "@mrpt_nav//:ament_package",
+    ],
+)
