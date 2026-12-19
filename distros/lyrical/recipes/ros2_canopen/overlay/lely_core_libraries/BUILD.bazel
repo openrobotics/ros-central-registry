@@ -13,7 +13,7 @@
 # limitations under the License.
 
 load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 
@@ -28,10 +28,6 @@ license(
     license_text = "LICENSE",
 )
 
-# Upstream builds lely-core (pinned commit) via ExternalProject_Add and
-# exports its libraries. Here lely-core is a staged third-party module wired
-# through rosdistro (@rosdistro//cc:lely_*); these targets keep the names the
-# canopen_* packages link against: lely-<lib> (shared) and lely-<lib>_library.
 LELY_LIBS = [
     "can",
     "co",
@@ -44,19 +40,76 @@ LELY_LIBS = [
     "util",
 ]
 
-[alias(
-    name = "lely-" + lib,
-    actual = "@rosdistro//cc:lely_" + lib,
-) for lib in LELY_LIBS]
+_LELY_DYNAMIC_DEPS = {
+    "libc": [],
+    "util": [":lely-libc"],
+    "can": [
+        ":lely-libc",
+        ":lely-util",
+    ],
+    "io": [
+        ":lely-can",
+        ":lely-libc",
+        ":lely-util",
+    ],
+    "co": [
+        ":lely-can",
+        ":lely-libc",
+        ":lely-util",
+    ],
+    "ev": [
+        ":lely-libc",
+        ":lely-util",
+    ],
+    "io2": [
+        ":lely-can",
+        ":lely-ev",
+        ":lely-libc",
+        ":lely-util",
+    ],
+    "coapp": [
+        ":lely-can",
+        ":lely-co",
+        ":lely-ev",
+        ":lely-io2",
+        ":lely-libc",
+        ":lely-util",
+    ],
+    "tap": [":lely-libc"],
+}
 
 [alias(
     name = "lely-%s_library" % lib,
-    actual = "@rosdistro//cc:lely_%s_library" % lib,
+    actual = "@lely-core//:lely_" + lib,
+) for lib in LELY_LIBS]
+
+[cc_shared_library(
+    name = "lely-" + lib,
+    dynamic_deps = _LELY_DYNAMIC_DEPS[lib],
+    exports_filter = [":lely-%s_library" % lib],
+    shared_lib_name = "liblely-%s.so" % lib,
+    deps = [":lely-%s_library" % lib],
 ) for lib in LELY_LIBS]
 
 cc_library(
     name = "lely",
     deps = [":lely-%s_library" % lib for lib in LELY_LIBS],
+)
+
+py_library(
+    name = "dcf_tools",
+    deps = [
+        "@lely-core//:dcf_tools",
+        "@rosdep-python3-empy//:empy",
+        "@rosdep-python3-yaml//:pyyaml",
+    ],
+)
+
+py_binary(
+    name = "dcfgen",
+    srcs = ["dcfgen_main.py"],
+    main = "dcfgen_main.py",
+    deps = [":dcf_tools"],
 )
 
 # cogen: expands bus.yml for cogen_dcf() (ament_python_install_package(cogen)).
@@ -68,8 +121,8 @@ py_library(
     ],
     imports = ["."],
     deps = [
+        ":dcf_tools",
         "@rosdep-python3-yaml//:pyyaml",
-        "@rosdistro//python:dcf_tools",
     ],
 )
 
@@ -84,13 +137,12 @@ ament_index(
     name = "ament_index",
     data = ["cmake/lely_core_libraries-extras.cmake"],
     data_strip_prefixes = ["cmake->cmake"],
-    libraries = ["@rosdistro//cc:lely_" + lib for lib in LELY_LIBS],
+    libraries = [":lely-" + lib for lib in LELY_LIBS],
     package_xml = "package.xml",
-    deps = [
-    ],
 )
 
 ament_package(
+    name = "ament_package",
     cmake_export_dependencies = False,
     cmake_export_include_directories = False,
     cmake_export_libraries = False,
@@ -100,7 +152,8 @@ ament_package(
     },
     package_xml = "package.xml",
     python = [":cogen_py"],
-    deps = [":ament_index"] + [
+    deps = [
+        ":ament_index",
         "@ament_cmake//:ament_package",
     ],
 )

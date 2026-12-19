@@ -165,70 +165,17 @@ ament_underlay_files = rule(
     provides = [PackageFilegroupInfo],
 )
 
-def _ament_underlay_variant_tar_impl(ctx):
-    fg = ctx.attr.srcs[PackageFilegroupInfo]
-    dest_src = {}
-    inputs = []
-    for pfi, _ in fg.pkg_files:
-        for dest, f in pfi.dest_src_map.items():
-            dest_src[dest] = f.path
-            inputs.append(f)
-
-    manifest = ctx.actions.declare_file(ctx.label.name + "_manifest.json")
-    ctx.actions.write(manifest, json.encode(dest_src))
-    out = ctx.actions.declare_file(ctx.label.name + ".tar.gz")
-    args = ctx.actions.args()
-    args.add("--manifest", manifest)
-    args.add("--variant", ctx.attr.variant)
-    args.add("--out", out)
-    ctx.actions.run(
-        executable = ctx.executable._tool,
-        arguments = [args],
-        inputs = [manifest] + inputs,
-        outputs = [out],
-        mnemonic = "AmentUnderlay" + ctx.attr.variant.capitalize(),
-        progress_message = "Building %s underlay %s" % (ctx.attr.variant, ctx.label.name),
-    )
-    return [DefaultInfo(files = depset([out]))]
-
-_ament_underlay_variant_tar = rule(
-    implementation = _ament_underlay_variant_tar_impl,
-    attrs = {
-        "srcs": attr.label(mandatory = True, providers = [PackageFilegroupInfo]),
-        "variant": attr.string(mandatory = True, values = ["runtime", "dev"]),
-        "_tool": attr.label(default = Label(":underlay_tar"), executable = True, cfg = "exec"),
-    },
-)
-
-def ament_underlay(name, deps, variant = "all", visibility = None, **kwargs):
-    """Produce <name>.tar.gz containing the underlay for all packages reachable from deps.
-
-    Args:
-        name: target name (output is `<name>.tar.gz`).
-        deps: root ament_package targets.
-        variant: `"all"` (default, full underlay via pkg_tar), `"runtime"` (runtime
-            files + top-level setup scripts), or `"dev"` (headers, CMake/pkg-config,
-            static libs, unversioned linker `.so` symlinks).
-        visibility: target visibility.
-        **kwargs: forwarded to pkg_tar when variant == "all".
-    """
+def ament_underlay(name, deps, visibility = None, **kwargs):
+    """Produce <name>.tar.gz containing the underlay for all packages reachable from deps."""
     ament_underlay_files(
         name = name + "_files",
         deps = deps,
         visibility = visibility,
     )
-    if variant == "all":
-        pkg_tar(
-            name = name,
-            srcs = [":" + name + "_files"],
-            extension = "tar.gz",
-            visibility = visibility,
-            **kwargs
-        )
-    else:
-        _ament_underlay_variant_tar(
-            name = name,
-            srcs = ":" + name + "_files",
-            variant = variant,
-            visibility = visibility,
-        )
+    pkg_tar(
+        name = name,
+        srcs = [":" + name + "_files"],
+        extension = "tar.gz",
+        visibility = visibility,
+        **kwargs
+    )

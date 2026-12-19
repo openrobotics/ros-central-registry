@@ -37,11 +37,14 @@ license(
 )
 
 DEPENDENCIES = {
+    "@ament_index_cpp//:ament_index_cpp": "@ament_index_cpp//:ament_index_cpp_library",
     "@auto_apms_behavior_tree_core//:auto_apms_behavior_tree_core": "@auto_apms_behavior_tree_core//:auto_apms_behavior_tree_core_library",
     "@auto_apms_interfaces//:cc_shared": "@auto_apms_interfaces//:cc",
     "@auto_apms_util//:auto_apms_util": "@auto_apms_util//:auto_apms_util_library",
+    "@composition_interfaces//:cc_shared": "@composition_interfaces//:cc",
     "@generate_parameter_library//:rsl": "@generate_parameter_library//:rsl_library",
     "@geometry_msgs//:cc_shared": "@geometry_msgs//:cc",
+    "@lifecycle_msgs//:cc_shared": "@lifecycle_msgs//:cc",
     "@rcl_interfaces//:cc_shared": "@rcl_interfaces//:cc",
     "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
     "@rclcpp_action//:rclcpp_action": "@rclcpp_action//:rclcpp_action_library",
@@ -110,13 +113,16 @@ _LOCAL_DEFINES = ros_local_defines() + [
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_ALLOW_DYNAMIC_BLACKBOARD=\\"allow_dynamic_blackboard\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_ALLOW_DYNAMIC_SCRIPTING_ENUMS=\\"allow_dynamic_scripting_enums\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_ALLOW_OTHER_BUILD_HANDLERS=\\"allow_other_build_handlers\\"',
+    '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_BEHAVIOR_LIBRARY=\\"behavior_library\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_BUILD_HANDLER=\\"build_handler\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_EXCLUDE_PACKAGES_BUILD_HANDLER=\\"build_handler_exclude_packages\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_EXCLUDE_PACKAGES_NODE=\\"node_exclude_packages\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_GROOT2_PORT=\\"groot2_port\\"',
+    '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_PRELOAD_BEHAVIORS=\\"preload_behaviors\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_STATE_CHANGE_LOGGER=\\"state_change_logger\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_TICK_RATE=\\"tick_rate\\"',
     '_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_START_ACTION_NAME_SUFFIX=\\"/start\\"',
+    '_AUTO_APMS_BEHAVIOR_TREE__SET_BEHAVIOR_SERVICE_NAME_SUFFIX=\\"/set_behavior\\"',
     '_AUTO_APMS_UTIL__RESOURCE_TYPE_NAME__PLUGINLIB=\\"auto_apms_util__pluginlib__plugins\\"',
     "_FILE_OFFSET_BITS=64",
 ]
@@ -139,6 +145,7 @@ _NODE_CLASSES = [
     "auto_apms_behavior_tree::SetParameterIntVec",
     "auto_apms_behavior_tree::SetParameterDoubleVec",
     "auto_apms_behavior_tree::SetParameterStringVec",
+    "auto_apms_behavior_tree::SetParametersFromFile",
     "auto_apms_behavior_tree::GetParameter",
     "auto_apms_behavior_tree::GetParameterBool",
     "auto_apms_behavior_tree::GetParameterInt",
@@ -154,6 +161,15 @@ _NODE_CLASSES = [
     "auto_apms_behavior_tree::SetEmpty",
     "auto_apms_behavior_tree::SetTrigger",
     "auto_apms_behavior_tree::PublishPose",
+    "auto_apms_behavior_tree::PublishTwist",
+    "auto_apms_behavior_tree::CompositionLoadNode",
+    "auto_apms_behavior_tree::CompositionUnloadNode",
+    "auto_apms_behavior_tree::LifecycleGetState",
+    "auto_apms_behavior_tree::LifecycleChangeState",
+    "auto_apms_behavior_tree::LifecycleConfigure",
+    "auto_apms_behavior_tree::LifecycleCleanup",
+    "auto_apms_behavior_tree::LifecycleActivate",
+    "auto_apms_behavior_tree::LifecycleDeactivate",
 ]
 
 _BUILD_HANDLER_CLASSES = [
@@ -198,13 +214,17 @@ cc_library(
     name = "auto_apms_behavior_tree_behavior_tree_nodes_library",
     srcs = [
         "src/node/command_executor.cpp",
+        "src/node/composition_nodes.cpp",
         "src/node/get_parameter.cpp",
         "src/node/has_parameter.cpp",
+        "src/node/lifecycle_nodes.cpp",
         "src/node/logger.cpp",
         "src/node/publish_pose.cpp",
+        "src/node/publish_twist.cpp",
         "src/node/set_bool.cpp",
         "src/node/set_empty.cpp",
         "src/node/set_parameter.cpp",
+        "src/node/set_parameters_from_file.cpp",
         "src/node/set_trigger.cpp",
         "src/node/start_executor.cpp",
         "src/node/throw_exception.cpp",
@@ -212,11 +232,15 @@ cc_library(
     ],
     hdrs = [
         "include/auto_apms_behavior_tree/util/parameter.hpp",
+        ":executor_params_gen",
     ],
     copts = [
         "-Wno-missing-template-arg-list-after-template-kw",
     ],
     includes = [
+        ".",
+        "_gen/include",
+        "_gen/include/auto_apms_behavior_tree",
         "include",
         "include/auto_apms_behavior_tree",
     ],
@@ -231,7 +255,7 @@ cc_library(
         '_AUTO_APMS_UTIL__RESOURCE_TYPE_NAME__PLUGINLIB=\\"auto_apms_util__pluginlib__plugins\\"',
         "_FILE_OFFSET_BITS=64",
     ],
-    deps = DEPENDENCIES.values() + CC_DEPS,
+    deps = DEPENDENCIES.values() + CC_DEPS + [":executor_params"],
 )
 
 cc_shared_library(
@@ -436,10 +460,12 @@ cmake_configure_file(
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_ALLOW_DYNAMIC_BLACKBOARD=allow_dynamic_blackboard",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_ALLOW_DYNAMIC_SCRIPTING_ENUMS=allow_dynamic_scripting_enums",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_ALLOW_OTHER_BUILD_HANDLERS=allow_other_build_handlers",
+        "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_BEHAVIOR_LIBRARY=behavior_library",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_BUILD_HANDLER=build_handler",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_EXCLUDE_PACKAGES_BUILD_HANDLER=build_handler_exclude_packages",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_EXCLUDE_PACKAGES_NODE=node_exclude_packages",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_GROOT2_PORT=groot2_port",
+        "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_PRELOAD_BEHAVIORS=preload_behaviors",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_STATE_CHANGE_LOGGER=state_change_logger",
         "_AUTO_APMS_BEHAVIOR_TREE__EXECUTOR_PARAM_TICK_RATE=tick_rate",
     ],
@@ -475,6 +501,7 @@ cmake_configure_file(
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_SET_PARAMETER_INT_VEC=SetParameterIntVec",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_SET_PARAMETER_DOUBLE_VEC=SetParameterDoubleVec",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_SET_PARAMETER_STRING_VEC=SetParameterStringVec",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_SET_PARAMETERS_FROM_FILE=SetParametersFromFile",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_GET_PARAMETER=GetParameter",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_GET_PARAMETER_BOOL=GetParameterBool",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_GET_PARAMETER_INT=GetParameterInt",
@@ -490,14 +517,21 @@ cmake_configure_file(
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_SET_EMPTY=SetEmpty",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_SET_TRIGGER=SetTrigger",
         "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_PUBLISH_POSE=PublishPose",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_PUBLISH_TWIST=PublishTwist",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_LOAD_NODE=CompositionLoadNode",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_UNLOAD_NODE=CompositionUnloadNode",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_GET_STATE=LifecycleGetState",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_CHANGE_STATE=LifecycleChangeState",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_CONFIGURE=LifecycleConfigure",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_CLEANUP=LifecycleCleanup",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_ACTIVATE=LifecycleActivate",
+        "_AUTO_APMS_BEHAVIOR_TREE__BUILTIN_NODE_NAME_DEACTIVATE=LifecycleDeactivate",
     ],
 )
 
 genrule(
     name = "gen_behavior_tree_nodes_metadata",
     srcs = [
-        ":auto_apms_behavior_tree_behavior_tree_nodes",
-        ":nodes_runtime_libraries",
         ":standard_nodes_yaml",
     ],
     outs = [
@@ -523,9 +557,12 @@ LIB_PATHS="$$(printf '%s\\n' "$$OUT_LINES" | sed -n '1p')"
 REG_TYPES="$$(printf '%s\\n' "$$OUT_LINES" | sed -n '2p')"
 $(location :ament_prefix_wrapper) $(location @auto_apms_behavior_tree_core//:create_node_model) "$$MANIFEST_OUT" "$$LIB_PATHS" "$$REG_TYPES" "$$MODEL_OUT"
 $(location :ament_prefix_wrapper) $(location @auto_apms_behavior_tree_core//:create_node_model_header) "$$MANIFEST_OUT" "$$MODEL_OUT" auto_apms_behavior_tree "$$HEADER_OUT"
+sed -i 's/std::__1::/std::/g' "$$HEADER_OUT"
 """,
     tools = [
         ":ament_prefix_wrapper",
+        ":auto_apms_behavior_tree_behavior_tree_nodes",
+        ":nodes_runtime_libraries",
         "@auto_apms_behavior_tree_core//:create_node_manifest",
         "@auto_apms_behavior_tree_core//:create_node_model",
         "@auto_apms_behavior_tree_core//:create_node_model_header",

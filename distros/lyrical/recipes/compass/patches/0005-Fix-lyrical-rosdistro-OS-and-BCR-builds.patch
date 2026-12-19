@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:47:16 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ .../compass_conversions/message_filter.hpp        |  9 ++++++---
+ compass_conversions/src/message_filter.cpp        | 15 ++++++++++-----
+ .../magnetometer_bias_remover_nodelet.cpp         |  3 ++-
+ 3 files changed, 18 insertions(+), 9 deletions(-)
+
+diff --git a/compass_conversions/include/compass_conversions/message_filter.hpp b/compass_conversions/include/compass_conversions/message_filter.hpp
+index 6e9d6b5b049c81512c52849d7bba4422df875207..b00e1d2506b9253d891de4f5d10788570a5738ef 100644
+--- a/compass_conversions/include/compass_conversions/message_filter.hpp
++++ b/compass_conversions/include/compass_conversions/message_filter.hpp
+@@ -412,7 +412,8 @@ public:
+     azimuth_connection_.disconnect();
+     // The explicit cast to boost:function is needed to retain the message event metadata
+     azimuth_connection_ = f.registerCallback(
+-      std::function<void(const AzimuthEventType&)>(std::bind_front(&CompassFilter::cbAzimuth, this)));
++      std::function<void(const AzimuthEventType&)>(
++        [this](const AzimuthEventType& ev) { this->cbAzimuth(ev); }));
+   }
+ 
+   template<class FixInput>
+@@ -420,7 +421,8 @@ public:
+     fix_connection_.disconnect();
+     // The explicit cast to boost:function is needed to retain the message event metadata
+     fix_connection_ = f.registerCallback(
+-      std::function<void(const FixEventType&)>(std::bind_front(&CompassFilter::cbFix, this)));
++      std::function<void(const FixEventType&)>(
++        [this](const FixEventType& ev) { this->cbFix(ev); }));
+   }
+ 
+   template<class UTMZoneInput>
+@@ -428,7 +430,8 @@ public:
+     utm_zone_connection_.disconnect();
+     // The explicit cast to boost:function is needed to retain the message event metadata
+     utm_zone_connection_ = f.registerCallback(
+-      std::function<void(const UTMZoneEventType&)>(std::bind_front(&CompassFilter::cbUTMZone, this)));
++      std::function<void(const UTMZoneEventType&)>(
++        [this](const UTMZoneEventType& ev) { this->cbUTMZone(ev); }));
+   }
+ 
+ protected:
+diff --git a/compass_conversions/src/message_filter.cpp b/compass_conversions/src/message_filter.cpp
+index 199c2e34358baa6bf6b3212bfdb1491de9626784..b2427df3472d221171828bdf3bc64551a647afd2 100644
+--- a/compass_conversions/src/message_filter.cpp
++++ b/compass_conversions/src/message_filter.cpp
+@@ -94,15 +94,20 @@ void UniversalAzimuthSubscriber::subscribe(
+     imu_sub_.subscribe(node, topic + "/imu", qos, subscribe_options);
+ 
+     az_sub_.registerCallback(
+-      std::function<void(const AzimuthEventType&)>(std::bind_front(&UniversalAzimuthSubscriber::azCb, this)));
++      std::function<void(const AzimuthEventType&)>(
++        [this](const AzimuthEventType& ev) { this->azCb(ev); }));
+     pose_sub_.registerCallback(
+-      std::function<void(const PoseEventType&)>(std::bind_front(&UniversalAzimuthSubscriber::poseCb, this)));
++      std::function<void(const PoseEventType&)>(
++        [this](const PoseEventType& ev) { this->poseCb(ev); }));
+     quat_sub_.registerCallback(
+-      std::function<void(const QuatEventType&)>(std::bind_front(&UniversalAzimuthSubscriber::quatCb, this)));
++      std::function<void(const QuatEventType&)>(
++        [this](const QuatEventType& ev) { this->quatCb(ev); }));
+     imu_sub_.registerCallback(
+-      std::function<void(const ImuEventType&)>(std::bind_front(&UniversalAzimuthSubscriber::imuCb, this)));
++      std::function<void(const ImuEventType&)>(
++        [this](const ImuEventType& ev) { this->imuCb(ev); }));
+     ser_sub_.registerCallback(
+-      std::function<void(const SerializedEventType&)>(std::bind_front(&UniversalAzimuthSubscriber::serCb, this)));
++      std::function<void(const SerializedEventType&)>(
++        [this](const SerializedEventType& ev) { this->serCb(ev); }));
+ 
+     const auto log = rclcpp::node_interfaces::get_node_logging_interface(node_);
+     RCLCPP_INFO(
+diff --git a/magnetometer_pipeline/nodelets/magnetometer_bias_remover_nodelet.cpp b/magnetometer_pipeline/nodelets/magnetometer_bias_remover_nodelet.cpp
+index a85d7a9bf3c6b62a5f21a619120982b0c5785d06..dcb78b4b9efb09ea3c82125fca7b5840f58ccad3 100644
+--- a/magnetometer_pipeline/nodelets/magnetometer_bias_remover_nodelet.cpp
++++ b/magnetometer_pipeline/nodelets/magnetometer_bias_remover_nodelet.cpp
+@@ -56,7 +56,8 @@ void MagnetometerBiasRemoverNodelet::onInit() {
+   remover_ = std::make_unique<BiasRemoverFilter>(*this, *mag_sub_, *mag_bias_sub_);
+   remover_->configFromParams();
+   remover_->registerCallback(
+-    std::function<void(const Field&)>(std::bind_front(&MagnetometerBiasRemoverNodelet::cb, this)));
++    std::function<void(const Field&)>(
++      [this](const Field& msg) { this->cb(msg); }));
+ }
+ 
+ void MagnetometerBiasRemoverNodelet::cb(const Field& msg) {

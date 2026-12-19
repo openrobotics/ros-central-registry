@@ -1,0 +1,668 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:48:47 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ .../canopen_ros2_control/canopen_system.hpp   |  59 +++++++-
+ .../canopen_ros2_control/cia402_data.hpp      |  53 +++++--
+ .../canopen_ros2_control/cia402_system.hpp    |   6 +-
+ .../canopen_ros2_control/robot_system.hpp     |   8 +-
+ canopen_ros2_control/src/canopen_system.cpp   | 133 +++++++++--------
+ canopen_ros2_control/src/cia402_system.cpp    | 135 ++++++++++--------
+ canopen_ros2_control/src/robot_system.cpp     |  10 +-
+ 7 files changed, 259 insertions(+), 145 deletions(-)
+
+diff --git a/canopen_ros2_control/include/canopen_ros2_control/canopen_system.hpp b/canopen_ros2_control/include/canopen_ros2_control/canopen_system.hpp
+index bc68060b89b31cdb3e7eac2d3553e0c7aba8e1f9..2d58e33a3981ce85b992a108b06172b7659b4d02 100644
+--- a/canopen_ros2_control/include/canopen_ros2_control/canopen_system.hpp
++++ b/canopen_ros2_control/include/canopen_ros2_control/canopen_system.hpp
+@@ -427,10 +427,12 @@ public:
+     const hardware_interface::HardwareComponentInterfaceParams & params) override;
+ 
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+-  std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++  on_export_state_interfaces() override;
+ 
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+-  std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
++  std::vector<hardware_interface::CommandInterface::SharedPtr>
++  on_export_command_interfaces() override;
+ 
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+   hardware_interface::CallbackReturn on_configure(
+@@ -461,6 +463,59 @@ public:
+     const rclcpp::Time & time, const rclcpp::Duration & period) override;
+ 
+ protected:
++  void add_state_interface(
++    std::vector<hardware_interface::StateInterface::ConstSharedPtr> & state_interfaces,
++    const std::string & prefix, const std::string & interface_name, double * value_ptr)
++  {
++    auto handle = std::make_shared<hardware_interface::StateInterface>(prefix, interface_name);
++    (void)handle->set_value(*value_ptr);
++    state_bindings_.emplace_back(handle, value_ptr);
++    state_interfaces.emplace_back(handle);
++  }
++
++  void add_command_interface(
++    std::vector<hardware_interface::CommandInterface::SharedPtr> & command_interfaces,
++    const std::string & prefix, const std::string & interface_name, double * value_ptr)
++  {
++    auto handle = std::make_shared<hardware_interface::CommandInterface>(prefix, interface_name);
++    (void)handle->set_value(*value_ptr);
++    command_bindings_.emplace_back(handle, value_ptr);
++    command_interfaces.emplace_back(handle);
++  }
++
++  void sync_state_interfaces()
++  {
++    for (auto & [handle, ptr] : state_bindings_)
++    {
++      (void)handle->set_value(*ptr);
++    }
++  }
++
++  void sync_command_interfaces_from_handles()
++  {
++    for (auto & [handle, ptr] : command_bindings_)
++    {
++      double val = *ptr;
++      if (handle->get_value(val, false))
++      {
++        *ptr = val;
++      }
++    }
++  }
++
++  void sync_command_interfaces_to_handles()
++  {
++    for (auto & [handle, ptr] : command_bindings_)
++    {
++      (void)handle->set_value(*ptr);
++    }
++  }
++
++  std::vector<std::pair<std::shared_ptr<hardware_interface::StateInterface>, double *>>
++    state_bindings_;
++  std::vector<std::pair<hardware_interface::CommandInterface::SharedPtr, double *>>
++    command_bindings_;
++
+   std::shared_ptr<ros2_canopen::DeviceContainer> device_container_;
+   std::shared_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
+   // can stuff
+diff --git a/canopen_ros2_control/include/canopen_ros2_control/cia402_data.hpp b/canopen_ros2_control/include/canopen_ros2_control/cia402_data.hpp
+index eb583066dfc8ea0d0b487a9cba866b94fd93fcf5..ce78fcc05de4c4110efb7ba8b1f3828ac07b291b 100644
+--- a/canopen_ros2_control/include/canopen_ros2_control/cia402_data.hpp
++++ b/canopen_ros2_control/include/canopen_ros2_control/cia402_data.hpp
+@@ -112,31 +112,47 @@ struct Cia402Data
+     return true;
+   }
+ 
+-  void export_state_interface(std::vector<hardware_interface::StateInterface> & state_interfaces)
++  std::vector<std::pair<std::shared_ptr<hardware_interface::StateInterface>, double *>>
++    state_bindings;
++  std::vector<std::pair<hardware_interface::CommandInterface::SharedPtr, double *>>
++    command_bindings;
++
++  void export_state_interface(
++    std::vector<hardware_interface::StateInterface::ConstSharedPtr> & state_interfaces)
+   {
++    state_bindings.clear();
++    auto add_state = [&](const std::string & iface, double * ptr) {
++      auto handle = std::make_shared<hardware_interface::StateInterface>(joint_name, iface);
++      (void)handle->set_value(*ptr);
++      state_bindings.emplace_back(handle, ptr);
++      state_interfaces.emplace_back(handle);
++    };
+     // actual position
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      joint_name, hardware_interface::HW_IF_POSITION, &actual_position));
++    add_state(hardware_interface::HW_IF_POSITION, &actual_position);
+ 
+     // actual speed
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      joint_name, hardware_interface::HW_IF_VELOCITY, &actual_velocity));
++    add_state(hardware_interface::HW_IF_VELOCITY, &actual_velocity);
+ 
+     // actual effort
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      joint_name, hardware_interface::HW_IF_EFFORT, &actual_effort));
++    add_state(hardware_interface::HW_IF_EFFORT, &actual_effort);
+   }
+ 
+   void export_command_interface(
+-    std::vector<hardware_interface::CommandInterface> & command_interfaces)
++    std::vector<hardware_interface::CommandInterface::SharedPtr> & command_interfaces)
+   {
++    command_bindings.clear();
++    auto add_command = [&](const std::string & iface, double * ptr) {
++      auto handle = std::make_shared<hardware_interface::CommandInterface>(joint_name, iface);
++      (void)handle->set_value(*ptr);
++      command_bindings.emplace_back(handle, ptr);
++      command_interfaces.emplace_back(handle);
++    };
+     if (
+       command_interface_to_operation_mode.find(joint_name + "/" + "position") !=
+       command_interface_to_operation_mode.end())
+     {
+       // target position
+-      command_interfaces.emplace_back(
+-        joint_name, hardware_interface::HW_IF_POSITION, &target_position);
++      add_command(hardware_interface::HW_IF_POSITION, &target_position);
+       interfaces.push_back(joint_name + "/" + "position");
+     }
+     if (
+@@ -144,8 +160,7 @@ struct Cia402Data
+       command_interface_to_operation_mode.end())
+     {
+       // target velocity
+-      command_interfaces.emplace_back(
+-        joint_name, hardware_interface::HW_IF_VELOCITY, &target_velocity);
++      add_command(hardware_interface::HW_IF_VELOCITY, &target_velocity);
+       interfaces.push_back(joint_name + "/" + "velocity");
+     }
+     if (
+@@ -153,7 +168,7 @@ struct Cia402Data
+       command_interface_to_operation_mode.end())
+     {
+       // target effort
+-      command_interfaces.emplace_back(joint_name, hardware_interface::HW_IF_EFFORT, &target_torque);
++      add_command(hardware_interface::HW_IF_EFFORT, &target_torque);
+       interfaces.push_back(joint_name + "/" + "effort");
+     }
+   }
+@@ -163,10 +178,22 @@ struct Cia402Data
+     actual_position = driver->get_position();
+     actual_velocity = driver->get_speed();
+     actual_effort = driver->get_effort();
++    for (auto & [handle, ptr] : state_bindings)
++    {
++      (void)handle->set_value(*ptr);
++    }
+   }
+ 
+   void write_target()
+   {
++    for (auto & [handle, ptr] : command_bindings)
++    {
++      double val = *ptr;
++      if (handle->get_value(val, false))
++      {
++        *ptr = val;
++      }
++    }
+     const uint16_t & mode = driver->get_mode();
+     switch (mode)
+     {
+diff --git a/canopen_ros2_control/include/canopen_ros2_control/cia402_system.hpp b/canopen_ros2_control/include/canopen_ros2_control/cia402_system.hpp
+index ab079a1b5d2252872cc45c94d794ab5433d1e0f9..4aabed6290498de277d6c2ad75feb5016e0a3b74 100644
+--- a/canopen_ros2_control/include/canopen_ros2_control/cia402_system.hpp
++++ b/canopen_ros2_control/include/canopen_ros2_control/cia402_system.hpp
+@@ -96,10 +96,12 @@ public:
+   hardware_interface::CallbackReturn on_configure(const rclcpp_lifecycle::State & previous_state);
+ 
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+-  std::vector<hardware_interface::StateInterface> export_state_interfaces();
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++  on_export_state_interfaces() override;
+ 
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+-  std::vector<hardware_interface::CommandInterface> export_command_interfaces();
++  std::vector<hardware_interface::CommandInterface::SharedPtr>
++  on_export_command_interfaces() override;
+ 
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State & previous_state);
+diff --git a/canopen_ros2_control/include/canopen_ros2_control/robot_system.hpp b/canopen_ros2_control/include/canopen_ros2_control/robot_system.hpp
+index 3a8072d26ed501f6d2dc7f473f55415c43ac54e4..0335ede43c46c66199a0fd4fc1cb59b5bee74205 100644
+--- a/canopen_ros2_control/include/canopen_ros2_control/robot_system.hpp
++++ b/canopen_ros2_control/include/canopen_ros2_control/robot_system.hpp
+@@ -78,7 +78,8 @@ public:
+    * @return std::vector<hardware_interface::StateInterface>
+    */
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+-  std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++  on_export_state_interfaces() override;
+ 
+   /**
+    * @brief Export the command interfaces for this system.
+@@ -92,10 +93,11 @@ public:
+    * - Halt Command
+    * - Recover Command
+    *
+-   * @return std::vector<hardware_interface::CommandInterface>
++   * @return std::vector<hardware_interface::CommandInterface::SharedPtr>
+    */
+   CANOPEN_ROS2_CONTROL__VISIBILITY_PUBLIC
+-  std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
++  std::vector<hardware_interface::CommandInterface::SharedPtr>
++  on_export_command_interfaces() override;
+ 
+   /**
+    * @brief Cleanup the hardware interface
+diff --git a/canopen_ros2_control/src/canopen_system.cpp b/canopen_ros2_control/src/canopen_system.cpp
+index 7ff8b8802a83e90722b71d31b98118e1cf66ce62..6cfd358b973f2250a914e48db77a63b8dbf23010 100644
+--- a/canopen_ros2_control/src/canopen_system.cpp
++++ b/canopen_ros2_control/src/canopen_system.cpp
+@@ -165,9 +165,11 @@ void CanopenSystem::initDeviceContainer()
+   RCLCPP_INFO(device_container_->get_logger(), "Initialisation successful.");
+ }
+ 
+-std::vector<hardware_interface::StateInterface> CanopenSystem::export_state_interfaces()
++std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++CanopenSystem::on_export_state_interfaces()
+ {
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++  state_bindings_.clear();
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
+   for (uint i = 0; i < info_.joints.size(); i++)
+   {
+     if (info_.joints[i].parameters.find("node_id") == info_.joints[i].parameters.end())
+@@ -176,50 +178,52 @@ std::vector<hardware_interface::StateInterface> CanopenSystem::export_state_inte
+       continue;
+     }
+     const uint8_t node_id = static_cast<uint8_t>(std::stoi(info_.joints[i].parameters["node_id"]));
+-    //      RCLCPP_INFO(kLogger, "node id on export state interface for joint: '%s' is '%s'",
+-    //      info_.joints[i].name.c_str(), info_.joints[i].parameters["node_id"].c_str());
+ 
+     // rpdo index
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "rpdo/index", &canopen_data_[node_id].rpdo_data.index));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "rpdo/subindex", &canopen_data_[node_id].rpdo_data.subindex));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "rpdo/data", &canopen_data_[node_id].rpdo_data.data));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "nmt/state", &canopen_data_[node_id].nmt_state.state));
+-
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/error_code", &canopen_data_[node_id].emcy_data.error_code));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/error_register",
+-      &canopen_data_[node_id].emcy_data.error_register));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code1",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code1));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code2",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code2));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code3",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code3));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code4",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code4));
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, "emcy/manufacturer_error_code5",
+-      &canopen_data_[node_id].emcy_data.manufacturer_error_code5));
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "rpdo/index", &canopen_data_[node_id].rpdo_data.index);
++
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "rpdo/subindex",
++      &canopen_data_[node_id].rpdo_data.subindex);
++
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "rpdo/data", &canopen_data_[node_id].rpdo_data.data);
++
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "nmt/state", &canopen_data_[node_id].nmt_state.state);
++
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/error_code",
++      &canopen_data_[node_id].emcy_data.error_code);
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/error_register",
++      &canopen_data_[node_id].emcy_data.error_register);
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/manufacturer_error_code1",
++      &canopen_data_[node_id].emcy_data.manufacturer_error_code1);
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/manufacturer_error_code2",
++      &canopen_data_[node_id].emcy_data.manufacturer_error_code2);
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/manufacturer_error_code3",
++      &canopen_data_[node_id].emcy_data.manufacturer_error_code3);
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/manufacturer_error_code4",
++      &canopen_data_[node_id].emcy_data.manufacturer_error_code4);
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, "emcy/manufacturer_error_code5",
++      &canopen_data_[node_id].emcy_data.manufacturer_error_code5);
+   }
+ 
+   return state_interfaces;
+ }
+ 
+-std::vector<hardware_interface::CommandInterface> CanopenSystem::export_command_interfaces()
++std::vector<hardware_interface::CommandInterface::SharedPtr>
++CanopenSystem::on_export_command_interfaces()
+ {
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
++  command_bindings_.clear();
++  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
+   for (uint i = 0; i < info_.joints.size(); i++)
+   {
+     if (info_.joints[i].parameters.find("node_id") == info_.joints[i].parameters.end())
+@@ -230,27 +234,35 @@ std::vector<hardware_interface::CommandInterface> CanopenSystem::export_command_
+ 
+     const uint8_t node_id = static_cast<uint8_t>(std::stoi(info_.joints[i].parameters["node_id"]));
+ 
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/index", &canopen_data_[node_id].tpdo_data.index));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/subindex", &canopen_data_[node_id].tpdo_data.subindex));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/data", &canopen_data_[node_id].tpdo_data.data));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "tpdo/ons", &canopen_data_[node_id].tpdo_data.one_shot));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/reset", &canopen_data_[node_id].nmt_state.reset_ons));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/reset_fbk", &canopen_data_[node_id].nmt_state.reset_fbk));
+-
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/start", &canopen_data_[node_id].nmt_state.start_ons));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "nmt/start_fbk", &canopen_data_[node_id].nmt_state.start_fbk));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "tpdo/index",
++      &canopen_data_[node_id].tpdo_data.index);
++
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "tpdo/subindex",
++      &canopen_data_[node_id].tpdo_data.subindex);
++
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "tpdo/data",
++      &canopen_data_[node_id].tpdo_data.data);
++
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "tpdo/ons",
++      &canopen_data_[node_id].tpdo_data.one_shot);
++
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "nmt/reset",
++      &canopen_data_[node_id].nmt_state.reset_ons);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "nmt/reset_fbk",
++      &canopen_data_[node_id].nmt_state.reset_fbk);
++
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "nmt/start",
++      &canopen_data_[node_id].nmt_state.start_ons);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "nmt/start_fbk",
++      &canopen_data_[node_id].nmt_state.start_fbk);
+   }
+ 
+   return command_interfaces;
+@@ -296,12 +308,14 @@ hardware_interface::return_type CanopenSystem::read(
+     }
+   }
+ 
++  sync_state_interfaces();
+   return hardware_interface::return_type::OK;
+ }
+ 
+ hardware_interface::return_type CanopenSystem::write(
+   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
+ {
++  sync_command_interfaces_from_handles();
+   // TODO(anyone): write robot's commands'
+   auto drivers = device_container_->get_registered_drivers();
+ 
+@@ -342,6 +356,7 @@ hardware_interface::return_type CanopenSystem::write(
+     }
+   }
+ 
++  sync_command_interfaces_to_handles();
+   return hardware_interface::return_type::OK;
+ }
+ 
+diff --git a/canopen_ros2_control/src/cia402_system.cpp b/canopen_ros2_control/src/cia402_system.cpp
+index f5f117da084228d44ad48f92263c69f8760b47a2..33a20868a458448aa3b229460a913a9a94d914f4 100644
+--- a/canopen_ros2_control/src/cia402_system.cpp
++++ b/canopen_ros2_control/src/cia402_system.cpp
+@@ -113,12 +113,13 @@ hardware_interface::CallbackReturn Cia402System::on_configure(
+   return CallbackReturn::SUCCESS;
+ }
+ 
+-std::vector<hardware_interface::StateInterface> Cia402System::export_state_interfaces()
++std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++Cia402System::on_export_state_interfaces()
+ {
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
+ 
+   // underlying base class export first
+-  state_interfaces = CanopenSystem::export_state_interfaces();
++  state_interfaces = CanopenSystem::on_export_state_interfaces();
+ 
+   for (uint i = 0; i < info_.joints.size(); i++)
+   {
+@@ -139,28 +140,29 @@ std::vector<hardware_interface::StateInterface> Cia402System::export_state_inter
+     auto motor_key = getMotorKey(node_id, channel);
+ 
+     // actual position
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, hardware_interface::HW_IF_POSITION,
+-      &motor_data_[motor_key].actual_position));
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, hardware_interface::HW_IF_POSITION,
++      &motor_data_[motor_key].actual_position);
+     // actual speed
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, hardware_interface::HW_IF_VELOCITY,
+-      &motor_data_[motor_key].actual_speed));
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, hardware_interface::HW_IF_VELOCITY,
++      &motor_data_[motor_key].actual_speed);
+     // actual effort
+-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+-      info_.joints[i].name, hardware_interface::HW_IF_EFFORT,
+-      &motor_data_[motor_key].actual_effort));
++    add_state_interface(
++      state_interfaces, info_.joints[i].name, hardware_interface::HW_IF_EFFORT,
++      &motor_data_[motor_key].actual_effort);
+   }
+ 
+   return state_interfaces;
+ }
+ 
+-std::vector<hardware_interface::CommandInterface> Cia402System::export_command_interfaces()
++std::vector<hardware_interface::CommandInterface::SharedPtr>
++Cia402System::on_export_command_interfaces()
+ {
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
++  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
+ 
+   // underlying base class export first
+-  command_interfaces = CanopenSystem::export_command_interfaces();
++  command_interfaces = CanopenSystem::on_export_command_interfaces();
+ 
+   for (uint i = 0; i < info_.joints.size(); i++)
+   {
+@@ -182,66 +184,72 @@ std::vector<hardware_interface::CommandInterface> Cia402System::export_command_i
+     auto motor_key = getMotorKey(node_id, channel);
+ 
+     // target
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, hardware_interface::HW_IF_POSITION,
+-      &motor_data_[motor_key].target.position_value));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, hardware_interface::HW_IF_VELOCITY,
+-      &motor_data_[motor_key].target.velocity_value));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, hardware_interface::HW_IF_EFFORT,
+-      &motor_data_[motor_key].target.torque_value));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, hardware_interface::HW_IF_POSITION,
++      &motor_data_[motor_key].target.position_value);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, hardware_interface::HW_IF_VELOCITY,
++      &motor_data_[motor_key].target.velocity_value);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, hardware_interface::HW_IF_EFFORT,
++      &motor_data_[motor_key].target.torque_value);
+     // init
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "init_cmd", &motor_data_[motor_key].init.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "init_fbk", &motor_data_[motor_key].init.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "init_cmd", &motor_data_[motor_key].init.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "init_fbk", &motor_data_[motor_key].init.resp);
+ 
+     // halt
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "halt_cmd", &motor_data_[motor_key].halt.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "halt_fbk", &motor_data_[motor_key].halt.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "halt_cmd", &motor_data_[motor_key].halt.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "halt_fbk", &motor_data_[motor_key].halt.resp);
+ 
+     // recover
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "recover_cmd", &motor_data_[motor_key].recover.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "recover_fbk", &motor_data_[motor_key].recover.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "recover_cmd",
++      &motor_data_[motor_key].recover.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "recover_fbk",
++      &motor_data_[motor_key].recover.resp);
+ 
+     // set position mode
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "position_mode_cmd", &motor_data_[motor_key].position_mode.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "position_mode_fbk", &motor_data_[motor_key].position_mode.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "position_mode_cmd",
++      &motor_data_[motor_key].position_mode.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "position_mode_fbk",
++      &motor_data_[motor_key].position_mode.resp);
+ 
+     // set velocity mode
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "velocity_mode_cmd", &motor_data_[motor_key].velocity_mode.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "velocity_mode_fbk", &motor_data_[motor_key].velocity_mode.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "velocity_mode_cmd",
++      &motor_data_[motor_key].velocity_mode.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "velocity_mode_fbk",
++      &motor_data_[motor_key].velocity_mode.resp);
+ 
+     // set cyclic velocity mode
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "cyclic_velocity_mode_cmd",
+-      &motor_data_[motor_key].cyclic_velocity_mode.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "cyclic_velocity_mode_fbk",
+-      &motor_data_[motor_key].cyclic_velocity_mode.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "cyclic_velocity_mode_cmd",
++      &motor_data_[motor_key].cyclic_velocity_mode.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "cyclic_velocity_mode_fbk",
++      &motor_data_[motor_key].cyclic_velocity_mode.resp);
+     // set cyclic position mode
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "cyclic_position_mode_cmd",
+-      &motor_data_[motor_key].cyclic_position_mode.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "cyclic_position_mode_fbk",
+-      &motor_data_[motor_key].cyclic_position_mode.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "cyclic_position_mode_cmd",
++      &motor_data_[motor_key].cyclic_position_mode.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "cyclic_position_mode_fbk",
++      &motor_data_[motor_key].cyclic_position_mode.resp);
+     // set interpolated position mode
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "interpolated_position_mode_cmd",
+-      &motor_data_[motor_key].interpolated_position_mode.ons_cmd));
+-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+-      info_.joints[i].name, "interpolated_position_mode_fbk",
+-      &motor_data_[motor_key].interpolated_position_mode.resp));
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "interpolated_position_mode_cmd",
++      &motor_data_[motor_key].interpolated_position_mode.ons_cmd);
++    add_command_interface(
++      command_interfaces, info_.joints[i].name, "interpolated_position_mode_fbk",
++      &motor_data_[motor_key].interpolated_position_mode.resp);
+   }
+ 
+   return command_interfaces;
+@@ -284,12 +292,14 @@ hardware_interface::return_type Cia402System::read(
+     motor_data_[it->first].actual_effort = motion_controller_driver->get_effort(channel);
+   }
+ 
++  sync_state_interfaces();
+   return ret_val;
+ }
+ 
+ hardware_interface::return_type Cia402System::write(
+   const rclcpp::Time & time, const rclcpp::Duration & period)
+ {
++  sync_command_interfaces_from_handles();
+   auto drivers = device_container_->get_registered_drivers();
+ 
+   // Process NMT commands per node (not per channel)
+@@ -362,6 +372,7 @@ hardware_interface::return_type Cia402System::write(
+     }
+   }
+ 
++  sync_command_interfaces_to_handles();
+   return hardware_interface::return_type::OK;
+ }
+ 
+diff --git a/canopen_ros2_control/src/robot_system.cpp b/canopen_ros2_control/src/robot_system.cpp
+index 79ec97da245575d24b1ee1713e98f9757869a090..65363e5592f361236b0823007fd1d671427c39e1 100644
+--- a/canopen_ros2_control/src/robot_system.cpp
++++ b/canopen_ros2_control/src/robot_system.cpp
+@@ -173,9 +173,10 @@ hardware_interface::CallbackReturn RobotSystem::on_shutdown(
+   return CallbackReturn::SUCCESS;
+ }
+ 
+-std::vector<hardware_interface::StateInterface> RobotSystem::export_state_interfaces()
++std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++RobotSystem::on_export_state_interfaces()
+ {
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
+ 
+   // Iterate over joints in xacro
+   for (canopen_ros2_control::Cia402Data & data : robot_motor_data_)
+@@ -185,9 +186,10 @@ std::vector<hardware_interface::StateInterface> RobotSystem::export_state_interf
+   return state_interfaces;
+ }
+ 
+-std::vector<hardware_interface::CommandInterface> RobotSystem::export_command_interfaces()
++std::vector<hardware_interface::CommandInterface::SharedPtr>
++RobotSystem::on_export_command_interfaces()
+ {
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
++  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
+ 
+   // Iterate over joints in xacro
+   for (canopen_ros2_control::Cia402Data & data : robot_motor_data_)

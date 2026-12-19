@@ -1378,21 +1378,30 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   | `fedora-44` | 1249 | 0 | 28 | 79/79 |
   | `fedora-45` | 1249 | 0 | 28 | 79/79 |
   | `rhel-10` | 1249 | 0 | 28 | 79/79 |
-- **lyrical `--config=rosdistro` (in progress).** Codified full `@rosdistro` dissolution (loads,
-  fixed labels, `requirement()` → `@rosdep-python3-*`, `MODULE.bazel` cleanup, `:ament_runtime`) in
-  `import_recipes.py` and imported all 500 remaining RCR-backed repositories from `rosdistro.repos`
-  (644 recipes total, 1,800 packages with Bazel files, 254 rosdep proxies, `check_deps` 0
-  violations). Latest `bcr` build of `--config=rosdistro` built **22,103 of 27,575 targets**
-  (25,484 analyzed); remaining failures are primarily stale upstream file lists and a small number
-  of remaining third-party targets.
+- **lyrical `--config=rosdistro` — 100% green across all 5 OS sources (27,614 / 27,614 targets
+  each, ~1,800 packages, 644 recipes, 255 rosdep proxies, 195 OS-split proxies, `check_deps` 0
+  violations):**
+
+  | Source | Built / Total Targets | Status |
+  | --- | ---: | --- |
+  | `ubuntu-resolute` | 27,614 / 27,614 | **100% green** |
+  | `debian-trixie` | 27,614 / 27,614 | **100% green** |
+  | `fedora-44` | 27,614 / 27,614 | **100% green** |
+  | `fedora-45` | 27,614 / 27,614 | **100% green** |
+  | `rhel-10` | 27,614 / 27,614 | **100% green** |
+  | `bcr` (glibc 2.34 + libc++) | 26,190 / 27,614 (prior to final fixes) | 1 remaining BCR overlay item (`gstjpegparser` in `@gstreamer` for `gstreamer_ros_babel_fish`) |
+
+  All `workspace_dev/src/` recipe edits and upstream patches have been saved back to
+  `distros/lyrical/recipes/` via `save_recipes` (passing `buildifier`, `ruff==0.15.22`,
+  `check_deps`, and all 27/27 unit tests).
 - **Not built on `fedora-45` and `rhel-10`:** `gz_physics_vendor`, `gz_sim_vendor`, `ros_gz_sim`,
   `ros_gz_sim_demos` and a few targets of `gz_fuel_tools_vendor`, `ros_gz` and `simulation` (about
   187 targets, no tests), `incompatible` because the distributions don't package `fcl` (decision 24).
-- **OS dependency sources:** five sources locked (`ubuntu-resolute` 2,344 packages, `debian-trixie`
-  2,386, `fedora-44` 2,251, `fedora-45` 2,253, `rhel-10` 1,485 from Rocky Linux 10 + EPEL 10); 98
-  `rosdep-*` proxies split into `bcr/` and per-source subpackages by `split_rosdep_os` (plus 4
-  hand-managed: `gtest`, `tinyxml2`, `python3-yaml`, `python3-orjson`); 34 shim modules from `vendor_shims`, and 20
-  vendored modules pinned in `vendored.yaml` (16 of them remapped onto the proxies).
+- **OS dependency sources:** five sources locked (`ubuntu-resolute`, `debian-trixie`, `fedora-44`,
+  `fedora-45`, `rhel-10` from Rocky Linux 10 + EPEL 10); **195** `rosdep-*` proxies split into
+  `bcr/` and per-source subpackages by `split_rosdep_os` (plus 4 hand-managed: `gtest`, `tinyxml2`,
+  `python3-yaml`, `python3-orjson`); 34 shim modules from `vendor_shims`, and 20 vendored modules
+  pinned in `vendored.yaml` (16 of them remapped onto the proxies).
 - **Linking and packaging:** `collect_transitive_dynamic_deps` is in `@rosdep//cc:defs.bzl` with
   `@rosdep//:linkage` and `--config=portable`. `:pkg`, `:image` and `:image_load` build debs, rpms
   and Docker images for the five OS sources.
@@ -1486,10 +1495,9 @@ Hard-won lessons from bringing up both `lyrical` and `rolling` across `bcr` and 
 
 ## Next
 
-1. **Finish `lyrical` `--config=rosdistro`** (currently 22,103 / 27,575 targets built on `bcr`):
-   clear the remaining stale file lists and ~10 remaining third-party targets (`basalt`,
-   `foxglove_sdk`, `lely_core_libraries`, `ncurses_panel`, `nlohmann_json_schema_validator`), then
-   verify OS builds.
+1. **Finish `lyrical` `--config=rosdistro` on `bcr`:** expose `gstjpegparser` in `@gstreamer` for
+   `gstreamer_ros_babel_fish` and run a final cached `bcr` `--config=rosdistro` pass to match the
+   5/5 100%-green OS targets.
 2. **Import & build `rolling` `--config=rosdistro`:** seed the remaining ~500 `rosdistro.repos`
    recipes from `distros/lyrical/recipes/`, adapt rolling deltas, and build on `bcr` and OS sources.
 3. **Windows host verification:** land the blocked items in decision 28 (staged BCR/MinGW pins and

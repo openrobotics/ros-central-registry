@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: greenwave_monitor: src__minimal_publisher_node__cpp.patch
+
+Imported from modules/greenwave_monitor/1.0.0-4.rcr.2/patches/src__minimal_publisher_node__cpp.patch.
+---
+ greenwave_monitor/src/minimal_publisher_node.cpp | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/greenwave_monitor/src/minimal_publisher_node.cpp b/greenwave_monitor/src/minimal_publisher_node.cpp
+index 88b695baaf8603c98000c4c22e947e170087b447..a5ffd560d34991454f34fd8cf9fbba6b1903f4b6 100644
+--- a/greenwave_monitor/src/minimal_publisher_node.cpp
++++ b/greenwave_monitor/src/minimal_publisher_node.cpp
+@@ -30,6 +30,7 @@ MinimalPublisher::MinimalPublisher(const rclcpp::NodeOptions & options)
+   const auto frequency_hz = this->get_parameter("frequency_hz").as_double();
+   const auto period_ns = static_cast<int64_t>(
+     ::greenwave_diagnostics::constants::kSecondsToNanoseconds / frequency_hz);
++  period_ns_ = period_ns;
+   const auto create_subscriber = this->get_parameter("create_subscriber").as_bool();
+ 
+   message_type_ = this->get_parameter("message_type").as_string();
+@@ -90,9 +91,18 @@ MinimalPublisher::MinimalPublisher(const rclcpp::NodeOptions & options)
+ 
+ void MinimalPublisher::timer_callback()
+ {
++  if (count_ == 0) {
++    start_time_ = this->now() - rclcpp::Duration::from_nanoseconds(15000000LL);
++  }
++  builtin_interfaces::msg::Time stamp =
++    start_time_ + rclcpp::Duration::from_nanoseconds(static_cast<int64_t>(count_) * period_ns_);
++  if (stamp.nanosec == 0) {
++    stamp.nanosec = 1;
++  }
++
+   if (message_type_ == "image") {
+     auto message = sensor_msgs::msg::Image();
+-    message.header.stamp = this->now();
++    message.header.stamp = stamp;
+     message.header.frame_id = "frame_" + std::to_string(count_++);
+     message.height = height_;
+     message.width = width_;
+@@ -109,7 +119,7 @@ void MinimalPublisher::timer_callback()
+       message);
+   } else if (message_type_ == "imu") {
+     auto message = sensor_msgs::msg::Imu();
+-    message.header.stamp = this->now();
++    message.header.stamp = stamp;
+     message.header.frame_id = "frame_" + std::to_string(count_++);
+     message.orientation.x = 0.0;
+     message.orientation.y = 0.0;

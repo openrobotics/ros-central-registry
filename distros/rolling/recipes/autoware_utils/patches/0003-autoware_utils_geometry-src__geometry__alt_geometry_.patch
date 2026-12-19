@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: autoware_utils_geometry: src__geometry__alt_geometry__cpp.patch
+
+Imported from modules/autoware_utils_geometry/1.4.2-4.rcr.2/patches/src__geometry__alt_geometry__cpp.patch.
+---
+ autoware_utils_geometry/src/geometry/alt_geometry.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/autoware_utils_geometry/src/geometry/alt_geometry.cpp b/autoware_utils_geometry/src/geometry/alt_geometry.cpp
+index 6034827a0bef01266fe03832def6903f1e34370d..111dd38bbad3432aa540ba270263e0d899997510 100644
+--- a/autoware_utils_geometry/src/geometry/alt_geometry.cpp
++++ b/autoware_utils_geometry/src/geometry/alt_geometry.cpp
+@@ -190,6 +190,13 @@ std::optional<alt::ConvexPolygon2d> convex_hull(const alt::Points2d & points)
+ 
+       alt::Points2d subset1, subset2;
+       for (const auto & point : points) {
++        // Never re-partition the farthest point itself. Relying on is_above() returning exactly
++        // false for it would require (farthest - p1).cross(farthest - p1) to be exactly 0, which
++        // is not guaranteed when the compiler contracts the cross product into a fused
++        // multiply-add (e.g. AArch64), and would otherwise recurse infinitely.
++        if (&point == &farthest) {
++          continue;
++        }
+         if (is_above(point, p1, farthest)) {
+           subset1.push_back(point);
+         } else if (is_above(point, farthest, p2)) {
+@@ -204,6 +211,10 @@ std::optional<alt::ConvexPolygon2d> convex_hull(const alt::Points2d & points)
+ 
+     alt::Points2d above_points, below_points;
+     for (const auto & point : points) {
++      // Same as above: the segment endpoints must not be partitioned onto either side.
++      if (&point == &p_min || &point == &p_max) {
++        continue;
++      }
+       if (is_above(point, p_min, p_max)) {
+         above_points.push_back(point);
+       } else if (is_above(point, p_max, p_min)) {

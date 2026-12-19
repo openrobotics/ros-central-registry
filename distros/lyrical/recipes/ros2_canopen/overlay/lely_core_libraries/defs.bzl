@@ -82,7 +82,7 @@ _lely_dcf = rule(
         "srcs": attr.label_list(allow_files = True, doc = "EDS/DCF files referenced by bus.yml."),
         "target": attr.string(mandatory = True),
         "_cogen": attr.label(default = "//:cogen_tool", executable = True, cfg = "exec"),
-        "_dcfgen": attr.label(default = "@rosdistro//python:dcfgen", executable = True, cfg = "exec"),
+        "_dcfgen": attr.label(default = Label("//:dcfgen"), executable = True, cfg = "exec"),
         "_install_prefix": attr.label(default = "@ros_workspace//:install_prefix"),
     },
 )

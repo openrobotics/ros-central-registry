@@ -14,6 +14,9 @@
 
 load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
 load("@cmake_configure_file//:cmake_configure_file.bzl", "cmake_configure_file")
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rosdep//cc:defs.bzl", "cc_public_headers")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library")
 load("@rules_license//rules:license.bzl", "license")
 
@@ -40,27 +43,21 @@ PROTO_NAMES = [
     "vector3d",
 ]
 
-PROTO_SRCS = ["roboception/msgs/{}.pb.cc".format(n) for n in PROTO_NAMES]
-
-PROTO_HDRS = ["roboception/msgs/{}.pb.h".format(n) for n in PROTO_NAMES]
-
-genrule(
-    name = "proto_gen",
+proto_library(
+    name = "rc_dynamics_proto",
     srcs = ["rc_dynamics_api/rc_dynamics_msgs/roboception/msgs/{}.proto".format(n) for n in PROTO_NAMES],
-    outs = PROTO_SRCS + PROTO_HDRS,
-    cmd = """
-        PROTO_ROOT=$$(dirname $$(dirname $$(dirname $(location rc_dynamics_api/rc_dynamics_msgs/roboception/msgs/dynamics.proto))))
-        $(execpath @protobuf//:protoc) --cpp_out=$(RULEDIR) --proto_path="$$PROTO_ROOT" $(SRCS)
-    """,
-    tools = ["@protobuf//:protoc"],
+    strip_import_prefix = "rc_dynamics_api/rc_dynamics_msgs",
 )
 
-cc_library(
+cc_proto_library(
     name = "protolib",
-    srcs = PROTO_SRCS,
-    hdrs = PROTO_HDRS,
-    includes = ["."],
-    deps = ["@rosdep-protobuf//:protobuf_library"],
+    deps = [":rc_dynamics_proto"],
+)
+
+cc_public_headers(
+    name = "protolib_headers",
+    extensions = [".h"],
+    deps = [":protolib"],
 )
 
 cc_library(
@@ -157,7 +154,7 @@ cc_library(
         "rc_dynamics_api/unexpected_receive_timeout.cc",
         ":project_version_cc",
     ],
-    hdrs = API_HDRS + PROTO_HDRS,
+    hdrs = API_HDRS,
     includes = [
         ".",
         "rc_dynamics_api",
@@ -166,7 +163,6 @@ cc_library(
         ":cpr_library",
         ":protolib",
         "@rosdep-curl//:curl_library",
-        "@rosdep-protobuf//:protobuf_library",
     ],
 )
 
@@ -174,7 +170,6 @@ cc_shared_library(
     name = "rc_dynamics_api",
     dynamic_deps = [
         "@rosdep-curl//:curl",
-        "@rosdep-protobuf-dev//:protobuf",
     ],
     exports_filter = ["//:__subpackages__"],
     user_link_flags = select({
@@ -294,7 +289,7 @@ ament_index(
 ament_package(
     name = "ament_package",
     build_type = "cmake",
-    headers = API_HDRS + PROTO_HDRS,
+    headers = API_HDRS + [":protolib_headers"],
     include_prefix = "",
     package_xml = "package.xml",
     deps = [

@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:47:23 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ .../dynamixel_hardware/dynamixel_hardware.hpp | 10 +++
+ dynamixel_hardware/src/dynamixel_hardware.cpp | 78 ++++++++++++++-----
+ 2 files changed, 67 insertions(+), 21 deletions(-)
+
+diff --git a/dynamixel_hardware/include/dynamixel_hardware/dynamixel_hardware.hpp b/dynamixel_hardware/include/dynamixel_hardware/dynamixel_hardware.hpp
+index c6cab968b6d2685ef6c71e79c598c6ef6f28fb33..91ab2e72aecfb59b2653ab751fe953df78c22a91 100644
+--- a/dynamixel_hardware/include/dynamixel_hardware/dynamixel_hardware.hpp
++++ b/dynamixel_hardware/include/dynamixel_hardware/dynamixel_hardware.hpp
+@@ -307,6 +307,16 @@ private:
+   std::vector<bool> pending_switch_;
+   std::vector<bool> pending_legacy_;
+   std::vector<std::set<std::string>> pending_claims_;
++
++#if DXL_HAS_ON_EXPORT
++  void sync_state_interfaces();
++  void sync_command_interfaces_to_handles();
++  void sync_command_interfaces_from_handles();
++  std::vector<std::pair<std::shared_ptr<hardware_interface::StateInterface>, double *>>
++    state_bindings_;
++  std::vector<std::pair<hardware_interface::CommandInterface::SharedPtr, double *>>
++    command_bindings_;
++#endif
+ };
+ }  // namespace dynamixel_hardware
+ 
+diff --git a/dynamixel_hardware/src/dynamixel_hardware.cpp b/dynamixel_hardware/src/dynamixel_hardware.cpp
+index 1bc469b4e0dd9011cf597163f8bde7ee4fdb42c8..81f406c0a76241bad8df651d1255fce39fa74d5f 100644
+--- a/dynamixel_hardware/src/dynamixel_hardware.cpp
++++ b/dynamixel_hardware/src/dynamixel_hardware.cpp
+@@ -361,21 +361,46 @@ CallbackReturn DynamixelHardware::parse_double_param(
+ }
+ 
+ #if DXL_HAS_ON_EXPORT
++void DynamixelHardware::sync_state_interfaces()
++{
++  for (auto & [handle, ptr] : state_bindings_) {
++    std::ignore = handle->set_value(*ptr);
++  }
++}
++
++void DynamixelHardware::sync_command_interfaces_to_handles()
++{
++  for (auto & [handle, ptr] : command_bindings_) {
++    std::ignore = handle->set_value(*ptr);
++  }
++}
++
++void DynamixelHardware::sync_command_interfaces_from_handles()
++{
++  for (auto & [handle, ptr] : command_bindings_) {
++    double val = *ptr;
++    if (handle->get_value(val, false)) {
++      *ptr = val;
++    }
++  }
++}
++
+ std::vector<hardware_interface::StateInterface::ConstSharedPtr>
+ DynamixelHardware::on_export_state_interfaces()
+ {
+   RCLCPP_DEBUG(logger(), "on_export_state_interfaces");
++  state_bindings_.clear();
+   std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
++  auto add_state = [&](const std::string & name, const std::string & iface, double * ptr) {
++    auto handle = std::make_shared<hardware_interface::StateInterface>(name, iface);
++    std::ignore = handle->set_value(*ptr);
++    state_bindings_.emplace_back(handle, ptr);
++    state_interfaces.emplace_back(handle);
++  };
+   for (size_t i = 0; i < info_.joints.size(); i++) {
+-    state_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::StateInterface>(
+-        info_.joints[i].name, hardware_interface::HW_IF_POSITION, &joints_[i].state.position));
+-    state_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::StateInterface>(
+-        info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &joints_[i].state.velocity));
+-    state_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::StateInterface>(
+-        info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &joints_[i].state.effort));
++    add_state(info_.joints[i].name, hardware_interface::HW_IF_POSITION, &joints_[i].state.position);
++    add_state(info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &joints_[i].state.velocity);
++    add_state(info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &joints_[i].state.effort);
+   }
+   return state_interfaces;
+ }
+@@ -384,20 +409,21 @@ std::vector<hardware_interface::CommandInterface::SharedPtr>
+ DynamixelHardware::on_export_command_interfaces()
+ {
+   RCLCPP_DEBUG(logger(), "on_export_command_interfaces");
++  command_bindings_.clear();
+   std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
++  auto add_command = [&](const std::string & name, const std::string & iface, double * ptr) {
++    auto handle = std::make_shared<hardware_interface::CommandInterface>(name, iface);
++    std::ignore = handle->set_value(*ptr);
++    command_bindings_.emplace_back(handle, ptr);
++    command_interfaces.emplace_back(handle);
++  };
+   for (size_t i = 0; i < info_.joints.size(); i++) {
+-    command_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::CommandInterface>(
+-        info_.joints[i].name, hardware_interface::HW_IF_POSITION, &joints_[i].command.position));
+-    command_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::CommandInterface>(
+-        info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &joints_[i].command.velocity));
+-    command_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::CommandInterface>(
+-        info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &joints_[i].command.effort));
+-    command_interfaces.emplace_back(
+-      std::make_shared<hardware_interface::CommandInterface>(
+-        info_.joints[i].name, kPwmInterfaceName, &joints_[i].command.pwm));
++    add_command(
++      info_.joints[i].name, hardware_interface::HW_IF_POSITION, &joints_[i].command.position);
++    add_command(
++      info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &joints_[i].command.velocity);
++    add_command(info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &joints_[i].command.effort);
++    add_command(info_.joints[i].name, kPwmInterfaceName, &joints_[i].command.pwm);
+   }
+   return command_interfaces;
+ }
+@@ -506,6 +532,10 @@ CallbackReturn DynamixelHardware::on_activate(const rclcpp_lifecycle::State & /*
+     RCLCPP_WARN(
+       logger(), "Failed to read the initial joint states: %s", driver_->last_error().c_str());
+   }
++#if DXL_HAS_ON_EXPORT
++  sync_state_interfaces();
++  sync_command_interfaces_to_handles();
++#endif
+ 
+   if (set_torque_all(true) != return_type::OK) {
+     return CallbackReturn::ERROR;
+@@ -763,12 +793,18 @@ return_type DynamixelHardware::read(
+     return return_type::OK;  // hold last-known state
+   }
+   consecutive_read_failures_ = 0;
++#if DXL_HAS_ON_EXPORT
++  sync_state_interfaces();
++#endif
+   return return_type::OK;
+ }
+ 
+ return_type DynamixelHardware::write(
+   const rclcpp::Time & /* time */, const rclcpp::Duration & period)
+ {
++#if DXL_HAS_ON_EXPORT
++  sync_command_interfaces_from_handles();
++#endif
+   if (switch_failed_) {
+     // Already logged once by perform_command_mode_switch(); commanding
+     // de-energized servos would only pretend the cycle was healthy.

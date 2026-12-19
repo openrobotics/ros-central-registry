@@ -14,34 +14,53 @@
 
 # RHEL 10 ships fmt 11.0.2, whose fmt/base.h unconditionally defines
 # FMT_CONSTEVAL to consteval (ignoring FMT_USE_CONSTEVAL=0) and hits
-# fmtlib/fmt#3896 under Clang 19+ C++20. Provide a patched fmt/base.h ahead of
-# the system include path on rhel-10 only.
+# fmtlib/fmt#3896 under Clang 19+ C++20. Mirror all 14 fmt/*.h headers with
+# base.h patched ahead of the system include path so relative `#include "base.h"`
+# inside fmt/format.h and fmt/core.h resolves to the patched header.
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
-package(default_visibility = ["//:__subpackages__"])
+package(default_visibility = ["//visibility:public"])
+
+_FMT_HDRS = [
+    "args.h",
+    "base.h",
+    "chrono.h",
+    "color.h",
+    "compile.h",
+    "core.h",
+    "format-inl.h",
+    "format.h",
+    "os.h",
+    "ostream.h",
+    "printf.h",
+    "ranges.h",
+    "std.h",
+    "xchar.h",
+]
 
 genrule(
-    name = "patched_fmt_base_h",
+    name = "patched_fmt_hdrs",
     srcs = ["@rosdep_rhel_10//fmt-devel:hdrs"],
-    outs = ["include/fmt/base.h"],
+    outs = ["include/fmt/" + h for h in _FMT_HDRS],
     cmd = """
+        mkdir -p $(RULEDIR)/include/fmt
         for f in $(SRCS); do
             case "$$f" in
                 */fmt/base.h)
-                    sed 's/#  define FMT_CONSTEVAL consteval/#  define FMT_CONSTEVAL/' "$$f" > $@
-                    exit 0
+                    sed 's/#  define FMT_CONSTEVAL consteval/#  define FMT_CONSTEVAL/' "$$f" > $(RULEDIR)/include/fmt/base.h
+                    ;;
+                */fmt/*.h)
+                    cp "$$f" "$(RULEDIR)/include/fmt/$$(basename "$$f")"
                     ;;
             esac
         done
-        echo "fmt/base.h not found" >&2
-        exit 1
     """,
 )
 
 cc_library(
     name = "fmt_base_fix",
-    hdrs = [":patched_fmt_base_h"],
+    hdrs = [":patched_fmt_hdrs"],
     includes = ["include"],
     target_compatible_with = ["@rosdep//:rhel-10"],
 )

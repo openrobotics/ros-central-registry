@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:47:17 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ cras_cpp_common/include/cras_cpp_common/math_utils.hpp | 4 ++--
+ cras_cpp_common/src/rate_limiter.cpp                   | 6 +++---
+ cras_cpp_common/test/test_math_utils.cpp               | 8 ++++++--
+ 3 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/cras_cpp_common/include/cras_cpp_common/math_utils.hpp b/cras_cpp_common/include/cras_cpp_common/math_utils.hpp
+index ee98d172447b26c7f23ee9122d5f9ba187172a39..fd9ac3da0522baf487a7934e81535494a6c16a1d 100644
+--- a/cras_cpp_common/include/cras_cpp_common/math_utils.hpp
++++ b/cras_cpp_common/include/cras_cpp_common/math_utils.hpp
+@@ -68,11 +68,11 @@ constexpr To saturating_cast(From from) noexcept {
+     return To(from);
+   } else if constexpr (!::std::is_integral_v<From> && ::std::is_integral_v<To>) {
+     // adapted from https://isocpp.org/files/papers/P4355R0.html (BSL-1.0 license?)
+-    if (::std::isnan(from)) {
++    if (from != from) {
+       return To(0);
+     }
+     if constexpr (::std::numeric_limits<To>::digits >= ::std::numeric_limits<From>::max_exponent) {
+-      if constexpr (::std::isinf(from)) {
++      if (from == ::std::numeric_limits<From>::infinity() || from == -::std::numeric_limits<From>::infinity()) {
+         return from < From(0) ? ::std::numeric_limits<To>::lowest() : ::std::numeric_limits<To>::max();
+       } else {
+         return To(from);
+diff --git a/cras_cpp_common/src/rate_limiter.cpp b/cras_cpp_common/src/rate_limiter.cpp
+index 9aba310f46d259483580548ba26580360bc6beaa..3f29c368739a2ae00d580a3395bd5ef2b5bc2f3c 100644
+--- a/cras_cpp_common/src/rate_limiter.cpp
++++ b/cras_cpp_common/src/rate_limiter.cpp
+@@ -33,7 +33,7 @@ RateLimiter::RateLimiter(const rclcpp::Clock::SharedPtr& clock, const rclcpp::Du
+   }
+ 
+   jump_handler_ = rate_.clock_->create_jump_callback(
+-    nullptr, std::bind_front(&RateLimiter::onJump, this), jump_back_tolerance_);
++    nullptr, [this](const rcl_time_jump_t& jump) { onJump(jump); }, jump_back_tolerance_);
+ }
+ 
+ RateLimiter::~RateLimiter() = default;
+@@ -48,13 +48,13 @@ void RateLimiter::setJumpBackTolerance(const rclcpp::Duration& tolerance) {
+   }
+   jump_back_tolerance_.min_backward.nanoseconds = -cras::convertDuration<rcl_duration_value_t>(tolerance);
+   jump_handler_ = rate_.clock_->create_jump_callback(
+-    nullptr, std::bind_front(&RateLimiter::onJump, this), jump_back_tolerance_);
++    nullptr, [this](const rcl_time_jump_t& jump) { onJump(jump); }, jump_back_tolerance_);
+ }
+ 
+ void RateLimiter::setJumpBackTolerance(const rcl_jump_threshold_t& tolerance) {
+   jump_back_tolerance_ = tolerance;
+   jump_handler_ = rate_.clock_->create_jump_callback(
+-    nullptr, std::bind_front(&RateLimiter::onJump, this), jump_back_tolerance_);
++    nullptr, [this](const rcl_time_jump_t& jump) { onJump(jump); }, jump_back_tolerance_);
+ }
+ 
+ void RateLimiter::onJump(const rcl_time_jump_t& time_jump) {
+diff --git a/cras_cpp_common/test/test_math_utils.cpp b/cras_cpp_common/test/test_math_utils.cpp
+index 26ed841247ac8969b423abe18072755ce3a22c29..07b0286378ab3fc5a2fcc8c670f418ce4fd649f7 100644
+--- a/cras_cpp_common/test/test_math_utils.cpp
++++ b/cras_cpp_common/test/test_math_utils.cpp
+@@ -651,12 +651,16 @@ TEST(SaturatingCast, int128) {  // NOLINT
+   constexpr __int128_t INT128_MAX = UINT128_MAX >> 1;
+   constexpr __int128_t INT128_MIN = -INT128_MAX - 1;
+ 
++  constexpr auto is_finite_constexpr = [](auto v) {
++    return v == v && v != std::numeric_limits<decltype(v)>::infinity() &&
++           v != -std::numeric_limits<decltype(v)>::infinity();
++  };
+   EXPECT_TRUE(std::isfinite(cras::saturating_cast<float>(INT128_MAX)));
+-  static_assert(std::isfinite(cras::saturating_cast<float>(INT128_MAX)));
++  static_assert(is_finite_constexpr(cras::saturating_cast<float>(INT128_MAX)));
+   EXPECT_LT(1.7e+38, cras::saturating_cast<float>(INT128_MAX));
+   static_assert(1.7e+38 < cras::saturating_cast<float>(INT128_MAX));
+   EXPECT_TRUE(std::isfinite(cras::saturating_cast<float>(INT128_MIN)));
+-  static_assert(std::isfinite(cras::saturating_cast<float>(INT128_MIN)));
++  static_assert(is_finite_constexpr(cras::saturating_cast<float>(INT128_MIN)));
+   EXPECT_GT(-1.7e+38, cras::saturating_cast<float>(INT128_MIN));
+   static_assert(-1.7e+38 > cras::saturating_cast<float>(INT128_MIN));
+   EXPECT_EQ(std::numeric_limits<float>::infinity(), cras::saturating_cast<float>(UINT128_MAX));

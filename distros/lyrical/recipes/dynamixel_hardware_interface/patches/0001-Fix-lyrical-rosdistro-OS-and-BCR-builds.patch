@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:47:23 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ .../dynamixel_hardware_interface.hpp          | 11 ++-
+ src/dynamixel_hardware_interface.cpp          | 75 ++++++++++++-------
+ 2 files changed, 55 insertions(+), 31 deletions(-)
+
+diff --git a/include/dynamixel_hardware_interface/dynamixel_hardware_interface.hpp b/include/dynamixel_hardware_interface/dynamixel_hardware_interface.hpp
+index 6bb0c2468e8a12318702081770207864a3028087..e8bc431fd6543553776f7b96bf9dcb3f7c361ca8 100644
+--- a/include/dynamixel_hardware_interface/dynamixel_hardware_interface.hpp
++++ b/include/dynamixel_hardware_interface/dynamixel_hardware_interface.hpp
+@@ -125,14 +125,16 @@ public:
+    * @return A vector of state interfaces.
+    */
+   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
+-  std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++  on_export_state_interfaces() override;
+ 
+   /**
+    * @brief Exports command interfaces for ROS2.
+    * @return A vector of command interfaces.
+    */
+   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
+-  std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
++  std::vector<hardware_interface::CommandInterface::SharedPtr>
++  on_export_command_interfaces() override;
+ 
+   /**
+    * @brief Callback for activating the hardware interface.
+@@ -372,6 +374,11 @@ private:
+     const std::string & conversion_name = "",
+     std::function<double(double)> conversion = nullptr);
+ 
++  std::vector<std::pair<std::shared_ptr<hardware_interface::StateInterface>, double *>>
++    state_bindings_;
++  std::vector<std::pair<hardware_interface::CommandInterface::SharedPtr, double *>>
++    command_bindings_;
++
+   // Move dxl_comm_ to the end for safe destruction order
+   std::shared_ptr<Dynamixel> dxl_comm_;
+ };
+diff --git a/src/dynamixel_hardware_interface.cpp b/src/dynamixel_hardware_interface.cpp
+index 3fefaf4ee3382e090f46ce3955f15f2a559ae1de..109872ff77fba6747eccbee55b76dee7f2d59112 100644
+--- a/src/dynamixel_hardware_interface.cpp
++++ b/src/dynamixel_hardware_interface.cpp
+@@ -410,10 +410,19 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
+   return hardware_interface::CallbackReturn::SUCCESS;
+ }
+ 
+-std::vector<hardware_interface::StateInterface>
+-DynamixelHardware::export_state_interfaces()
++std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++DynamixelHardware::on_export_state_interfaces()
+ {
+-  std::vector<hardware_interface::StateInterface> state_interfaces;
++  state_bindings_.clear();
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
++  auto add_state = [&](const std::string & name, const std::string & iface, double * ptr) {
++    auto handle = std::make_shared<hardware_interface::StateInterface>(name, iface);
++    if (ptr) {
++      std::ignore = handle->set_value(*ptr);
++    }
++    state_bindings_.emplace_back(handle, ptr);
++    state_interfaces.emplace_back(handle);
++  };
+ 
+   try {
+     for (auto it : hdl_trans_states_) {
+@@ -426,9 +435,7 @@ DynamixelHardware::export_state_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        state_interfaces.emplace_back(
+-          hardware_interface::StateInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_state(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+     for (auto it : hdl_joint_states_) {
+@@ -440,9 +447,7 @@ DynamixelHardware::export_state_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        state_interfaces.emplace_back(
+-          hardware_interface::StateInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_state(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+     for (auto it : hdl_sensor_states_) {
+@@ -454,9 +459,7 @@ DynamixelHardware::export_state_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        state_interfaces.emplace_back(
+-          hardware_interface::StateInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_state(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+     for (auto it : hdl_gpio_controller_states_) {
+@@ -468,22 +471,29 @@ DynamixelHardware::export_state_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        state_interfaces.emplace_back(
+-          hardware_interface::StateInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_state(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+   } catch (const std::exception & e) {
+-    RCLCPP_ERROR_STREAM(logger_, "Error in export_state_interfaces: " << e.what());
++    RCLCPP_ERROR_STREAM(logger_, "Error in on_export_state_interfaces: " << e.what());
+   }
+ 
+   return state_interfaces;
+ }
+ 
+-std::vector<hardware_interface::CommandInterface>
+-DynamixelHardware::export_command_interfaces()
++std::vector<hardware_interface::CommandInterface::SharedPtr>
++DynamixelHardware::on_export_command_interfaces()
+ {
+-  std::vector<hardware_interface::CommandInterface> command_interfaces;
++  command_bindings_.clear();
++  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
++  auto add_command = [&](const std::string & name, const std::string & iface, double * ptr) {
++    auto handle = std::make_shared<hardware_interface::CommandInterface>(name, iface);
++    if (ptr) {
++      std::ignore = handle->set_value(*ptr);
++    }
++    command_bindings_.emplace_back(handle, ptr);
++    command_interfaces.emplace_back(handle);
++  };
+ 
+   try {
+     for (auto it : hdl_trans_commands_) {
+@@ -495,9 +505,7 @@ DynamixelHardware::export_command_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        command_interfaces.emplace_back(
+-          hardware_interface::CommandInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_command(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+     for (auto it : hdl_joint_commands_) {
+@@ -509,9 +517,7 @@ DynamixelHardware::export_command_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        command_interfaces.emplace_back(
+-          hardware_interface::CommandInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_command(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+     for (auto it : hdl_gpio_controller_commands_) {
+@@ -523,13 +529,11 @@ DynamixelHardware::export_command_interfaces()
+               ", Actual size: " << it.interface_name_vec.size());
+           continue;
+         }
+-        command_interfaces.emplace_back(
+-          hardware_interface::CommandInterface(
+-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
++        add_command(it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get());
+       }
+     }
+   } catch (const std::exception & e) {
+-    RCLCPP_ERROR_STREAM(logger_, "Error in export_command_interfaces: " << e.what());
++    RCLCPP_ERROR_STREAM(logger_, "Error in on_export_command_interfaces: " << e.what());
+   }
+ 
+   return command_interfaces;
+@@ -662,11 +666,24 @@ hardware_interface::return_type DynamixelHardware::read(
+   if (rclcpp::ok()) {
+     rclcpp::spin_some(this->get_node_base_interface());
+   }
++  for (auto & [handle, ptr] : state_bindings_) {
++    if (ptr) {
++      std::ignore = handle->set_value(*ptr);
++    }
++  }
+   return hardware_interface::return_type::OK;
+ }
+ hardware_interface::return_type DynamixelHardware::write(
+   [[maybe_unused]] const rclcpp::Time & time, const rclcpp::Duration & period)
+ {
++  for (auto & [handle, ptr] : command_bindings_) {
++    if (ptr) {
++      double val = *ptr;
++      if (handle->get_value(val, false)) {
++        *ptr = val;
++      }
++    }
++  }
+   if (dxl_status_ == DXL_OK || dxl_status_ == HW_ERROR) {
+     dxl_comm_->WriteItemBuf();
+ 

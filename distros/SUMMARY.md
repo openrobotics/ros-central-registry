@@ -161,16 +161,18 @@ Under `bcr`:
   - Includes fixes for rolling upstream changes (`rmw_fastrtps` consolidation, `rclpy` GIL-less `PyErr_WarnFormat` segfault, `rosidl_parser` grammar cache, `mcap` 2.2.0) and ELF symbol isolation (`fastdds.map` hiding `sqlite3*`, `mcap.map` hiding `ZSTD*`/`LZ4*`).
 - **Closure & compactness guard rails:** `//closure:talker` passes on `gcr.io/distroless/cc-debian12` for both `lyrical` and `rolling`; `check_deps` reports **0 violations** and **0 rosdep proxy files using `rosdistro`** across all **644 lyrical** and **141 rolling** recipes.
 - **Packaging & `-runtime`/`-dev` split:** `.deb`, `.rpm`, `bcr` `.tar` + `.manifest.json`, `:image`, `:image_load`, and runtime/dev underlays (`//:<layer>_runtime`, `//:<layer>_dev`, `//:<layer>_pkgs`, `//:<layer>_pkgs_dev`) work across `bcr` and OS sources with upstream `ros-<distro>-<pkg>[-dev]` naming, automatic OS `-dev` dependency propagation, exact-version `-dev` → runtime pinning, and verified 0-overlap / 0-missing disjointness across 26,555 `desktop` files (318 runtime + 318 dev packages built on `bcr` and `ubuntu-resolute`; 178 runtime + 178 dev `ros_core` RPMs on `fedora-44`; runtime-only `@rcutils//:image_load` verified via `docker run`).
+- **Lyrical `--config=rosdistro` (~1,800 packages, 644 recipes, 195 OS-split `rosdep-*` proxies) — 100% green across all 5 OS targets:**
+  - `ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`: **27,614 / 27,614 targets (100% green)** each, exit code 0; all recipe overlays and upstream patches saved back to `distros/lyrical/recipes/` (`check_deps` 0 violations, `buildifier` & `ruff` pass, 27/27 unit tests pass).
 - **Windows changes imported:** 46 of 47 ROS package deltas plus runner/toolchain updates imported from `origin/asymingt/add-windows-support-finally` (untested on a Windows host; blocked on staged BCR versions and Windows pip hashes).
 
 ### In Progress
 
-- **Lyrical `--config=rosdistro`:** All 500 remaining RCR-backed repositories imported (**644 recipes, 1,800 packages, 254 rosdep proxies**). On `bcr`, **22,103 of 27,575 targets** build cleanly (`check_deps` 0 violations). Remaining work: clear the remaining stale file lists / third-party targets on `bcr` and verify OS builds.
+- **Lyrical `--config=rosdistro` on `bcr`:** All recipe and `bcr/BUILD.bazel` alias fixes are in place; only `gstjpegparser` in BCR `@gstreamer` (for `gstreamer_ros_babel_fish`) remains before a final cached `bcr` verification pass.
 - **Rolling `--config=rosdistro`:** Ready to seed the remaining ~500 `rosdistro.repos` recipes from `distros/lyrical/recipes/` and build `--config=rosdistro` on `bcr` and OS sources.
 
 ### Remaining Roadmap
 
-1. Finish the remaining `lyrical` `--config=rosdistro` packages (`bcr` + OS builds) and seed/build `rolling` `--config=rosdistro`.
+1. Finish the final `bcr` `--config=rosdistro` pass on `lyrical` (`gstjpegparser` in `@gstreamer`) and seed/build `rolling` `--config=rosdistro`.
 2. Add hermetic `patchelf` `RUNPATH` rewriting, `:install_test`, and `bcr` distroless container images layered from the JSON manifests.
 3. Move Qt behind OS proxies on OS builds and audit `fedora-44`'s GCC 15/16 toolchain headers.
 4. Complete Windows host verification once staged BCR/MinGW pins and Windows pip hashes land.

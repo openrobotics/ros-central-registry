@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:49:30 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ .../webots_ros2_control/Ros2ControlSystem.hpp |  6 ++-
+ webots_ros2_control/src/Ros2ControlSystem.cpp | 50 +++++++++++++------
+ 2 files changed, 38 insertions(+), 18 deletions(-)
+
+diff --git a/webots_ros2_control/include/webots_ros2_control/Ros2ControlSystem.hpp b/webots_ros2_control/include/webots_ros2_control/Ros2ControlSystem.hpp
+index 917049fa259f7a7cbf0adf6a00f7afe021585479..796c9fb5f8b68ac0a5f22c672d331a46087ed83f 100644
+--- a/webots_ros2_control/include/webots_ros2_control/Ros2ControlSystem.hpp
++++ b/webots_ros2_control/include/webots_ros2_control/Ros2ControlSystem.hpp
+@@ -64,14 +64,16 @@ namespace webots_ros2_control {
+     rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn on_deactivate(
+       const rclcpp_lifecycle::State & /*previous_state*/) override;
+ 
+-    std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
+-    std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
++    std::vector<hardware_interface::StateInterface::ConstSharedPtr> on_export_state_interfaces() override;
++    std::vector<hardware_interface::CommandInterface::SharedPtr> on_export_command_interfaces() override;
+     hardware_interface::return_type read(const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/) override;
+     hardware_interface::return_type write(const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/) override;
+ 
+   private:
+     webots_ros2_driver::WebotsNode *mNode;
+     std::vector<Joint> mJoints;
++    std::vector<std::pair<std::shared_ptr<hardware_interface::StateInterface>, double *>> mStateBindings;
++    std::vector<std::pair<hardware_interface::CommandInterface::SharedPtr, double *>> mCommandBindings;
+   };
+ }  // namespace webots_ros2_control
+ 
+diff --git a/webots_ros2_control/src/Ros2ControlSystem.cpp b/webots_ros2_control/src/Ros2ControlSystem.cpp
+index ba4b742d25422369c76652a993fe7832b1570222..7687a602cc32163c370e3501b2a55f9bca20141a 100644
+--- a/webots_ros2_control/src/Ros2ControlSystem.cpp
++++ b/webots_ros2_control/src/Ros2ControlSystem.cpp
+@@ -110,34 +110,42 @@ namespace webots_ros2_control {
+   }
+ #endif
+ 
+-  std::vector<hardware_interface::StateInterface> Ros2ControlSystem::export_state_interfaces() {
+-    std::vector<hardware_interface::StateInterface> interfaces;
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> Ros2ControlSystem::on_export_state_interfaces() {
++    mStateBindings.clear();
++    std::vector<hardware_interface::StateInterface::ConstSharedPtr> interfaces;
++    auto add_state = [&](const std::string &name, const std::string &iface, double *ptr) {
++      auto handle = std::make_shared<hardware_interface::StateInterface>(name, iface);
++      (void)handle->set_value(*ptr);
++      mStateBindings.emplace_back(handle, ptr);
++      interfaces.emplace_back(handle);
++    };
+     for (Joint &joint : mJoints)
+       if (joint.sensor) {
+-        interfaces.emplace_back(
+-          hardware_interface::StateInterface(joint.name, hardware_interface::HW_IF_POSITION, &(joint.position)));
+-        interfaces.emplace_back(
+-          hardware_interface::StateInterface(joint.name, hardware_interface::HW_IF_VELOCITY, &(joint.velocity)));
+-        interfaces.emplace_back(
+-          hardware_interface::StateInterface(joint.name, hardware_interface::HW_IF_ACCELERATION, &(joint.acceleration)));
++        add_state(joint.name, hardware_interface::HW_IF_POSITION, &(joint.position));
++        add_state(joint.name, hardware_interface::HW_IF_VELOCITY, &(joint.velocity));
++        add_state(joint.name, hardware_interface::HW_IF_ACCELERATION, &(joint.acceleration));
+       }
+ 
+     return interfaces;
+   }
+ 
+-  std::vector<hardware_interface::CommandInterface> Ros2ControlSystem::export_command_interfaces() {
+-    std::vector<hardware_interface::CommandInterface> interfaces;
++  std::vector<hardware_interface::CommandInterface::SharedPtr> Ros2ControlSystem::on_export_command_interfaces() {
++    mCommandBindings.clear();
++    std::vector<hardware_interface::CommandInterface::SharedPtr> interfaces;
++    auto add_command = [&](const std::string &name, const std::string &iface, double *ptr) {
++      auto handle = std::make_shared<hardware_interface::CommandInterface>(name, iface);
++      (void)handle->set_value(*ptr);
++      mCommandBindings.emplace_back(handle, ptr);
++      interfaces.emplace_back(handle);
++    };
+     for (Joint &joint : mJoints)
+       if (joint.motor) {
+         if (joint.controlPosition)
+-          interfaces.emplace_back(
+-            hardware_interface::CommandInterface(joint.name, hardware_interface::HW_IF_POSITION, &(joint.positionCommand)));
++          add_command(joint.name, hardware_interface::HW_IF_POSITION, &(joint.positionCommand));
+         if (joint.controlEffort)
+-          interfaces.emplace_back(
+-            hardware_interface::CommandInterface(joint.name, hardware_interface::HW_IF_EFFORT, &(joint.effortCommand)));
++          add_command(joint.name, hardware_interface::HW_IF_EFFORT, &(joint.effortCommand));
+         if (joint.controlVelocity)
+-          interfaces.emplace_back(
+-            hardware_interface::CommandInterface(joint.name, hardware_interface::HW_IF_VELOCITY, &(joint.velocityCommand)));
++          add_command(joint.name, hardware_interface::HW_IF_VELOCITY, &(joint.velocityCommand));
+       }
+     return interfaces;
+   }
+@@ -170,10 +178,20 @@ namespace webots_ros2_control {
+       }
+     }
+ 
++    for (auto &[handle, ptr] : mStateBindings) {
++      (void)handle->set_value(*ptr);
++    }
++
+     return hardware_interface::return_type::OK;
+   }
+ 
+   hardware_interface::return_type Ros2ControlSystem::write(const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/) {
++    for (auto &[handle, ptr] : mCommandBindings) {
++      double val = *ptr;
++      if (handle->get_value(val, false)) {
++        *ptr = val;
++      }
++    }
+     for (Joint &joint : mJoints) {
+       if (joint.motor) {
+         if (joint.controlPosition && !std::isnan(joint.positionCommand))
