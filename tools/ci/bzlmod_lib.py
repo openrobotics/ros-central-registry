@@ -130,6 +130,12 @@ def version_sort_key(version: str) -> Tuple:
     bootstrap now uses -- "0.33.4.rcr.0" > "0.33.4-1.rcr.1" (the latter's
     "-1.rcr.1" is a prerelease of 0.33.4).
     """
+    # "0.0.0" is the RCR placeholder stub and must always sort before any
+    # real release version, even one whose upstream version is "0.0.0-N.rcr.M"
+    # (e.g. rslidar_msg@0.0.0-3.rcr.2), where "-3.rcr.2" would otherwise look
+    # like a prerelease of "0.0.0".
+    if version == "0.0.0":
+        return ((), (-1,))
     version = version.split("+", 1)[0]
     release, _, prerelease = version.partition("-")
     release_key = tuple(_bazel_identifier_key(i) for i in release.split("."))
