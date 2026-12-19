@@ -13,29 +13,40 @@
 # limitations under the License.
 
 """
-Nightly bootstrap: discover new upstream ros/rosdistro tags (via
-tools/ci/rosdistro_lib.py) and stage them into the RCR -- a 0.0.0
-placeholder for any package that's never existed in the registry before,
-and a new .rcr.0 version per package that carries forward whatever patch
-set applied to its previous version.
+Bootstrap a new upstream ros/rosdistro tag into the RCR, starting from an
+existing ros release (by default the newest one for the distro).
 
-Packages whose upstream version is unchanged since a prior bootstrap are
-pinned to their existing .rcr.N -- unless that version's BCR deps /
-module-extension boilerplate no longer match BCR_DEPS + BOOTSTRAP_TRAILER,
-in which case a .rcr.N+1 copy with a re-rendered MODULE.bazel is minted
-instead, so every version a release pins declares the same third-party
-deps and extensions as a freshly bootstrapped one.
+Packages are discovered by scanning each released repository's upstream
+source archive for package.xml markers (see rosdistro_lib), not from
+distribution.yaml's per-repository package lists, so packages a repository
+doesn't release (e.g. test-only packages) are found too. Every package
+gets a new "<package.xml version>.rcr.N" version (ros, rosdistro and the
+variants get "<distro>.<date>.rcr.N"), fetched from that source archive:
+
+- a package the base release has starts from that version's MODULE.bazel,
+  with only its RCR bazel_deps added, removed or re-pinned, and carries its
+  patches/ and overlay/ forward (they may then need rebasing by hand);
+- a package new to the registry gets a 0.0.0 stub plus a MODULE.bazel-only
+  version rendered from the bootstrap template, with no BUILD files yet;
+- a package the base release has but the new tag doesn't is dropped.
+
+A markdown report of what changed is written next to the archive cache.
 """
 
 import argparse
+import base64
 import concurrent.futures
 import dataclasses
+import hashlib
+import io
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -440,46 +451,634 @@ def refresh_module_dot_bazel(text: str, new_version: Optional[str] = None) -> Tu
     return rendered, parsed
 
 
-def download_archive(url: str, cache_path: Path) -> Path:
-    if not cache_path.exists():
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        response = requests.get(url, timeout=120)
-        response.raise_for_status()
-        cache_path.write_bytes(response.content)
-    return cache_path
+### Editing an existing MODULE.bazel in place
+
+_MODULE_VERSION_RE = re.compile(r'(\bmodule\(\s*name\s*=\s*"[^"]+"\s*,\s*version\s*=\s*")([^"]+)(")', re.S)
+_BAZEL_DEP_LINE_RE = re.compile(r'^bazel_dep\(\s*name\s*=\s*"([^"]+)"')
+_VERSION_ATTR_RE = re.compile(r'(version\s*=\s*")([^"]+)(")')
 
 
-def compute_source_json(pkg_name: str, pkg_source: rosdistro_lib.PackageSource, cache_dir: Path) -> dict:
+def set_module_version(text: str, version: str) -> str:
+    """Replace the version in a MODULE.bazel's module() block."""
+    new_text, n = _MODULE_VERSION_RE.subn(lambda m: m.group(1) + version + m.group(3), text, count=1)
+    if n != 1:
+        raise ValueError("no module(name=..., version=...) block")
+    return new_text
+
+
+def edit_module_dot_bazel(text: str, version: str, rcr_deps: Dict[str, str], rcr_names: Set[str]) -> str:
     """
-    Download the archive (cached) and compute its integrity hash plus the
-    strip_prefix: default to the deterministic GitHub-archive convention,
-    but override it with the containing directory of a package.xml whose
-    <name> matches pkg_name, if one is found inside the archive (handles
-    multi-package mono-repo tarballs, e.g. the hardcoded rosidl_typesupport_protobuf
-    extras, where each package lives in its own subdirectory).
-    """
-    cache_path = cache_dir / f"{pkg_name}-{pkg_source.version}.tar.gz"
-    archive = download_archive(pkg_source.url, cache_path)
-    integrity = bzlmod_lib.calculate_integrity_hash_for_file(archive)
+    Start from an existing MODULE.bazel and bring it up to date in place:
+    set the module's `version`, and add, remove or re-pin the bazel_dep()s
+    on RCR modules (any name in `rcr_names`) so they are exactly `rcr_deps`.
+    Everything else -- BCR deps, module extensions, overrides, comments --
+    is left exactly as it is.
 
-    strip_prefix = pkg_source.default_strip_prefix
+    RCR bazel_deps are kept sorted by name: the existing ones are rewritten
+    in place as one block at the position of the first of them, with new
+    ones merged in. With no existing RCR bazel_dep, they go after the
+    "# RCR Dependencies" header if there is one, otherwise after the last
+    bazel_dep (or at the end of the file).
+    """
+    text = set_module_version(text, version)
+    lines = text.split("\n")
+    kept: List[str] = []
+    rcr_lines: Dict[str, str] = {}
+    first_rcr = None
+    for line in lines:
+        m = _BAZEL_DEP_LINE_RE.match(line.strip())
+        if m and m.group(1) in rcr_names:
+            name = m.group(1)
+            if first_rcr is None:
+                first_rcr = len(kept)
+            if name in rcr_deps:
+                rcr_lines[name] = _VERSION_ATTR_RE.sub(lambda v: v.group(1) + rcr_deps[name] + v.group(3), line, count=1)
+            continue
+        kept.append(line)
+    for name, dep_version in rcr_deps.items():
+        rcr_lines.setdefault(name, f'bazel_dep(name = "{name}", version = "{dep_version}")')
+    block = [rcr_lines[name] for name in sorted(rcr_lines)]
+    if not block:
+        return "\n".join(kept)
+
+    if first_rcr is not None:
+        insert_at = first_rcr
+    elif RCR_SECTION in (line.strip() for line in kept):
+        insert_at = [line.strip() for line in kept].index(RCR_SECTION) + 1
+    else:
+        dep_indices = [i for i, line in enumerate(kept) if _BAZEL_DEP_LINE_RE.match(line.strip())]
+        if dep_indices:
+            insert_at = dep_indices[-1] + 1
+        else:
+            while kept and kept[-1] == "":
+                kept.pop()
+            kept += ["", RCR_SECTION]
+            insert_at = len(kept)
+            block = block + [""]
+    return "\n".join(kept[:insert_at] + block + kept[insert_at:])
+
+
+def read_rcr_pins(module_dot_bazel: Path, modules_dir: Path) -> Dict[str, str]:
+    """The bazel_dep()s in a MODULE.bazel that name an RCR module (one under modules/)."""
+    pins = {}
+    for line in module_dot_bazel.read_text().split("\n"):
+        m = _BAZEL_DEP_LINE_RE.match(line.strip())
+        if m and (modules_dir / m.group(1)).is_dir():
+            v = _VERSION_ATTR_RE.search(line)
+            if v:
+                pins[m.group(1)] = v.group(2)
+    return pins
+
+
+### Finding every package's sources
+
+def archive_cache_path(cache_dir: Path, url: str) -> Path:
+    digest = hashlib.sha256(url.encode()).hexdigest()[:16]
+    return cache_dir / "archives" / f"{digest}.tar.gz"
+
+
+def fetch_archive(url: str, cache_dir: Path, attempts: int = 5) -> bytes:
+    """
+    Download (or read from the cache) an archive, returning its bytes.
+    Connection problems are retried with backoff: a bootstrap downloads
+    hundreds of archives, and one transient timeout shouldn't abort it.
+    """
+    path = archive_cache_path(cache_dir, url)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in range(attempts):
+            try:
+                response = requests.get(url, timeout=(30, 600))
+                response.raise_for_status()
+                break
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if attempt == attempts - 1:
+                    raise
+                delay = 2 ** attempt * 5
+                print(f"  ! {url}: {type(exc).__name__}; retrying in {delay}s", file=sys.stderr)
+                time.sleep(delay)
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(response.content)
+        tmp.replace(path)
+    return path.read_bytes()
+
+
+def integrity_of(data: bytes) -> str:
+    return "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode()
+
+
+@dataclasses.dataclass
+class ResolvedPackage:
+    """A package of the release, and where its sources come from."""
+    name: str
+    version: str  # from package.xml
+    dependencies: Set[str]
+    url: str
+    integrity: str
+    strip_prefix: str
+    repo: str
+    released: bool  # listed in distribution.yaml's release packages
+    source_kind: str  # "source", "gbp" or "gbp-release"
+
+    def source_json(self) -> dict:
+        return {"integrity": self.integrity, "url": self.url, "strip_prefix": self.strip_prefix}
+
+
+def _strip_prefix(top_dir: str, path: str) -> str:
+    return f"{top_dir}/{path}" if path else top_dir
+
+
+def _repo_path(pkg: "ResolvedPackage") -> str:
+    """A resolved package's directory relative to its archive's top directory."""
+    parts = pkg.strip_prefix.split("/", 1)
+    return parts[1] if len(parts) > 1 else ""
+
+
+def _packages_from_archive(
+    repo: rosdistro_lib.RepoRelease, archive: rosdistro_lib.SourceArchive, data: bytes
+) -> Tuple[List[ResolvedPackage], List[Tuple[str, str]]]:
+    scanned = rosdistro_lib.scan_source_archive(data)
+    integrity = integrity_of(data)
+    released = set(repo.released_packages)
+    packages = [
+        ResolvedPackage(
+            name=p.name, version=p.version, dependencies=p.dependencies, url=archive.url,
+            integrity=integrity, strip_prefix=_strip_prefix(scanned.top_dir, p.path),
+            repo=repo.name, released=p.name in released, source_kind=archive.kind,
+        )
+        for p in scanned.packages
+    ]
+    return packages, scanned.skipped
+
+
+def validate_released_packages(repo: rosdistro_lib.RepoRelease, packages: List[ResolvedPackage]) -> Optional[str]:
+    """
+    Problems with an archive that suggest it isn't the released tree: a
+    released package missing, or a released package's package.xml version
+    not matching the release. Returns a description, or None if it's fine.
+    """
+    by_name = {p.name: p for p in packages}
+    missing = sorted(n for n in repo.released_packages if n not in by_name)
+    wrong = sorted(
+        f"{n} {by_name[n].version}" for n in repo.released_packages
+        if n in by_name and by_name[n].version != repo.upstream_version
+    )
+    ros1 = sorted(
+        n for n in repo.released_packages
+        if n in by_name and by_name[n].dependencies & rosdistro_lib.ROS1_ONLY_DEPENDENCIES
+    )
+    problems = []
+    if ros1:
+        problems.append(f"ROS 1 packages: {', '.join(ros1[:5])}")
+    if missing:
+        problems.append(f"released packages not found: {', '.join(missing[:5])}")
+    if wrong:
+        problems.append(f"package.xml versions differ from {repo.upstream_version}: {', '.join(wrong[:5])}")
+    return "; ".join(problems) or None
+
+
+def _safe_tags(url: Optional[str]) -> Optional[Set[str]]:
+    if not url or not rosdistro_lib.github_owner_repo(url):
+        return None
     try:
-        with tarfile.open(archive, "r:*") as tar:
-            for member in tar.getmembers():
-                if not member.name.endswith("package.xml"):
-                    continue
-                fileobj = tar.extractfile(member)
-                if fileobj is None:
-                    continue
-                content = fileobj.read().decode("utf-8", errors="ignore")
-                if re.search(r"<name>\s*" + re.escape(pkg_name) + r"\s*</name>", content):
-                    parent = Path(member.name).parent.as_posix()
-                    strip_prefix = "" if parent == "." else parent
-                    break
-    except tarfile.TarError as exc:
-        print(f"Warning: failed to introspect archive for {pkg_name}: {exc}", file=sys.stderr)
+        return rosdistro_lib.list_remote_tags(url)
+    except (subprocess.SubprocessError, OSError):
+        return None
 
-    return {"integrity": integrity, "url": pkg_source.url, "strip_prefix": strip_prefix}
+
+def resolve_repo_packages(
+    repo: rosdistro_lib.RepoRelease, cache_dir: Path
+) -> Tuple[List[ResolvedPackage], List[str], List[Tuple[str, str]]]:
+    """
+    Find a repository's packages and their sources for this release:
+    the upstream source archive at the release's tag if one exists and
+    holds the released packages at the released version, otherwise
+    ros2-gbp's "upstream/<version>" snapshot, otherwise each released
+    package's own ros2-gbp release tag. Returns (packages, notes, skipped).
+    """
+    notes: List[str] = []
+    source_tags = _safe_tags(repo.source_url)
+    gbp_tags = _safe_tags(repo.release_url)
+    archive = rosdistro_lib.choose_source_archive(repo, source_tags, gbp_tags)
+    if archive is not None and archive.kind == "source":
+        data = fetch_archive(archive.url, cache_dir)
+        packages, skipped = _packages_from_archive(repo, archive, data)
+        problem = validate_released_packages(repo, packages)
+        if problem is None:
+            missing = rosdistro_lib.missing_submodules(data, [_repo_path(p) for p in packages])
+            if not missing:
+                return packages, notes, skipped
+            # GitHub tag archives lack submodule contents; ros2-gbp's snapshot
+            # has them, if there is one.
+            gbp = rosdistro_lib.choose_source_archive(repo, None, gbp_tags)
+            if gbp is not None:
+                gbp_data = fetch_archive(gbp.url, cache_dir)
+                if rosdistro_lib.archive_has_files_under(gbp_data, missing):
+                    gbp_packages, gbp_skipped = _packages_from_archive(repo, gbp, gbp_data)
+                    if validate_released_packages(repo, gbp_packages) is None:
+                        notes.append(
+                            f"{repo.name}: using ros2-gbp {gbp.tag}; source tag {archive.tag} lacks "
+                            f"git submodules {', '.join(missing)}"
+                        )
+                        return gbp_packages, notes, gbp_skipped
+            notes.append(f"{repo.name}: source tag {archive.tag} lacks git submodules {', '.join(missing)}")
+            return packages, notes, skipped
+        notes.append(f"{repo.name}: source tag {archive.tag} rejected ({problem})")
+        archive = rosdistro_lib.choose_source_archive(repo, None, gbp_tags)
+    if archive is not None:
+        packages, skipped = _packages_from_archive(repo, archive, fetch_archive(archive.url, cache_dir))
+        problem = validate_released_packages(repo, packages)
+        if problem is None:
+            notes.append(f"{repo.name}: using ros2-gbp {archive.tag}")
+            return packages, notes, skipped
+        notes.append(f"{repo.name}: ros2-gbp {archive.tag} rejected ({problem})")
+
+    # Last resort: each released package's own release tag (one package per archive).
+    owner_repo = rosdistro_lib.github_owner_repo(repo.release_url)
+    if owner_repo is None:
+        notes.append(f"{repo.name}: no usable source archive; skipped")
+        return [], notes, []
+    packages = []
+    for pkg in repo.released_packages:
+        tag = repo.release_tag_template.format(package=pkg, version=repo.release_version)
+        url = rosdistro_lib.github_archive_url(*owner_repo, tag)
+        single = rosdistro_lib.SourceArchive(url, "gbp-release", tag)
+        found, _ = _packages_from_archive(repo, single, fetch_archive(url, cache_dir))
+        packages += [p for p in found if p.name == pkg]
+    notes.append(f"{repo.name}: using per-package ros2-gbp release tags")
+    return packages, notes, []
+
+
+@dataclasses.dataclass
+class SourceResolution:
+    packages: Dict[str, ResolvedPackage]
+    notes: List[str]
+    skipped: List[str]
+
+
+def resolve_all_packages(distribution: dict, cache_dir: Path, workers: int = 16) -> SourceResolution:
+    """Resolve every package of a release (see resolve_repo_packages), plus EXTRA_PACKAGES."""
+    repos = rosdistro_lib.resolve_repositories(distribution)
+    packages: Dict[str, ResolvedPackage] = {}
+    notes: List[str] = []
+    skipped: List[str] = []
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {executor.submit(resolve_repo_packages, repo, cache_dir): name for name, repo in repos.items()}
+        for future in concurrent.futures.as_completed(futures):
+            results[futures[future]] = future.result()
+    for repo_name in sorted(results):
+        found, repo_notes, repo_skipped = results[repo_name]
+        notes += repo_notes
+        skipped += [f"{repo_name}/{path}: {reason}" for path, reason in repo_skipped]
+        for pkg in found:
+            if pkg.name in rosdistro_lib.IGNORED_PACKAGES:
+                continue
+            other = packages.get(pkg.name)
+            if other is not None:
+                # Prefer the repository that actually releases the package.
+                keep, drop = (pkg, other) if pkg.released and not other.released else (other, pkg)
+                notes.append(f"{pkg.name}: found in {other.repo} and {pkg.repo}; using {keep.repo}")
+                pkg = keep
+            packages[pkg.name] = pkg
+
+    # Hand-pinned packages that aren't part of any rosdistro release.
+    for name, extra in rosdistro_lib.EXTRA_PACKAGES.items():
+        data = fetch_archive(extra.url, cache_dir)
+        scanned = rosdistro_lib.scan_source_archive(data)
+        match = next((p for p in scanned.packages if p.name == name), None)
+        # The hand-pinned version wins: these archives' package.xml versions
+        # don't track what the registry has already published.
+        packages[name] = ResolvedPackage(
+            name=name, version=extra.version,
+            dependencies=set(extra.dependencies or ()), url=extra.url, integrity=integrity_of(data),
+            strip_prefix=_strip_prefix(scanned.top_dir, match.path if match else ""),
+            repo="(extra)", released=True, source_kind="source",
+        )
+    return SourceResolution(packages, notes, skipped)
+
+
+### Planning and writing the release
+
+def base_module_version(name: str, package_version: str, distro: str, date: str) -> str:
+    """The version a module gets before its ".rcr.N" suffix."""
+    if name in rosdistro_lib.DATE_VERSIONED_PACKAGES:
+        return f"{distro}.{date}"
+    return package_version
+
+
+def next_free_version(package_dir: Path, base: str) -> str:
+    """"<base>.rcr.N" for the lowest N above every existing <base>.rcr.* version."""
+    taken = []
+    if package_dir.is_dir():
+        for item in package_dir.iterdir():
+            if item.is_dir() and item.name.startswith(base + ".rcr."):
+                suffix = item.name[len(base) + len(".rcr."):]
+                if suffix.isdigit():
+                    taken.append(int(suffix))
+    return f"{base}.rcr.{max(taken) + 1 if taken else 0}"
+
+
+def previous_version(package_dir: Path, base_pins: Dict[str, str], name: str) -> Optional[str]:
+    """
+    The version a package's new version starts from: the one the base
+    release pins, or -- for a package the base release doesn't include but
+    the registry has -- its newest non-0.0.0 version.
+    """
+    pinned = base_pins.get(name)
+    if pinned and (package_dir / pinned / "MODULE.bazel").is_file():
+        return pinned
+    if not package_dir.is_dir():
+        return None
+    candidates = [
+        item.name for item in package_dir.iterdir()
+        if item.is_dir() and item.name != "0.0.0" and (item / "MODULE.bazel").is_file()
+    ]
+    return max(candidates, key=bzlmod_lib.version_sort_key) if candidates else None
+
+
+def filter_dependencies(name: str, deps: Set[str], release: Set[str]) -> Set[str]:
+    """A package's package.xml dependencies that are RCR modules of this release."""
+    raw = set(deps) | rosdistro_lib.EXTRA_PACKAGE_DEPS.get(name, set())
+    return {d for d in raw if d in release and d not in rosdistro_lib.FORBIDDEN_DEPS and d != name}
+
+
+def package_xml_dependencies_of_source(source: dict, cache_dir: Path) -> Optional[Set[str]]:
+    """
+    The dependencies declared by the (unpatched) package.xml at the root of
+    a module's source archive, or None if there isn't one to read.
+    """
+    if "url" not in source:
+        return None
+    data = fetch_archive(source["url"], cache_dir)
+    prefix = source.get("strip_prefix", "")
+    wanted = f"{prefix}/package.xml" if prefix else "package.xml"
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
+        try:
+            member = tar.getmember(wanted)
+        except KeyError:
+            return None
+        handle = tar.extractfile(member)
+        if handle is None:
+            return None
+        return rosdistro_lib.parse_package_xml_dependencies(handle.read().decode("utf-8"))
+
+
+@dataclasses.dataclass
+class PreviousDependencies:
+    """What a carried-forward package depended on in the version it starts from."""
+    rcr_pins: Set[str]  # the RCR bazel_deps of its previous MODULE.bazel
+    package_xml: Optional[Set[str]]  # its previous upstream package.xml dependencies, if known
+    # RCR modules its overlay/ or patches/ refer to (as "@<name>//..." labels).
+    referenced: Set[str] = dataclasses.field(default_factory=set)
+
+
+_LABEL_REPO_RE = re.compile(r"@([A-Za-z0-9_.\-]+)//")
+
+
+def referenced_repos(version_dir: Path) -> Set[str]:
+    """Every repository a module version's overlay/ and patches/ refer to as "@<repo>//"."""
+    found: Set[str] = set()
+    for subdir in ("overlay", "patches"):
+        root = version_dir / subdir
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if path.is_file():
+                found |= set(_LABEL_REPO_RE.findall(path.read_text(errors="replace")))
+    return found
+
+
+def gather_previous_dependencies(
+    modules_dir: Path, names: Set[str], base_release: str, cache_dir: Path, workers: int = 16,
+) -> Dict[str, PreviousDependencies]:
+    """PreviousDependencies for every package in `names` that carries forward a previous version."""
+    base_pins = read_rcr_pins(modules_dir / "ros" / base_release / "MODULE.bazel", modules_dir)
+
+    def gather(name: str) -> Optional[Tuple[str, PreviousDependencies]]:
+        previous = previous_version(modules_dir / name, base_pins, name)
+        if previous is None:
+            return None
+        previous_dir = modules_dir / name / previous
+        source_path = previous_dir / "source.json"
+        package_xml = None
+        if source_path.is_file():
+            try:
+                package_xml = package_xml_dependencies_of_source(json.loads(source_path.read_text()), cache_dir)
+            except Exception as exc:  # noqa: BLE001 - an unreadable archive just means "unknown"
+                print(f"  ! {name} {previous}: can't read its package.xml ({exc})", file=sys.stderr)
+        pins = set(read_rcr_pins(previous_dir / "MODULE.bazel", modules_dir))
+        return name, PreviousDependencies(
+            rcr_pins=pins, package_xml=package_xml, referenced=referenced_repos(previous_dir) & pins,
+        )
+
+    result: Dict[str, PreviousDependencies] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        for item in executor.map(gather, sorted(n for n in names if n != "ros")):
+            if item is not None:
+                result[item[0]] = item[1]
+    return result
+
+
+def merge_dependencies(new_package_xml: Set[str], previous: Optional[PreviousDependencies]) -> Set[str]:
+    """
+    The dependencies a carried-forward package's new MODULE.bazel should
+    declare (before filter_dependencies): everything its new package.xml
+    declares, plus every RCR bazel_dep its previous MODULE.bazel had --
+    including ones added by hand or alongside a patch, which no package.xml
+    knows about -- except the ones upstream dropped from package.xml since
+    and that the package's overlay/patches don't still refer to.
+    When the previous package.xml can't be read, nothing is considered
+    dropped.
+    """
+    if previous is None:
+        return set(new_package_xml)
+    dropped = (previous.package_xml or set()) - set(new_package_xml) - previous.referenced
+    return set(new_package_xml) | (previous.rcr_pins - dropped)
+
+
+@dataclasses.dataclass
+class PackagePlan:
+    name: str
+    version: str
+    previous: Optional[str]  # version carried forward from, or None for a new package
+    rcr_deps: Dict[str, str]
+    source: dict
+    homepage_url: str
+    new_package: bool  # not in the registry at all yet (gets a 0.0.0 stub)
+
+
+def plan_release(
+    modules_dir: Path, resolution: SourceResolution, base_release: str, distro: str, date: str,
+    rosdistro_source: dict, previous_deps: Optional[Dict[str, PreviousDependencies]] = None,
+) -> Tuple[Dict[str, PackagePlan], List[str]]:
+    """
+    Decide every module version of the new release. Returns the plans
+    (including rosdistro and ros) and the names the base release had that
+    the new one drops. `previous_deps` (see gather_previous_dependencies)
+    carries forward RCR bazel_deps that aren't in package.xml.
+    """
+    previous_deps = previous_deps or {}
+    base_pins = read_rcr_pins(modules_dir / "ros" / base_release / "MODULE.bazel", modules_dir)
+    names = set(resolution.packages) | {"rosdistro"}
+    versions: Dict[str, str] = {}
+    for name in names:
+        pkg = resolution.packages.get(name)
+        base = base_module_version(name, pkg.version if pkg else "", distro, date)
+        versions[name] = next_free_version(modules_dir / name, base)
+    versions["ros"] = next_free_version(modules_dir / "ros", f"{distro}.{date}")
+
+    plans: Dict[str, PackagePlan] = {}
+    for name in sorted(names):
+        pkg = resolution.packages.get(name)
+        if name == "rosdistro":
+            # rosdistro has no package.xml; it keeps the RCR deps it had (e.g. on
+            # magic_enum and sophus, which double as third-party libraries).
+            dep_names = filter_dependencies(name, merge_dependencies(set(), previous_deps.get(name)), names)
+            deps = {d: versions[d] for d in dep_names}
+            source, url = dict(rosdistro_source), rosdistro_source["url"]
+        else:
+            merged = merge_dependencies(pkg.dependencies, previous_deps.get(name))
+            dep_names = filter_dependencies(name, merged, names) | {"rosdistro"}
+            deps = {d: versions[d] for d in dep_names}
+            source, url = pkg.source_json(), pkg.url
+        package_dir = modules_dir / name
+        plans[name] = PackagePlan(
+            name=name, version=versions[name], previous=previous_version(package_dir, base_pins, name),
+            rcr_deps=deps, source=source, homepage_url=url, new_package=not package_dir.is_dir(),
+        )
+    plans["ros"] = PackagePlan(
+        name="ros", version=versions["ros"], previous=base_release,
+        rcr_deps={n: versions[n] for n in names}, source=dict(rosdistro_source),
+        homepage_url=rosdistro_source["url"], new_package=False,
+    )
+    removed = sorted(n for n in base_pins if n not in names and n != "ros")
+    return plans, removed
+
+
+def write_package(modules_dir: Path, plan: PackagePlan, rcr_names: Set[str], distro: str, date: str) -> None:
+    """Materialize one planned module version (and a 0.0.0 stub for a new package)."""
+    package_dir = modules_dir / plan.name
+    new_dir = package_dir / plan.version
+    if plan.new_package:
+        stub_dir = package_dir / "0.0.0"
+        stub_dir.mkdir(parents=True, exist_ok=True)
+        (stub_dir / "MODULE.bazel").write_text(render_stub_module_dot_bazel(plan.name))
+        with open(stub_dir / "source.json", "w") as f:
+            json.dump(plan.source, f, indent=4)
+            f.write("\n")
+        write_metadata_json_if_missing(package_dir, plan.homepage_url, "0.0.0")
+    new_dir.mkdir(parents=True, exist_ok=False)
+    source = dict(plan.source)
+    if plan.previous is not None:
+        previous_dir = package_dir / plan.previous
+        text = (previous_dir / "MODULE.bazel").read_text()
+        (new_dir / "MODULE.bazel").write_text(edit_module_dot_bazel(text, plan.version, plan.rcr_deps, rcr_names))
+        for subdir in ("patches", "overlay"):
+            if (previous_dir / subdir).is_dir():
+                shutil.copytree(previous_dir / subdir, new_dir / subdir)
+        previous_source = json.loads((previous_dir / "source.json").read_text())
+        if "patch_strip" in previous_source:
+            source["patch_strip"] = previous_source["patch_strip"]
+    else:
+        (new_dir / "MODULE.bazel").write_text(
+            render_module_dot_bazel(plan.name, plan.version, plan.rcr_deps, distro, date)
+        )
+    with open(new_dir / "source.json", "w") as f:
+        json.dump(source, f, indent=4)
+        f.write("\n")
+    if (new_dir / "patches").is_dir() or (new_dir / "overlay").is_dir():
+        bzlmod_lib.regenerate_integrity_hashes(new_dir)
+    write_metadata_json_if_missing(package_dir, plan.homepage_url, plan.version)
+
+
+def rosdistro_source_json(distro: str, date: str, cache_dir: Path) -> dict:
+    url = f"https://github.com/ros/rosdistro/archive/refs/tags/{distro}/{date}.tar.gz"
+    data = fetch_archive(url, cache_dir)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
+        top_dir = tar.getmembers()[0].name.split("/", 1)[0]
+    return {"integrity": integrity_of(data), "url": url, "strip_prefix": top_dir}
+
+
+def render_report(
+    distro: str, date: str, base_release: str, plans: Dict[str, PackagePlan], removed: List[str],
+    resolution: SourceResolution,
+) -> str:
+    new = sorted(n for n, p in plans.items() if p.previous is None)
+    regressions = sorted(
+        f"{n}: {p.previous} -> {p.version}" for n, p in plans.items()
+        if p.previous is not None and bzlmod_lib.version_sort_key(p.version) < bzlmod_lib.version_sort_key(p.previous)
+    )
+    by_kind: Dict[str, int] = {}
+    for pkg in resolution.packages.values():
+        by_kind[pkg.source_kind] = by_kind.get(pkg.source_kind, 0) + 1
+    lines = [
+        f"# Bootstrap report: {distro}/{date} (from ros {base_release})",
+        "",
+        f"- Modules in the release: {len(plans)}",
+        f"- Carried forward from the base release: {len(plans) - len(new)}",
+        f"- New packages (0.0.0 stub + MODULE.bazel-only version): {len(new)}",
+        f"- Dropped from the base release: {len(removed)}",
+        "- Sources: " + ", ".join(f"{k} {v}" for k, v in sorted(by_kind.items())),
+        "",
+        "## New packages",
+        *[f"- {n} {plans[n].version} ({resolution.packages[n].repo})" for n in new if n in resolution.packages],
+        "",
+        "## Dropped packages",
+        *[f"- {n}" for n in removed],
+        "",
+        "## Version regressions (new version sorts below the one it replaces; check these)",
+        *[f"- {r}" for r in regressions],
+        "",
+        "## Source notes",
+        *[f"- {n}" for n in resolution.notes],
+        "",
+        "## Skipped package.xml files",
+        *[f"- {s}" for s in resolution.skipped],
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def latest_release(modules_dir: Path, distro: str) -> Optional[str]:
+    """The newest ros/<distro>.<date>.rcr.N version in the registry."""
+    ros_dir = modules_dir / "ros"
+    versions = [
+        item.name for item in ros_dir.iterdir()
+        if item.is_dir() and item.name.startswith(f"{distro}.")
+    ] if ros_dir.is_dir() else []
+    return max(versions, key=bzlmod_lib.version_sort_key) if versions else None
+
+
+def bootstrap_one_tag(
+    modules_dir: Path, cache_dir: Path, distro: str, date: str, base_release: str, dry_run: bool
+) -> str:
+    """
+    Bootstrap <distro>/<date> as ros <distro>.<date>.rcr.N, starting from
+    ros `base_release`. Returns a markdown report of what changed.
+    """
+    print(f"Bootstrapping {distro}/{date} from ros {base_release}...")
+    distribution = rosdistro_lib.fetch_distribution_yaml(distro, date)
+    resolution = resolve_all_packages(distribution, cache_dir)
+    rosdistro_source = rosdistro_source_json(distro, date, cache_dir)
+    names = set(resolution.packages) | {"rosdistro"}
+    print(f"  Reading the previous dependencies of {len(names)} packages...")
+    previous_deps = gather_previous_dependencies(modules_dir, names, base_release, cache_dir)
+    plans, removed = plan_release(
+        modules_dir, resolution, base_release, distro, date, rosdistro_source, previous_deps
+    )
+    report = render_report(distro, date, base_release, plans, removed, resolution)
+    new = sum(1 for p in plans.values() if p.previous is None)
+    print(f"  {len(plans)} modules: {len(plans) - new} carried forward, {new} new; {len(removed)} dropped.")
+    if dry_run:
+        return report
+    # RCR modules are what the base release pins, plus everything in the new
+    # one -- not merely anything under modules/, which could shadow a BCR dep.
+    rcr_names = set(read_rcr_pins(modules_dir / "ros" / base_release / "MODULE.bazel", modules_dir)) | set(plans)
+    for name in sorted(plans):
+        write_package(modules_dir, plans[name], rcr_names, distro, date)
+    print(f"Done with {distro}/{date}: ros {plans['ros'].version}.")
+    return report
 
 
 def derive_homepage(module_url: str) -> str:
@@ -515,108 +1114,6 @@ def write_metadata_json_if_missing(pkg_dir: Path, module_url: str, version: str)
         f.write("\n")
 
 
-def find_existing_release(package_dir: Path, bare_version: str) -> Optional[str]:
-    """
-    If this exact upstream version has already been bootstrapped in a
-    prior run, return its latest existing .rcr.N form (see
-    plan_existing_release for whether it can be reused as-is).
-    """
-    if not package_dir.exists():
-        return None
-    best = None
-    best_patch = -1
-    for item in package_dir.iterdir():
-        if not item.is_dir():
-            continue
-        name = item.name
-        if name.startswith(bare_version + ".rcr."):
-            patch_num = int(name.split(".")[-1])
-            if patch_num > best_patch:
-                best, best_patch = name, patch_num
-    return best
-
-
-@dataclasses.dataclass
-class ExistingReleasePlan:
-    """
-    What to do with a package whose upstream version was already
-    bootstrapped in a prior run.  `pin` is the version this release should
-    reference.  When `refresh_from` is set, `pin` is a brand-new .rcr.N+1
-    directory that must be materialised as a copy of `refresh_from` with
-    `module_dot_bazel` as its MODULE.bazel -- the existing version's BCR
-    deps / module-extension boilerplate no longer match what a fresh
-    bootstrap emits, and published versions are immutable, so the only way
-    to bring it up to date is a new version.
-    """
-    pin: str
-    refresh_from: Optional[str] = None
-    module_dot_bazel: Optional[str] = None
-    warning: Optional[str] = None
-
-
-def plan_existing_release(package_dir: Path, existing: str) -> ExistingReleasePlan:
-    """
-    Decide whether `existing` (a modules/<pkg>/<existing>/ directory) can
-    be pinned as-is or needs a boilerplate-refreshed successor.  A
-    MODULE.bazel the parser can't safely re-render (hand-edited
-    extensions, custom body) is reused as-is with a warning rather than
-    guessed at.  RCR pins are deliberately left alone -- bumping those is
-    the weekly rollup's job.
-    """
-    text = (package_dir / existing / "MODULE.bazel").read_text()
-    new_version = bzlmod_lib.increment_version(existing)
-    try:
-        current, _ = refresh_module_dot_bazel(text)
-    except ValueError as exc:
-        return ExistingReleasePlan(pin=existing, warning=str(exc))
-    if current == text:
-        return ExistingReleasePlan(pin=existing)
-    refreshed, _ = refresh_module_dot_bazel(text, new_version)
-    return ExistingReleasePlan(pin=new_version, refresh_from=existing, module_dot_bazel=refreshed)
-
-
-def materialize_refreshed_release(package_dir: Path, plan: ExistingReleasePlan, module_url: str) -> None:
-    """
-    Create modules/<pkg>/<plan.pin>/ as a copy of <plan.refresh_from>
-    (source.json, patches/, overlay/) with the re-rendered MODULE.bazel,
-    and register it in metadata.json.
-    """
-    assert plan.refresh_from and plan.module_dot_bazel
-    old_dir = package_dir / plan.refresh_from
-    new_dir = package_dir / plan.pin
-    new_dir.mkdir(parents=True, exist_ok=False)
-    (new_dir / "MODULE.bazel").write_text(plan.module_dot_bazel)
-    shutil.copy2(old_dir / "source.json", new_dir / "source.json")
-    for subdir in ("patches", "overlay"):
-        if (old_dir / subdir).exists():
-            shutil.copytree(old_dir / subdir, new_dir / subdir)
-    bzlmod_lib.regenerate_integrity_hashes(new_dir)
-    write_metadata_json_if_missing(package_dir, module_url, plan.pin)
-
-
-def find_candidate_patch_version(package_dir: Path) -> Optional[str]:
-    """
-    Mirrors legacy release_migrate.py's _find_candidate_patch_version:
-    across this package's ENTIRE history (any prior upstream version), find
-    the most recent existing "<version>.rcr.<N>" to carry patches/overlay
-    forward from.
-    """
-    if not package_dir.exists():
-        return None
-    candidates = []
-    for item in package_dir.iterdir():
-        if not item.is_dir() or ".rcr." not in item.name:
-            continue
-        parts = item.name.split(".")
-        patch_str = ".".join(parts[:-2])
-        patch_num = int(parts[-1])
-        candidates.append((patch_str, patch_num, item.name))
-    if not candidates:
-        return None
-    candidates.sort()
-    return candidates[-1][2]
-
-
 def already_bootstrapped_dates(modules_dir: Path, distro: str) -> Set[str]:
     result = set()
     ros_dir = modules_dir / "ros"
@@ -630,140 +1127,6 @@ def already_bootstrapped_dates(modules_dir: Path, distro: str) -> Set[str]:
         if len(parts) == 2 and parts[0] == distro:
             result.add(base)
     return result
-
-
-def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str, dry_run: bool) -> None:
-    print(f"Bootstrapping {distro}/{date}...")
-    distribution = rosdistro_lib.fetch_distribution_yaml(distro, date)
-    packages = rosdistro_lib.resolve_packages(distribution, distro, date)
-
-    ros_url = f"https://github.com/ros/rosdistro/archive/refs/tags/{distro}/{date}.tar.gz"
-    ros_strip_prefix = rosdistro_lib.compute_default_strip_prefix("rosdistro", f"{distro}/{date}")
-    packages["ros"] = rosdistro_lib.PackageSource(
-        version=f"{distro}.{date}", url=ros_url, default_strip_prefix=ros_strip_prefix,
-        dependencies=set(packages.keys()),
-    )
-    packages["rosdistro"] = rosdistro_lib.PackageSource(
-        version=f"{distro}.{date}", url=ros_url, default_strip_prefix=ros_strip_prefix,
-        dependencies=set(),
-    )
-    print(f"  Resolved {len(packages)} packages.")
-
-    # Phase 1: fetch each package's raw dependency names, filtered to
-    # names that are themselves resolved packages here (anything else --
-    # an apt/system dependency -- is meaningless to Bazel and dropped).
-    # Fetched concurrently: this is ~1500 independent, tiny HTTP GETs
-    # (package.xml per package) and sequential fetching is prohibitively
-    # slow (10+ minutes) for a distro this size.
-    to_fetch = {name: src for name, src in packages.items() if src.dependencies is None}
-    fetched_deps: Dict[str, Set[str]] = {}
-    print(f"  Fetching package.xml for {len(to_fetch)} packages...")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as executor:
-        future_to_name = {
-            executor.submit(rosdistro_lib.fetch_package_xml_dependencies, src): name
-            for name, src in to_fetch.items()
-        }
-        for future in concurrent.futures.as_completed(future_to_name):
-            name = future_to_name[future]
-            fetched_deps[name] = future.result()
-
-    filtered_deps: Dict[str, Set[str]] = {}
-    for pkg_name, pkg_source in packages.items():
-        raw_deps = set(pkg_source.dependencies) if pkg_source.dependencies is not None \
-            else fetched_deps[pkg_name]
-        raw_deps |= rosdistro_lib.EXTRA_PACKAGE_DEPS.get(pkg_name, set())
-        filtered_deps[pkg_name] = {
-            d for d in raw_deps
-            if d in packages and d not in rosdistro_lib.FORBIDDEN_DEPS and d != pkg_name
-        }
-
-    # Phase 2: decide, per package, whether this exact upstream version was
-    # already bootstrapped in a prior run (reuse it) or is genuinely new
-    # (will need a fresh .rcr.0). Compute final pins for EVERY package up
-    # front so bazel_dep entries can be written correctly in one pass,
-    # without a second dependency-rewriting pass.
-    final_pin: Dict[str, str] = {}
-    needs_bootstrap: Dict[str, bool] = {}
-    is_brand_new_package: Dict[str, bool] = {}
-    refresh: Dict[str, ExistingReleasePlan] = {}
-    for pkg_name, pkg_source in packages.items():
-        pkg_dir = modules_dir / pkg_name
-        is_brand_new_package[pkg_name] = not pkg_dir.exists()
-        existing = find_existing_release(pkg_dir, pkg_source.version)
-        if existing is not None:
-            plan = plan_existing_release(pkg_dir, existing)
-            final_pin[pkg_name] = plan.pin
-            needs_bootstrap[pkg_name] = False
-            if plan.refresh_from:
-                refresh[pkg_name] = plan
-            elif plan.warning:
-                print(f"  ! {pkg_name}@{existing}: reusing as-is, can't refresh boilerplate: {plan.warning}",
-                      file=sys.stderr)
-        else:
-            final_pin[pkg_name] = f"{pkg_source.version}.rcr.0"
-            needs_bootstrap[pkg_name] = True
-
-    fresh = [name for name, needed in needs_bootstrap.items() if needed]
-    print(f"  {len(fresh)} package(s) need a fresh .rcr.0; "
-          f"{len(refresh)} unchanged upstream but need their BCR deps / module extensions "
-          f"refreshed; {len(packages) - len(fresh) - len(refresh)} reused as-is.")
-
-    # Phase 2b: carried-forward versions whose boilerplate predates the
-    # current template get a new .rcr.N+1 (same source/patches/overlay,
-    # re-rendered MODULE.bazel) so that every version this release pins
-    # declares the same BCR deps and module extensions as a fresh one.
-    for pkg_name, plan in sorted(refresh.items()):
-        print(f"  ~ {pkg_name}@{plan.pin} (boilerplate refresh of {plan.refresh_from})")
-        if not dry_run:
-            materialize_refreshed_release(modules_dir / pkg_name, plan, packages[pkg_name].url)
-
-    # Phase 3: create 0.0.0 stubs + migrate to .rcr.0, for every package
-    # that actually needs it.
-    for pkg_name in fresh:
-        pkg_source = packages[pkg_name]
-        pkg_dir = modules_dir / pkg_name
-        rcr_deps = {dep: final_pin[dep] for dep in filtered_deps[pkg_name]}
-        if pkg_name != "rosdistro":
-            rcr_deps["rosdistro"] = final_pin["rosdistro"]
-        custom_body = ROSDISTRO_CUSTOM_BODY if pkg_name == "rosdistro" else None
-        new_version = final_pin[pkg_name]
-
-        print(f"  + {pkg_name}@{new_version}")
-        if dry_run:
-            continue
-
-        source_json = compute_source_json(pkg_name, pkg_source, cache_dir)
-
-        if is_brand_new_package[pkg_name]:
-            stub_dir = pkg_dir / "0.0.0"
-            stub_dir.mkdir(parents=True, exist_ok=True)
-            (stub_dir / "MODULE.bazel").write_text(render_stub_module_dot_bazel(pkg_name))
-            with open(stub_dir / "source.json", "w") as f:
-                json.dump(source_json, f, indent=4)
-                f.write("\n")
-            write_metadata_json_if_missing(pkg_dir, pkg_source.url, "0.0.0")
-
-        # Migrate: carry forward this package's own most recent patch set
-        # (from any prior upstream version) onto the new .rcr.0 version.
-        old_patched_version = find_candidate_patch_version(pkg_dir)
-        new_dir = pkg_dir / new_version
-        new_dir.mkdir(parents=True, exist_ok=True)
-        (new_dir / "MODULE.bazel").write_text(
-            render_module_dot_bazel(pkg_name, new_version, rcr_deps, distro, date, custom_body)
-        )
-        with open(new_dir / "source.json", "w") as f:
-            json.dump(source_json, f, indent=4)
-            f.write("\n")
-        if old_patched_version is not None:
-            for subdir in ("patches", "overlay"):
-                src = pkg_dir / old_patched_version / subdir
-                if src.exists():
-                    shutil.copytree(src, new_dir / subdir)
-            bzlmod_lib.regenerate_integrity_hashes(new_dir)
-            print(f"    migrated patches/overlay from {pkg_name}@{old_patched_version}")
-        write_metadata_json_if_missing(pkg_dir, pkg_source.url, new_version)
-
-    print(f"Done with {distro}/{date}.")
 
 
 def select_tags(new_dates: List[str], only_latest: bool) -> List[str]:
@@ -782,7 +1145,7 @@ def select_tags(new_dates: List[str], only_latest: bool) -> List[str]:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Bootstrap any new upstream ros/rosdistro tags for a distro."
+        description="Bootstrap new upstream ros/rosdistro tags for a distro into the RCR."
     )
     parser.add_argument("--distro", required=True, help="ROS distro to scan, e.g. lyrical")
     parser.add_argument("--dry-run", action="store_true", help="Print what would happen, write nothing")
@@ -790,25 +1153,39 @@ def main():
         "--only-latest", action="store_true",
         help="Bootstrap only the newest new tag, skipping any intermediate tags",
     )
+    parser.add_argument(
+        "--date", help="Bootstrap this <distro>/<date> tag, instead of every tag newer than the latest release",
+    )
+    parser.add_argument(
+        "--base-release",
+        help="ros module version to start from, e.g. lyrical.2026-10-05.rcr.2 (default: the newest one)",
+    )
     args = parser.parse_args()
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
     modules_dir = repo_root / "modules"
     cache_dir = repo_root / ".cache"
 
-    bootstrapped = already_bootstrapped_dates(modules_dir, args.distro)
-    new_dates = rosdistro_lib.list_new_tags(args.distro, bootstrapped)
-    if not new_dates:
-        print(f"Nothing to bootstrap -- {args.distro} has no new tags beyond {sorted(bootstrapped)}.")
-        return
-
-    selected = select_tags(new_dates, args.only_latest)
-    if selected != new_dates:
-        print(f"Found {len(new_dates)} new tag(s): {new_dates}; --only-latest selects {selected}")
+    if args.date:
+        selected = [args.date]
     else:
-        print(f"Found {len(new_dates)} new tag(s) to bootstrap: {new_dates}")
+        bootstrapped = already_bootstrapped_dates(modules_dir, args.distro)
+        new_dates = rosdistro_lib.list_new_tags(args.distro, bootstrapped)
+        if not new_dates:
+            print(f"Nothing to bootstrap -- {args.distro} has no new tags beyond {sorted(bootstrapped)}.")
+            return
+        selected = select_tags(new_dates, args.only_latest)
+        print(f"Found {len(new_dates)} new tag(s): {new_dates}; bootstrapping {selected}")
+
     for date in selected:
-        bootstrap_one_tag(modules_dir, cache_dir, args.distro, date, args.dry_run)
+        base_release = args.base_release or latest_release(modules_dir, args.distro)
+        if base_release is None:
+            sys.exit(f"No existing {args.distro} release to start from; pass --base-release.")
+        report = bootstrap_one_tag(modules_dir, cache_dir, args.distro, date, base_release, args.dry_run)
+        report_path = cache_dir / f"bootstrap-{args.distro}-{date}.md"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(report)
+        print(f"Report: {report_path}")
 
 
 if __name__ == "__main__":

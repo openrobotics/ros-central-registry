@@ -62,8 +62,25 @@ class TestVersionSortKey(unittest.TestCase):
         )
         self.assertEqual(
             sorted(["0.0.0", "6.0.0-1", "6.0.0", "6.0.0-1.rcr.0"], key=key),
-            ["0.0.0", "6.0.0", "6.0.0-1", "6.0.0-1.rcr.0"],
+            ["0.0.0", "6.0.0-1", "6.0.0-1.rcr.0", "6.0.0"],
         )
+
+    def test_matches_bazel_prerelease_semantics(self):
+        # Bazel reads "-..." as a prerelease, so package.xml-versioned
+        # modules ("<version>.rcr.N") sort after the older Debian-versioned
+        # ones ("<version>-<inc>.rcr.N") of the same upstream version.
+        key = bzlmod_lib.version_sort_key
+        self.assertGreater(key("0.33.4.rcr.0"), key("0.33.4-1.rcr.1"))
+        self.assertGreater(key("0.0.2.rcr.0"), key("0.0.2-5.rcr.3"))
+        self.assertGreater(key("32.0.4.rcr.0"), key("32.0.0-1.rcr.9"))
+        self.assertLess(key("32.0.4.rcr.0"), key("32.0.4.rcr.1"))
+        self.assertGreater(key("lyrical.2026-12-04.rcr.0"), key("lyrical.2026-10-05.rcr.2"))
+        self.assertEqual(key("1.0.0+build"), key("1.0.0"))
+        # Regression: "0.0.0" is the RCR placeholder stub and must sort before
+        # real 0.0.0-N.rcr.M releases (e.g. rslidar_msg@0.0.0-3.rcr.2).
+        self.assertLess(key("0.0.0"), key("0.0.0-3.rcr.0"))
+        self.assertLess(key("0.0.0-3.rcr.0"), key("0.0.0-3.rcr.2"))
+        self.assertLess(key("0.0.0-3.rcr.2"), key("0.0.0.rcr.0"))
 
 
 class TestMetadataJson(unittest.TestCase):
