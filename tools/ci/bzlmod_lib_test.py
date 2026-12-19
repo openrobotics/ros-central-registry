@@ -76,6 +76,11 @@ class TestVersionSortKey(unittest.TestCase):
         self.assertLess(key("32.0.4.rcr.0"), key("32.0.4.rcr.1"))
         self.assertGreater(key("lyrical.2026-12-04.rcr.0"), key("lyrical.2026-10-05.rcr.2"))
         self.assertEqual(key("1.0.0+build"), key("1.0.0"))
+        # Regression: "0.0.0" is the RCR placeholder stub and must sort before
+        # real 0.0.0-N.rcr.M releases (e.g. rslidar_msg@0.0.0-3.rcr.2).
+        self.assertLess(key("0.0.0"), key("0.0.0-3.rcr.0"))
+        self.assertLess(key("0.0.0-3.rcr.0"), key("0.0.0-3.rcr.2"))
+        self.assertLess(key("0.0.0-3.rcr.2"), key("0.0.0.rcr.0"))
 
 
 class TestMetadataJson(unittest.TestCase):
