@@ -1,0 +1,66 @@
+--- a/src/rclpy/service.cpp
++++ b/src/rclpy/service.cpp
+@@ -29,6 +29,7 @@
+ #include "node.hpp"
+ #include "service.hpp"
+ #include "utils.hpp"
++#include "wakeup_socket.hpp"
+ #include "events_executor/rcl_support.hpp"
+ 
+ namespace rclpy
+@@ -69,7 +70,11 @@
+     [node](rcl_service_t * service)
+     {
+       // Intentionally capture node by copy so shared_ptr can be transferred to copies
+-      rcl_ret_t ret = rcl_service_fini(service, node.rcl_ptr());
++      rcl_ret_t ret;
++      {
++        py::gil_scoped_release gil_release;
++        ret = rcl_service_fini(service, node.rcl_ptr());
++      }
+       if (RCL_RET_OK != ret) {
+         // Warning should use line number of the current stack frame
+         int stack_level = 1;
+@@ -196,10 +201,14 @@
+   rcl_event_callback_t callback,
+   const void * user_data)
+ {
+-  rcl_ret_t ret = rcl_service_set_on_new_request_callback(
+-    rcl_service_.get(),
+-    callback,
+-    user_data);
++  rcl_ret_t ret;
++  {
++    py::gil_scoped_release gil_release;
++    ret = rcl_service_set_on_new_request_callback(
++      rcl_service_.get(),
++      callback,
++      user_data);
++  }
+ 
+   if (RCL_RET_OK != ret) {
+     throw RCLError(std::string("Failed to set the on new request callback for service: ") +
+@@ -224,6 +233,12 @@
+     set_callback(nullptr, nullptr);
+     on_new_request_callback_ = nullptr;
+   }
++}
++
++void
++Service::set_on_new_request_wakeup(std::uintptr_t handle)
++{
++  set_on_new_request_callback([handle](size_t /*number_of_events*/) {send_wakeup_byte(handle);});
+ }
+ 
+ void
+@@ -255,8 +270,8 @@
+     "get_logger_name", &Service::get_logger_name,
+     "Get the name of the logger associated with the node of the service.")
+   .def(
+-    "set_on_new_request_callback", &Service::set_on_new_request_callback,
+-    py::arg("callback"))
++    "set_on_new_request_wakeup", &Service::set_on_new_request_wakeup,
++    py::arg("handle"))
+   .def("clear_on_new_request_callback", &Service::clear_on_new_request_callback);
+ }
+ }  // namespace rclpy

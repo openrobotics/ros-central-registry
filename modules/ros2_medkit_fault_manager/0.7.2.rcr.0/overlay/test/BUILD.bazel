@@ -1,0 +1,133 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@launch_testing_ros//:defs.bzl", "launch_ros_test")
+load("@rosdistro//cc:defs.bzl", "ros_local_defines")
+load("@rosdistro//python:defs.bzl", "py_pytest")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+package(
+    default_applicable_licenses = ["//:package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+# Upstream installs test/ into share/ros2_medkit_fault_manager/test; the
+# launch tests read these configs from there.
+filegroup(
+    name = "share_data",
+    srcs = [
+        "test_correlation.yaml",
+        "test_entity_thresholds.yaml",
+        "test_fault_thresholds.yaml",
+        "test_snapshots.yaml",
+    ],
+)
+
+cc_library(
+    name = "test_log_sink",
+    testonly = True,
+    hdrs = ["test_log_sink.hpp"],
+    includes = ["."],
+    deps = ["//:fault_manager_lib_library"],
+)
+
+# Tests linking fault_manager_lib (ROS node layer).
+LIB_TESTS = [
+    "test_capture_thread_pool",
+    "test_correlation_config_parser",
+    "test_correlation_engine",
+    "test_entity_thresholds",
+    "test_fault_audit_log",
+    "test_fault_code_thresholds",
+    "test_fault_manager",
+    "test_pattern_matcher",
+    "test_pending_topic_watcher",
+    "test_rosbag_capture",
+    "test_rosbag_storage_parity",
+    "test_snapshot_capture",
+    "test_sqlite_storage",
+]
+
+[
+    cc_test(
+        name = name,
+        srcs = [name + ".cpp"],
+        data = ["//:ament_index_local"],
+        dynamic_deps = ["//:transitive_dynamic_deps"],
+        local_defines = ros_local_defines(),
+        deps = [
+            ":test_log_sink",
+            "//:fault_manager_lib_library",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for name in LIB_TESTS
+]
+
+# Plain C++ core tests, no ROS node.
+[
+    cc_test(
+        name = name,
+        srcs = [name + ".cpp"],
+        deps = [
+            "//:fault_manager_core",
+            "@rosdistro//cc:googletest",
+        ],
+    )
+    for name in [
+        "test_fault_manager_core_concurrency",
+        "test_recording_manifest",
+    ]
+]
+
+py_pytest(
+    name = "test_rosbag_storage_dependency",
+    srcs = ["test_rosbag_storage_dependency.py"],
+    data = ["//:package.xml"],
+)
+
+LAUNCH_TESTS = [
+    "test_auto_confirm_visibility",
+    "test_debounce_and_healing",
+    "test_entity_thresholds_integration",
+    "test_fault_code_healing_restart",
+    "test_fault_code_thresholds_integration",
+    "test_integration",
+    "test_rosbag_boundary",
+    "test_rosbag_boundary_scope",
+    "test_rosbag_default_format",
+    "test_rosbag_entity_scope",
+    "test_rosbag_history",
+    "test_rosbag_integration",
+]
+
+[
+    launch_ros_test(
+        name = name,
+        src = "integration/" + name + ".test.py",
+        data = ["//:ament_index"],
+        # Timing-sensitive under parallel test load, so run exclusively.
+        tags = ["exclusive"],
+        deps = [
+            "//:fault_manager_node",
+            "@ament_index_python",
+            "@rclpy",
+            "@ros2_medkit_msgs//:py",
+            "@rosbag2_py",
+            "@sensor_msgs//:py",
+            "@std_msgs//:py",
+        ],
+    )
+    for name in LAUNCH_TESTS
+]

@@ -1,0 +1,83 @@
+--- a/src/Ros2ControlSystem.cpp
++++ b/src/Ros2ControlSystem.cpp
+@@ -90,6 +90,7 @@
+     }
+   }
+ 
++#if HARDWARE_INTERFACE_VERSION_MAJOR < 6
+   rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Ros2ControlSystem::on_init(
+     const hardware_interface::HardwareInfo &info) {
+     if (hardware_interface::SystemInterface::on_init(info) !=
+@@ -98,6 +99,7 @@
+     }
+     return rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS;
+   }
++#endif
+ #if HARDWARE_INTERFACE_VERSION_MAJOR > 5 || (HARDWARE_INTERFACE_VERSION_MAJOR == 5 && HARDWARE_INTERFACE_VERSION_MINOR >= 3)
+   rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Ros2ControlSystem::on_init(
+     const hardware_interface::HardwareComponentInterfaceParams &params) {
+@@ -109,6 +111,7 @@
+   }
+ #endif
+ 
++#if HARDWARE_INTERFACE_VERSION_MAJOR < 6 || (HARDWARE_INTERFACE_VERSION_MAJOR == 6 && HARDWARE_INTERFACE_VERSION_MINOR < 12)
+   std::vector<hardware_interface::StateInterface> Ros2ControlSystem::export_state_interfaces() {
+     std::vector<hardware_interface::StateInterface> interfaces;
+     for (Joint &joint : mJoints)
+@@ -140,6 +143,26 @@
+       }
+     return interfaces;
+   }
++#else
++  std::vector<hardware_interface::InterfaceDescription> Ros2ControlSystem::export_unlisted_state_interface_descriptions() {
++    std::vector<hardware_interface::InterfaceDescription> descriptions;
++    for (const Joint &joint : mJoints) {
++      if (joint.sensor) {
++        for (const char *if_name : {hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY,
++                                    hardware_interface::HW_IF_ACCELERATION}) {
++          const std::string full_name = joint.name + "/" + if_name;
++          if (joint_state_interfaces_.find(full_name) == joint_state_interfaces_.end()) {
++            hardware_interface::InterfaceInfo if_info;
++            if_info.name = if_name;
++            if_info.data_type = "double";
++            descriptions.emplace_back(joint.name, if_info);
++          }
++        }
++      }
++    }
++    return descriptions;
++  }
++#endif
+ 
+   rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Ros2ControlSystem::on_activate(
+     const rclcpp_lifecycle::State & /*previous_state*/) {
+@@ -166,6 +189,14 @@
+           joint.acceleration = (velocity - joint.velocity) / deltaTime;
+         joint.velocity = velocity;
+         joint.position = position;
++#if HARDWARE_INTERFACE_VERSION_MAJOR > 6 || (HARDWARE_INTERFACE_VERSION_MAJOR == 6 && HARDWARE_INTERFACE_VERSION_MINOR >= 12)
++        if (has_state(joint.name + "/" + hardware_interface::HW_IF_POSITION))
++          set_state(joint.name + "/" + hardware_interface::HW_IF_POSITION, joint.position);
++        if (has_state(joint.name + "/" + hardware_interface::HW_IF_VELOCITY))
++          set_state(joint.name + "/" + hardware_interface::HW_IF_VELOCITY, joint.velocity);
++        if (has_state(joint.name + "/" + hardware_interface::HW_IF_ACCELERATION))
++          set_state(joint.name + "/" + hardware_interface::HW_IF_ACCELERATION, joint.acceleration);
++#endif
+       }
+     }
+ 
+@@ -175,6 +206,14 @@
+   hardware_interface::return_type Ros2ControlSystem::write(const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/) {
+     for (Joint &joint : mJoints) {
+       if (joint.motor) {
++#if HARDWARE_INTERFACE_VERSION_MAJOR > 6 || (HARDWARE_INTERFACE_VERSION_MAJOR == 6 && HARDWARE_INTERFACE_VERSION_MINOR >= 12)
++        if (joint.controlPosition && has_command(joint.name + "/" + hardware_interface::HW_IF_POSITION))
++          joint.positionCommand = get_command<double>(joint.name + "/" + hardware_interface::HW_IF_POSITION);
++        if (joint.controlVelocity && has_command(joint.name + "/" + hardware_interface::HW_IF_VELOCITY))
++          joint.velocityCommand = get_command<double>(joint.name + "/" + hardware_interface::HW_IF_VELOCITY);
++        if (joint.controlEffort && has_command(joint.name + "/" + hardware_interface::HW_IF_EFFORT))
++          joint.effortCommand = get_command<double>(joint.name + "/" + hardware_interface::HW_IF_EFFORT);
++#endif
+         if (joint.controlPosition && !std::isnan(joint.positionCommand))
+           wb_motor_set_position(joint.motor, joint.positionCommand);
+         if (joint.controlVelocity && !std::isnan(joint.velocityCommand)) {

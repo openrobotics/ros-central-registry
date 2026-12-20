@@ -1,0 +1,52 @@
+--- a/include/rosbag2_test_common/process_execution_helpers_windows.hpp
++++ b/include/rosbag2_test_common/process_execution_helpers_windows.hpp
+@@ -61,6 +61,33 @@
+   CloseHandle(process.hThread);
+ }
+ 
++/// Under Bazel the `ros2` CLI is not installed on PATH: it is the
++/// @ros2bag//:ros2 py_binary in the runfiles' ros2bag+ directory (ros2.exe, a
++/// launcher next to its bootstrap script). Put that directory first on PATH so
++/// CreateProcess() resolves `ros2`, and anchor a relative AMENT_PREFIX_PATH
++/// ("."), since commands may run in another working directory. Mirrors the
++/// Unix helpers.
++inline void prepare_ros2_environment()
++{
++  char cwd[MAX_PATH];
++  if (_getcwd(cwd, MAX_PATH) == nullptr) {
++    return;
++  }
++  const char * test_srcdir = getenv("TEST_SRCDIR");
++  const std::string ros2bag_dir = test_srcdir != nullptr ?
++    std::string(test_srcdir) + "/ros2bag+" :
++    std::string(cwd) + "/../ros2bag+";
++  const char * path = getenv("PATH");
++  const std::string current_path = path != nullptr ? path : "";
++  if (current_path.rfind(ros2bag_dir + ";", 0) != 0) {
++    _putenv_s("PATH", (ros2bag_dir + ";" + current_path).c_str());
++  }
++  const char * ament_prefix_path = getenv("AMENT_PREFIX_PATH");
++  if (ament_prefix_path != nullptr && std::string(ament_prefix_path) == ".") {
++    _putenv_s("AMENT_PREFIX_PATH", cwd);
++  }
++}
++
+ void const_char_to_tchar(const char * source, TCHAR * destination)
+ {
+   size_t length = strlen(source);
+@@ -69,6 +96,7 @@
+ 
+ int execute_and_wait_until_completion(const std::string & command, const std::string & path)
+ {
++  prepare_ros2_environment();
+   TCHAR * command_char = new TCHAR[strlen(command.c_str()) + 1];
+   const_char_to_tchar(command.c_str(), command_char);
+ 
+@@ -91,6 +119,7 @@
+   info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+   SetInformationJobObject(h_job, JobObjectExtendedLimitInformation, &info, sizeof(info));
+ 
++  prepare_ros2_environment();
+   TCHAR * command_char = new TCHAR[strlen(command.c_str()) + 1];
+   const_char_to_tchar(command.c_str(), command_char);
+ 

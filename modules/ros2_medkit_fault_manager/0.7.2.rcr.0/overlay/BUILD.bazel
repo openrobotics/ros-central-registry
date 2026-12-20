@@ -1,0 +1,209 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rosdistro//ament:defs.bzl", "ament_index", "ament_package")
+load("@rosdistro//cc:defs.bzl", "collect_transitive_dynamic_deps", "ros_local_defines")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE",
+)
+
+exports_files(["package.xml"])
+
+# PostgreSQL support (POSTGRES_SUPPORT, OFF by default upstream) is not built:
+# src/postgres_fault_storage.cpp and its header are omitted.
+
+CORE_DEPENDENCIES = {
+    "@rosdistro//cc:boringssl": "@rosdistro//cc:boringssl_crypto_library",
+    "@rosdistro//cc:sqlite3": "@rosdistro//cc:sqlite3_library",
+    "@rosdistro//cc:yaml-cpp": "@rosdistro//cc:yaml-cpp_library",
+}
+
+DEPENDENCIES = dict(CORE_DEPENDENCIES.items() + {
+    "@rclcpp//:rclcpp": "@rclcpp//:rclcpp_library",
+    "@ros2_medkit_msgs//:cc_shared": "@ros2_medkit_msgs//:cc",
+    "@ros2_medkit_serialization//:ros2_medkit_serialization": "@ros2_medkit_serialization//:ros2_medkit_serialization_library",
+    "@rosbag2_cpp//:rosbag2_cpp": "@rosbag2_cpp//:rosbag2_cpp_library",
+    "@rosbag2_storage//:rosbag2_storage": "@rosbag2_storage//:rosbag2_storage_library",
+}.items())
+
+CORE_HEADERS = [
+    "include/ros2_medkit_fault_manager/core/fault_manager_config.hpp",
+    "include/ros2_medkit_fault_manager/core/fault_manager_core.hpp",
+    "include/ros2_medkit_fault_manager/core/fault_manager_startup.hpp",
+    "include/ros2_medkit_fault_manager/core/log_sink.hpp",
+    "include/ros2_medkit_fault_manager/core/recording_manifest.hpp",
+    "include/ros2_medkit_fault_manager/core/rosbag_served_size.hpp",
+    "include/ros2_medkit_fault_manager/correlation/config_parser.hpp",
+    "include/ros2_medkit_fault_manager/correlation/correlation_engine.hpp",
+    "include/ros2_medkit_fault_manager/correlation/pattern_matcher.hpp",
+    "include/ros2_medkit_fault_manager/correlation/types.hpp",
+    "include/ros2_medkit_fault_manager/fault_audit_log.hpp",
+    "include/ros2_medkit_fault_manager/fault_storage.hpp",
+    "include/ros2_medkit_fault_manager/sqlite_fault_storage.hpp",
+    "include/ros2_medkit_fault_manager/threshold_resolver.hpp",
+    "include/ros2_medkit_fault_manager/time_utils.hpp",
+]
+
+LIB_HEADERS = [
+    "include/ros2_medkit_fault_manager/capture_thread_pool.hpp",
+    "include/ros2_medkit_fault_manager/fault_manager_node.hpp",
+    "include/ros2_medkit_fault_manager/pending_topic_watcher.hpp",
+    "include/ros2_medkit_fault_manager/ros2/fault_msg_conversions.hpp",
+    "include/ros2_medkit_fault_manager/ros2/ros_capture_hooks.hpp",
+    "include/ros2_medkit_fault_manager/ros2/ros_event_sink.hpp",
+    "include/ros2_medkit_fault_manager/ros2/ros_log_sink.hpp",
+    "include/ros2_medkit_fault_manager/ros2/system_wall_clock.hpp",
+    "include/ros2_medkit_fault_manager/rosbag_capture.hpp",
+    "include/ros2_medkit_fault_manager/snapshot_capture.hpp",
+]
+
+# ROS-free core (cmake/fault_manager_core.cmake).
+cc_library(
+    name = "fault_manager_core",
+    srcs = [
+        "src/core/fault_manager_config.cpp",
+        "src/core/fault_manager_core.cpp",
+        "src/core/fault_manager_startup.cpp",
+        "src/core/recording_manifest.cpp",
+        "src/core/rosbag_served_size.cpp",
+        "src/correlation/config_parser.cpp",
+        "src/correlation/correlation_engine.cpp",
+        "src/correlation/pattern_matcher.cpp",
+        "src/correlation/types.cpp",
+        "src/fault_audit_log.cpp",
+        "src/fault_storage.cpp",
+        "src/sqlite_fault_storage.cpp",
+        "src/threshold_resolver.cpp",
+    ],
+    hdrs = CORE_HEADERS,
+    includes = ["include"],
+    deps = CORE_DEPENDENCIES.values() + [
+        "@ros2_medkit_fault_detection",
+        "@rosdistro//cc:nlohmann_json",
+    ],
+)
+
+cc_library(
+    name = "fault_manager_lib_library",
+    srcs = [
+        "src/capture_thread_pool.cpp",
+        "src/fault_manager_node.cpp",
+        "src/pending_topic_watcher.cpp",
+        "src/ros2/fault_msg_conversions.cpp",
+        "src/ros2/ros_event_sink.cpp",
+        "src/ros2/ros_log_sink.cpp",
+        "src/rosbag_capture.cpp",
+        "src/snapshot_capture.cpp",
+    ],
+    hdrs = LIB_HEADERS,
+    includes = ["include"],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + [
+        ":fault_manager_core",
+        "@ros2_medkit_fault_detection",
+        "@rosdistro//cc:nlohmann_json",
+    ],
+)
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys(),
+)
+
+cc_binary(
+    name = "fault_manager_node",
+    srcs = ["src/main.cpp"],
+    data = [":ament_index_local"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    local_defines = ros_local_defines(),
+    deps = [":fault_manager_lib_library"],
+)
+
+# Upstream installs the whole test/ directory into share/; the launch tests
+# read their YAML configs from there.
+SHARE_DATA = [
+    "config/fault_manager.yaml",
+    "config/snapshots.yaml",
+    "//launch:launch_files",
+    "//test:share_data",
+]
+
+AMENT_INDEX_DEPS = [
+    "@ament_cmake//:ament_index",
+    "@rclcpp//:ament_index",
+    "@ros2_medkit_cmake//:ament_index",
+    "@ros2_medkit_fault_detection//:ament_index",
+    "@ros2_medkit_msgs//:ament_index",
+    "@ros2_medkit_serialization//:ament_index",
+    "@rosbag2_cpp//:ament_index",
+    "@rosbag2_storage//:ament_index",
+    "@rosbag2_storage_default_plugins//:ament_index",
+    "@rosbag2_storage_mcap//:ament_index",
+    "@sensor_msgs//:ament_index",
+    "@std_msgs//:ament_index",
+]
+
+ament_index(
+    name = "ament_index_local",
+    data = SHARE_DATA,
+    package_xml = "package.xml",
+    deps = AMENT_INDEX_DEPS,
+)
+
+ament_index(
+    name = "ament_index",
+    data = SHARE_DATA,
+    executables = [":fault_manager_node"],
+    package_xml = "package.xml",
+    deps = AMENT_INDEX_DEPS,
+)
+
+ament_package(
+    cmake_export_dependencies = False,
+    cmake_export_include_directories = False,
+    cmake_export_libraries = False,
+    cmake_export_targets = False,
+    executables = [":fault_manager_node"],
+    headers = CORE_HEADERS + LIB_HEADERS,
+    include_prefix = "",
+    package_xml = "package.xml",
+    deps = [
+        ":ament_index",
+        "@ament_cmake//:ament_package",
+        "@ament_index_python//:ament_package",
+        "@launch//:ament_package",
+        "@launch_ros//:ament_package",
+        "@rclcpp//:ament_package",
+        "@ros2_medkit_cmake//:ament_package",
+        "@ros2_medkit_fault_detection//:ament_package",
+        "@ros2_medkit_msgs//:ament_package",
+        "@ros2_medkit_serialization//:ament_package",
+        "@rosbag2_cpp//:ament_package",
+        "@rosbag2_storage//:ament_package",
+        "@rosbag2_storage_default_plugins//:ament_package",
+        "@rosbag2_storage_mcap//:ament_package",
+        "@sensor_msgs//:ament_package",
+        "@std_msgs//:ament_package",
+    ],
+)

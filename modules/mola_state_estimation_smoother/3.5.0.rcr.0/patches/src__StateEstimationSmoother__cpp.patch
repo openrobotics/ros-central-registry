@@ -1,0 +1,111 @@
+--- a/src/StateEstimationSmoother.cpp
++++ b/src/StateEstimationSmoother.cpp
+@@ -1017,6 +1017,16 @@
+ 
+ void StateEstimationSmoother::spinOnce()
+ {
++    auto publish_diag =
++        [this](const mrpt::Clock::time_point& ts, std::string lbl, std::any val)
++    {
++        DiagnosticsOutput d;
++        d.timestamp = ts;
++        d.label     = std::move(lbl);
++        d.value     = std::move(val);
++        module_publish_diagnostics(d);
++    };
++
+     const bool diagnosticsTime = module_is_time_to_publish_diagnostics();
+     if (params_.publish_georef_convergence && params_.estimate_geo_reference && diagnosticsTime)
+     {
+@@ -1033,17 +1043,15 @@
+             c = lastGeorefConvergence_;
+         }
+         const auto now = mrpt::Clock::now();
+-        module_publish_diagnostics(
+-            {now, "georef_max_pos_sigma_m", params_.convergence_max_position_sigma});
+-        module_publish_diagnostics(
+-            {now, "georef_max_ori_sigma_deg", params_.convergence_max_orientation_sigma_deg});
+-        module_publish_diagnostics({now, "georef_converged", c && c->converged ? 1.0 : 0.0});
++        publish_diag(now, "georef_max_pos_sigma_m", params_.convergence_max_position_sigma);
++        publish_diag(
++            now, "georef_max_ori_sigma_deg", params_.convergence_max_orientation_sigma_deg);
++        publish_diag(now, "georef_converged", c && c->converged ? 1.0 : 0.0);
+         if (c)
+         {
+-            module_publish_diagnostics({now, "georef_pos_sigma_m", c->pos_sigma});
+-            module_publish_diagnostics({now, "georef_ori_sigma_deg", c->ori_sigma_deg});
+-            module_publish_diagnostics(
+-                {now, "georef_azimuth_pinned", c->azimuth_pinned ? 1.0 : 0.0});
++            publish_diag(now, "georef_pos_sigma_m", c->pos_sigma);
++            publish_diag(now, "georef_ori_sigma_deg", c->ori_sigma_deg);
++            publish_diag(now, "georef_azimuth_pinned", c->azimuth_pinned ? 1.0 : 0.0);
+         }
+     }
+ 
+@@ -1052,9 +1060,8 @@
+         if (const auto bias = estimated_imu_yaw_bias(); bias)
+         {
+             const auto now = mrpt::Clock::now();
+-            module_publish_diagnostics({now, "imu_yaw_bias_deg", mrpt::RAD2DEG(bias->first)});
+-            module_publish_diagnostics(
+-                {now, "imu_yaw_bias_sigma_deg", mrpt::RAD2DEG(bias->second)});
++            publish_diag(now, "imu_yaw_bias_deg", mrpt::RAD2DEG(bias->first));
++            publish_diag(now, "imu_yaw_bias_sigma_deg", mrpt::RAD2DEG(bias->second));
+         }
+     }
+ 
+@@ -1072,11 +1079,11 @@
+                 }
+             }
+             key = "gnss_bias_" + key + "_";
+-            module_publish_diagnostics({now, key + "e_m", b.mean.x});
+-            module_publish_diagnostics({now, key + "n_m", b.mean.y});
+-            module_publish_diagnostics({now, key + "u_m", b.mean.z});
+-            module_publish_diagnostics(
+-                {now, key + "sigma_m", std::sqrt(std::max(b.cov(0, 0), b.cov(1, 1)))});
++            publish_diag(now, key + "e_m", b.mean.x);
++            publish_diag(now, key + "n_m", b.mean.y);
++            publish_diag(now, key + "u_m", b.mean.z);
++            publish_diag(
++                now, key + "sigma_m", std::sqrt(std::max(b.cov(0, 0), b.cov(1, 1))));
+         }
+     }
+ 
+@@ -6715,9 +6722,19 @@
+             biases.push_back(to_imu_bias(label, *imuBiasTracker_.estimate(label)));
+         }
+     }
++    auto publish_diag =
++        [this](const mrpt::Clock::time_point& ts, std::string lbl, std::any val)
++    {
++        DiagnosticsOutput d;
++        d.timestamp = ts;
++        d.label     = std::move(lbl);
++        d.value     = std::move(val);
++        module_publish_diagnostics(d);
++    };
++
+     const auto now = mrpt::Clock::now();
+-    module_publish_diagnostics({now, "imu_bias_hints_static", double(imuBiasHintsStatic_.load())});
+-    module_publish_diagnostics({now, "imu_bias_hints_moving", double(imuBiasHintsMoving_.load())});
++    publish_diag(now, "imu_bias_hints_static", double(imuBiasHintsStatic_.load()));
++    publish_diag(now, "imu_bias_hints_moving", double(imuBiasHintsMoving_.load()));
+     for (const auto& b : biases)
+     {
+         std::string key = b.sensor_label;
+@@ -6729,11 +6746,11 @@
+             }
+         }
+         key = "imu_bias_" + key + "_gyro_";
+-        module_publish_diagnostics({now, key + "x_deg_s", mrpt::RAD2DEG(b.gyro.x)});
+-        module_publish_diagnostics({now, key + "y_deg_s", mrpt::RAD2DEG(b.gyro.y)});
+-        module_publish_diagnostics({now, key + "z_deg_s", mrpt::RAD2DEG(b.gyro.z)});
++        publish_diag(now, key + "x_deg_s", mrpt::RAD2DEG(b.gyro.x));
++        publish_diag(now, key + "y_deg_s", mrpt::RAD2DEG(b.gyro.y));
++        publish_diag(now, key + "z_deg_s", mrpt::RAD2DEG(b.gyro.z));
+         const double var = std::max({b.gyro_cov(0, 0), b.gyro_cov(1, 1), b.gyro_cov(2, 2)});
+-        module_publish_diagnostics({now, key + "sigma_deg_s", mrpt::RAD2DEG(std::sqrt(var))});
++        publish_diag(now, key + "sigma_deg_s", mrpt::RAD2DEG(std::sqrt(var)));
+     }
+ }
+ 
