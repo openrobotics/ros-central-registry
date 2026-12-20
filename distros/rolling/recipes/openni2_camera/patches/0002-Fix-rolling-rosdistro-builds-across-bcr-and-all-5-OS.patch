@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 20 Dec 2026 16:21:55 +0000
+Subject: Fix rolling rosdistro builds across bcr and all 5 OS targets
+
+---
+ openni2_camera/src/openni2_device.cpp |  1 +
+ openni2_camera/src/openni2_driver.cpp | 28 ++++++++++++++-------------
+ 2 files changed, 16 insertions(+), 13 deletions(-)
+
+diff --git a/openni2_camera/src/openni2_device.cpp b/openni2_camera/src/openni2_device.cpp
+index 0b762e3400ef4a43567d426a3c9701613d2266b7..0874cdb7adecf8a1705a4f50bdcc3bab86881045 100644
+--- a/openni2_camera/src/openni2_device.cpp
++++ b/openni2_camera/src/openni2_device.cpp
+@@ -29,6 +29,7 @@
+  *      Author: Julius Kammerl (jkammerl@willowgarage.com)
+  */
+ 
++#include <cmath>
+ #include "OpenNI.h"
+ #include <PS1080.h> // For XN_STREAM_PROPERTY_EMITTER_DCMOS_DISTANCE property
+ 
+diff --git a/openni2_camera/src/openni2_driver.cpp b/openni2_camera/src/openni2_driver.cpp
+index 70d8a47ef2e751ae3f6c4eb89b9b66235394f98d..298d70eabecf4efa5649423f5738963690c5b52b 100644
+--- a/openni2_camera/src/openni2_driver.cpp
++++ b/openni2_camera/src/openni2_driver.cpp
+@@ -29,6 +29,7 @@
+  *      Author: Julius Kammerl (jkammerl@willowgarage.com)
+  */
+ 
++#include <cmath>
+ #include "openni2_camera/openni2_driver.h"
+ #include "openni2_camera/openni2_exception.h"
+ 
+@@ -146,7 +147,7 @@ void OpenNI2Driver::periodic()
+ void OpenNI2Driver::advertiseROSTopics()
+ {
+   // Advertise all published topics
+-  image_transport::ImageTransport it(this->shared_from_this());
++  image_transport::ImageTransport it(*this);
+ 
+   // Prevent connection callbacks from executing until we've set all the publishers. Otherwise
+   // connectCb() can fire while we're advertising (say) "depth/image_raw", but before we actually
+@@ -164,9 +165,8 @@ void OpenNI2Driver::advertiseROSTopics()
+       {
+         colorConnectCb();
+       };
+-    rmw_qos_profile_t custom_qos = rmw_qos_profile_default;
+-    custom_qos.depth = 1;
+-    pub_color_ = image_transport::create_camera_publisher(this, "rgb/image_raw", custom_qos, pub_options);
++    rclcpp::QoS custom_qos(1);
++    pub_color_ = image_transport::create_camera_publisher(*this, "rgb/image_raw", custom_qos, pub_options);
+   }
+ 
+   if (device_->hasIRSensor())
+@@ -178,9 +178,8 @@ void OpenNI2Driver::advertiseROSTopics()
+       {
+         irConnectCb();
+       };
+-    rmw_qos_profile_t custom_qos = rmw_qos_profile_default;
+-    custom_qos.depth = 1;
+-    pub_ir_ = image_transport::create_camera_publisher(this, "ir/image_raw", custom_qos, pub_options);
++    rclcpp::QoS custom_qos(1);
++    pub_ir_ = image_transport::create_camera_publisher(*this, "ir/image_raw", custom_qos, pub_options);
+   }
+ 
+   if (device_->hasDepthSensor())
+@@ -192,10 +191,9 @@ void OpenNI2Driver::advertiseROSTopics()
+       {
+         depthConnectCb();
+       };
+-    rmw_qos_profile_t custom_qos = rmw_qos_profile_default;
+-    custom_qos.depth = 1;
+-    pub_depth_raw_ = image_transport::create_camera_publisher(this, "depth_raw/image", custom_qos, pub_options);
+-    pub_depth_ = image_transport::create_camera_publisher(this, "depth/image", custom_qos, pub_options);
++    rclcpp::QoS custom_qos(1);
++    pub_depth_raw_ = image_transport::create_camera_publisher(*this, "depth_raw/image", custom_qos, pub_options);
++    pub_depth_ = image_transport::create_camera_publisher(*this, "depth/image", custom_qos, pub_options);
+     pub_projector_info_ = this->create_publisher<sensor_msgs::msg::CameraInfo>("projector/camera_info", 1);
+   }
+ 
+@@ -214,8 +212,12 @@ void OpenNI2Driver::advertiseROSTopics()
+   ir_name  = "depth_" + serial_number;
+ 
+   // Load the saved calibrations, if they exist
+-  color_info_manager_ = std::make_shared<camera_info_manager::CameraInfoManager>(this, color_name, color_info_url_);
+-  ir_info_manager_  = std::make_shared<camera_info_manager::CameraInfoManager>(this,  ir_name,  ir_info_url_);
++  color_info_manager_ = std::make_shared<camera_info_manager::CameraInfoManager>(
++    this->get_node_base_interface(), this->get_node_services_interface(),
++    this->get_node_logging_interface(), color_name, color_info_url_);
++  ir_info_manager_  = std::make_shared<camera_info_manager::CameraInfoManager>(
++    this->get_node_base_interface(), this->get_node_services_interface(),
++    this->get_node_logging_interface(), ir_name, ir_info_url_);
+ 
+   get_serial_server = this->create_service<openni2_camera::srv::GetSerial>(
+     "get_serial",

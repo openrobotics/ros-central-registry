@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 20 Dec 2026 16:22:57 +0000
+Subject: Fix rolling rosdistro builds across bcr and all 5 OS targets
+
+---
+ rqt_image_overlay/src/image_manager.cpp       |  4 +--
+ rqt_image_overlay/src/list_image_topics.cpp   |  3 +-
+ rqt_image_overlay/test/test_image_manager.cpp | 11 +++++--
+ .../test/test_list_image_topics.cpp           | 29 +++++++++++++------
+ 4 files changed, 33 insertions(+), 14 deletions(-)
+
+diff --git a/rqt_image_overlay/src/image_manager.cpp b/rqt_image_overlay/src/image_manager.cpp
+index 3ad24e1def96b933ee76136aee24ef2105e2bcc1..be3af1839e18ffd7849dccab019f666974568ece 100644
+--- a/rqt_image_overlay/src/image_manager.cpp
++++ b/rqt_image_overlay/src/image_manager.cpp
+@@ -50,9 +50,9 @@ void ImageManager::onTopicChanged(int index)
+     ImageTopic & imageTopic = imageTopics.at(index - 1);
+     try {
+       subscriber = image_transport::create_subscription(
+-        node.get(), imageTopic.topic,
++        *node, imageTopic.topic,
+         std::bind(&ImageManager::callbackImage, this, std::placeholders::_1),
+-        imageTopic.transport, rmw_qos_profile_sensor_data);
++        imageTopic.transport, rclcpp::SensorDataQoS());
+       qDebug(
+         "ImageManager::onTopicChanged() to topic '%s' with transport '%s'",
+         imageTopic.topic.c_str(), imageTopic.transport.c_str());
+diff --git a/rqt_image_overlay/src/list_image_topics.cpp b/rqt_image_overlay/src/list_image_topics.cpp
+index 9bebeaadd0d441fc708d6e633c6b1cda44a25c57..c19635dbeb6de5f4f86029430ea8dec59c0cf0f4 100644
+--- a/rqt_image_overlay/src/list_image_topics.cpp
++++ b/rqt_image_overlay/src/list_image_topics.cpp
+@@ -69,7 +69,8 @@ std::vector<ImageTopic> ListImageTopics(rclcpp::Node & node)
+   for (auto & imageTopic : imageTopicCandidates) {
+     try {
+       auto subscriber = image_transport::create_subscription(
+-        &node, imageTopic.topic, image_transport::Subscriber::Callback{}, imageTopic.transport);
++        node, imageTopic.topic, image_transport::Subscriber::Callback{}, imageTopic.transport,
++        rclcpp::SystemDefaultsQoS());
+ 
+       // Check if the image subscriber managed to successfully connect to any publishers
+       // This considers cases where the msg type of publisher and subscriber don't match.
+diff --git a/rqt_image_overlay/test/test_image_manager.cpp b/rqt_image_overlay/test/test_image_manager.cpp
+index 5b4e002e9dd7ae4fc019c08b34bd099cd5379874..9144a1c747cb0bb3df0fa0454ea3b64943a137fe 100644
+--- a/rqt_image_overlay/test/test_image_manager.cpp
++++ b/rqt_image_overlay/test/test_image_manager.cpp
+@@ -29,6 +29,13 @@ protected:
+   {
+     rclcpp::shutdown();
+   }
++
++  static void spin_some(const rclcpp::Node::SharedPtr & node)
++  {
++    rclcpp::executors::SingleThreadedExecutor executor;
++    executor.add_node(node);
++    executor.spin_some();
++  }
+ };
+ 
+ TEST_F(TestImageManager, imageAvailableFalse)
+@@ -53,7 +60,7 @@ TEST_F(TestImageManager, imageAvailableTrue)
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   EXPECT_TRUE(imageManager.imageAvailable());
+ }
+@@ -86,7 +93,7 @@ TEST_F(TestImageManager, getHeaderTime)
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   ASSERT_TRUE(imageManager.imageAvailable());
+   auto [image, headerTime] =
+diff --git a/rqt_image_overlay/test/test_list_image_topics.cpp b/rqt_image_overlay/test/test_list_image_topics.cpp
+index 4840a0c004a01a94fad7ff450358d9611c2b0795..e64d5e7a3847b3b8a862a6f1a46c5fc57bde3f77 100644
+--- a/rqt_image_overlay/test/test_list_image_topics.cpp
++++ b/rqt_image_overlay/test/test_list_image_topics.cpp
+@@ -38,6 +38,13 @@ protected:
+     rclcpp::shutdown();
+   }
+ 
++  static void spin_some(const rclcpp::Node::SharedPtr & node)
++  {
++    rclcpp::executors::SingleThreadedExecutor executor;
++    executor.add_node(node);
++    executor.spin_some();
++  }
++
+   static bool checkContains(
+     const std::vector<rqt_image_overlay::ImageTopic> & imageTopics,
+     const rqt_image_overlay::ImageTopic & imageTopic)
+@@ -52,7 +59,7 @@ TEST_F(TestListImageTopics, TestNone)
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   auto imageTopics = rqt_image_overlay::ListImageTopics(*node);
+   EXPECT_EQ(imageTopics.size(), 0u);
+@@ -62,11 +69,12 @@ TEST_F(TestListImageTopics, TestOne)
+ {
+   auto node = std::make_shared<rclcpp::Node>("test_node");
+ 
+-  auto publisher = image_transport::create_publisher(node.get(), "/test_topic");
++  auto publisher = image_transport::create_publisher(
++    *node, "/test_topic", rclcpp::SystemDefaultsQoS());
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   auto imageTopics = rqt_image_overlay::ListImageTopics(*node);
+   ASSERT_EQ(imageTopics.size(), 2u);
+@@ -79,13 +87,16 @@ TEST_F(TestListImageTopics, TestThree)
+ {
+   auto node = std::make_shared<rclcpp::Node>("test_node");
+ 
+-  auto publisher1 = image_transport::create_publisher(node.get(), "/test_ns1/test_topic1");
+-  auto publisher2 = image_transport::create_publisher(node.get(), "/test_ns2/test_topic2");
+-  auto publisher3 = image_transport::create_publisher(node.get(), "/test_ns3/test_topic3");
++  auto publisher1 = image_transport::create_publisher(
++    *node, "/test_ns1/test_topic1", rclcpp::SystemDefaultsQoS());
++  auto publisher2 = image_transport::create_publisher(
++    *node, "/test_ns2/test_topic2", rclcpp::SystemDefaultsQoS());
++  auto publisher3 = image_transport::create_publisher(
++    *node, "/test_ns3/test_topic3", rclcpp::SystemDefaultsQoS());
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   auto imageTopics = rqt_image_overlay::ListImageTopics(*node);
+   ASSERT_EQ(imageTopics.size(), 6u);
+@@ -124,7 +135,7 @@ TEST_F(TestListImageTopics, TestOnlyCompressedTransport)
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   auto imageTopics = rqt_image_overlay::ListImageTopics(*node);
+   ASSERT_EQ(imageTopics.size(), 1u);
+@@ -145,7 +156,7 @@ TEST_F(TestListImageTopics, TestFakeCompressedTransport)
+ 
+   // Give a chance for the topic to be picked up
+   rclcpp::sleep_for(std::chrono::milliseconds(10));
+-  rclcpp::spin_some(node);
++  spin_some(node);
+ 
+   auto topics = rqt_image_overlay::ListImageTopics(*node);
+   ASSERT_TRUE(topics.empty());

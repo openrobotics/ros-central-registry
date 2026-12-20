@@ -35,7 +35,7 @@ def _rosidl_typesupport_fastrtps_cpp_aspect_impl(target, ctx):
             "detail/{}__rosidl_typesupport_fastrtps_cpp.hpp",
             "detail/{}__rosidl_typesupport_fastrtps_cpp_impl.hpp",
         ],
-        templates_srcs = ["detail/{}__rosidl_typesupport_fastrtps_cpp.cpp"],
+        templates_srcs = ["detail/dds_fastrtps/{}__type_support.cpp"],
         template_visibility_control = ctx.file._cc_typesupport_fastrtps_visibility_template,
     )
 

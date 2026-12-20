@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 20 Dec 2026 16:23:04 +0000
+Subject: Fix rolling rosdistro builds across bcr and all 5 OS targets
+
+---
+ src/graph_monitor.cpp     | 13 +++++--
+ src/graph_monitor.h       |  6 ++-
+ src/publisher_plugin.cpp  | 77 +++++++++++++++++++++------------------
+ src/publisher_plugin.h    |  6 +--
+ src/subscriber_plugin.cpp | 75 ++++++++++++++++++++------------------
+ src/subscriber_plugin.h   |  7 ++--
+ 6 files changed, 101 insertions(+), 83 deletions(-)
+
+diff --git a/src/graph_monitor.cpp b/src/graph_monitor.cpp
+index 02d4f7fdaea44c58116916d066b812e2dccb3067..ee9d2b92eaebfef79efbf715338049f5a180e50f 100644
+--- a/src/graph_monitor.cpp
++++ b/src/graph_monitor.cpp
+@@ -21,14 +21,18 @@
+ 
+ #include "graph_monitor.h"
+ 
++#include <rclcpp/node_interfaces/node_graph.hpp>
++
+ namespace rtsp_image_transport
+ {
+ 
+ std::mutex GraphMonitor::mutex_;
+ GraphMonitor::SharedPtr GraphMonitor::instance_;
+ 
+-GraphMonitor::GraphMonitor(rclcpp::Node* node)
+-    : node_graph_(node->get_node_graph_interface()), event_(node_graph_->get_graph_event()), shutdown_flag_(false),
++GraphMonitor::GraphMonitor(rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_base)
++    : node_base_(std::move(node_base)),
++      node_graph_(std::make_shared<rclcpp::node_interfaces::NodeGraph>(node_base_.get())),
++      event_(node_graph_->get_graph_event()), shutdown_flag_(false),
+       thread_(std::bind(&GraphMonitor::eventLoop, this))
+ {
+     thread_.detach();
+@@ -75,7 +79,8 @@ void GraphMonitor::removeListener(GraphMonitorListener* listener)
+     }
+ }
+ 
+-GraphMonitor::SharedPtr GraphMonitor::instance(rclcpp::Node* node, GraphMonitorListener* listener)
++GraphMonitor::SharedPtr GraphMonitor::instance(rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_base,
++                                               GraphMonitorListener* listener)
+ {
+     using namespace std::chrono_literals;
+     std::lock_guard<std::mutex> lock{mutex_};
+@@ -90,7 +95,7 @@ GraphMonitor::SharedPtr GraphMonitor::instance(rclcpp::Node* node, GraphMonitorL
+         while (instance_)
+             std::this_thread::yield();
+     }
+-    instance_.reset(new GraphMonitor(node));
++    instance_.reset(new GraphMonitor(std::move(node_base)));
+     if (listener != nullptr)
+         instance_->listeners_.insert(listener);
+     return instance_;
+diff --git a/src/graph_monitor.h b/src/graph_monitor.h
+index 1be9452e916c72bf86bc4b0076ffa5b36f21b2c4..d572d223b5b74278916b694d2e104467f3e873dc 100644
+--- a/src/graph_monitor.h
++++ b/src/graph_monitor.h
+@@ -44,12 +44,14 @@ public:
+     void addListener(GraphMonitorListener* listener);
+     void removeListener(GraphMonitorListener* listener);
+ 
+-    static SharedPtr instance(rclcpp::Node* node, GraphMonitorListener* listener = nullptr);
++    static SharedPtr instance(rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_base,
++                              GraphMonitorListener* listener = nullptr);
+ 
+ private:
+-    explicit GraphMonitor(rclcpp::Node* node);
++    explicit GraphMonitor(rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_base);
+     void eventLoop();
+ 
++    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_base_;
+     rclcpp::node_interfaces::NodeGraphInterface::SharedPtr node_graph_;
+     rclcpp::Event::SharedPtr event_;
+     std::set<GraphMonitorListener*> listeners_;
+diff --git a/src/publisher_plugin.cpp b/src/publisher_plugin.cpp
+index 6092b1844c306d5ce5ff2598536dffdf7475dad5..fed5c88a2da71b550ea05e74e8ac0e8262698f18 100644
+--- a/src/publisher_plugin.cpp
++++ b/src/publisher_plugin.cpp
+@@ -82,19 +82,20 @@ std::string PublisherPlugin::getTransportName() const
+     return "rtsp";
+ }
+ 
+-void PublisherPlugin::advertiseImpl(rclcpp::Node* node, const std::string& base_topic, rmw_qos_profile_t custom_qos,
+-                                    rclcpp::PublisherOptions options)
++void PublisherPlugin::advertiseImpl(image_transport::RequiredInterfaces node_interfaces, const std::string& base_topic,
++                                    rclcpp::QoS custom_qos, rclcpp::PublisherOptions options)
+ {
+-    custom_qos.reliability = RMW_QOS_POLICY_RELIABILITY_RELIABLE;
+-    custom_qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
+-    custom_qos.depth = 1;
+-    custom_qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+-    SuperClass::advertiseImpl(node, base_topic, custom_qos, options);
+-    graph_monitor_ = GraphMonitor::instance(node, this);
+-    logger_ = node->get_logger();
++    custom_qos.reliable().keep_last(1).transient_local();
++    SuperClass::advertiseImpl(node_interfaces, base_topic, custom_qos, options);
++    auto node_base = node_interfaces.get_node_base_interface();
++    auto node_params = node_interfaces.get_node_parameters_interface();
++    auto node_logging = node_interfaces.get_node_logging_interface();
++    graph_monitor_ = GraphMonitor::instance(node_base, this);
++    logger_ = node_logging->get_logger();
+     topic_name_ = base_topic;
+-    node_param_ = rclcpp::node_interfaces::get_node_parameters_interface(node);
+-    std::size_t len = node->get_effective_namespace().length();
++    node_param_ = node_params;
++    std::string ns = node_base->get_namespace();
++    std::size_t len = (ns == "/") ? 0 : ns.length();
+     param_base_name_ = base_topic.substr(len);
+     std::replace(param_base_name_.begin(), param_base_name_.end(), '/', '.');
+     if (!param_base_name_.empty() && param_base_name_[0] == '.')
+@@ -102,49 +103,53 @@ void PublisherPlugin::advertiseImpl(rclcpp::Node* node, const std::string& base_
+     if (!param_base_name_.empty())
+         param_base_name_.push_back('.');
+     param_base_name_ += getTransportName();
+-    setupParameters(node);
+-    param_cb_handle_ = node->add_post_set_parameters_callback([this](const std::vector<rclcpp::Parameter>&)
+-                                                              { this->updateParameters(); });
++    setupParameters(node_params);
++    param_cb_handle_ = node_params->add_post_set_parameters_callback([this](const std::vector<rclcpp::Parameter>&)
++                                                                     { this->updateParameters(); });
+     updateParameters();
+ }
+ 
+-void PublisherPlugin::setupParameters(rclcpp::Node* node)
++void PublisherPlugin::setupParameters(const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_params)
+ {
+     using rcl_interfaces::msg::ParameterDescriptor;
+-    if (!node->has_parameter(param_base_name_ + ".codec"))
+-        node->declare_parameter<std::string>(param_base_name_ + ".codec", "H264",
+-                                             ParameterDescriptor().set__description("video encoding format"));
+-    if (!node->has_parameter(param_base_name_ + ".target_bitrate"))
+-        node->declare_parameter<int>(
+-            param_base_name_ + ".target_bitrate", config_->target_bitrate,
++    if (!node_params->has_parameter(param_base_name_ + ".codec"))
++        node_params->declare_parameter(param_base_name_ + ".codec", rclcpp::ParameterValue(std::string("H264")),
++                                       ParameterDescriptor().set__description("video encoding format"));
++    if (!node_params->has_parameter(param_base_name_ + ".target_bitrate"))
++        node_params->declare_parameter(
++            param_base_name_ + ".target_bitrate",
++            rclcpp::ParameterValue(static_cast<int64_t>(config_->target_bitrate)),
+             ParameterDescriptor()
+                 .set__description("targeted encoding bitrate [bits/s]")
+                 .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(100000000)}));
+-    if (!node->has_parameter(param_base_name_ + ".expected_framerate"))
+-        node->declare_parameter<int>(
+-            param_base_name_ + ".expected_framerate", config_->expected_framerate,
++    if (!node_params->has_parameter(param_base_name_ + ".expected_framerate"))
++        node_params->declare_parameter(
++            param_base_name_ + ".expected_framerate",
++            rclcpp::ParameterValue(static_cast<int64_t>(config_->expected_framerate)),
+             ParameterDescriptor()
+                 .set__description("expected video frame rate [frames/s]")
+                 .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(1).set__to_value(100)}));
+-    if (!node->has_parameter(param_base_name_ + ".use_hw_encoder"))
+-        node->declare_parameter<bool>(
+-            param_base_name_ + ".use_hw_encoder", config_->use_hw_encoder,
++    if (!node_params->has_parameter(param_base_name_ + ".use_hw_encoder"))
++        node_params->declare_parameter(
++            param_base_name_ + ".use_hw_encoder", rclcpp::ParameterValue(config_->use_hw_encoder),
+             ParameterDescriptor().set__description("use NVENC or VAAPI hardware acceleration if possible"));
+-    if (!node->has_parameter(param_base_name_ + ".udp_port"))
+-        node->declare_parameter<int>(
+-            param_base_name_ + ".udp_port", config_->udp_port,
++    if (!node_params->has_parameter(param_base_name_ + ".udp_port"))
++        node_params->declare_parameter(
++            param_base_name_ + ".udp_port", rclcpp::ParameterValue(static_cast<int64_t>(config_->udp_port)),
+             ParameterDescriptor()
+                 .set__description("force UDP port for RTSP server (0 = auto select)")
+                 .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(65535)}));
+-    if (!node->has_parameter(param_base_name_ + ".udp_packet_size"))
+-        node->declare_parameter<int>(
+-            param_base_name_ + ".udp_packet_size", config_->udp_packet_size,
++    if (!node_params->has_parameter(param_base_name_ + ".udp_packet_size"))
++        node_params->declare_parameter(
++            param_base_name_ + ".udp_packet_size",
++            rclcpp::ParameterValue(static_cast<int64_t>(config_->udp_packet_size)),
+             ParameterDescriptor()
+                 .set__description("size limit for UDP packets [octets]")
+                 .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(576).set__to_value(9000)}));
+-    if (!node->has_parameter(param_base_name_ + ".use_ip_multicast"))
+-        node->declare_parameter<bool>(param_base_name_ + ".use_ip_multicast", config_->use_ip_multicast,
+-                                      ParameterDescriptor().set__description("use IP multicast for RTP stream"));
++    if (!node_params->has_parameter(param_base_name_ + ".use_ip_multicast"))
++        node_params->declare_parameter(param_base_name_ + ".use_ip_multicast",
++                                       rclcpp::ParameterValue(config_->use_ip_multicast),
++                                       ParameterDescriptor().set__description("use IP multicast for RTP stream"));
+ }
+ 
+ void PublisherPlugin::updateParameters()
+diff --git a/src/publisher_plugin.h b/src/publisher_plugin.h
+index 42d796fa0ebf10763373d8bcba27d79c77438417..25879c39add137126c03df429d87a79c864e8c90 100644
+--- a/src/publisher_plugin.h
++++ b/src/publisher_plugin.h
+@@ -46,12 +46,12 @@ public:
+     std::string getTransportName() const override;
+ 
+ protected:
+-    void advertiseImpl(rclcpp::Node* node, const std::string& base_topic, rmw_qos_profile_t custom_qos,
+-                       rclcpp::PublisherOptions options) override;
++    void advertiseImpl(image_transport::RequiredInterfaces node_interfaces, const std::string& base_topic,
++                       rclcpp::QoS custom_qos, rclcpp::PublisherOptions options) override;
+     void publish(const sensor_msgs::msg::Image& image, const PublisherT& publisher) const override;
+ 
+ private:
+-    void setupParameters(rclcpp::Node* node);
++    void setupParameters(const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_params);
+     void updateParameters();
+     void onGraphChange() override;
+ 
+diff --git a/src/subscriber_plugin.cpp b/src/subscriber_plugin.cpp
+index 4f434b64260c047a10f931500a165b9b973a5278..eea9355f7d96298aabf0ca365e74f3f193fe653f 100644
+--- a/src/subscriber_plugin.cpp
++++ b/src/subscriber_plugin.cpp
+@@ -25,6 +25,7 @@
+ #include "stream_decoder.h"
+ #include "streaming_error.h"
+ 
++#include <rclcpp/node_interfaces/node_waitables.hpp>
+ #include <rclcpp/waitable.hpp>
+ 
+ #include <functional>
+@@ -155,25 +156,28 @@ std::string SubscriberPlugin::getTransportName() const
+     return "rtsp";
+ }
+ 
+-void SubscriberPlugin::subscribeImpl(rclcpp::Node* node, const std::string& base_topic, const Callback& callback,
+-                                     rmw_qos_profile_t custom_qos, rclcpp::SubscriptionOptions options)
+-{
+-    custom_qos.reliability = RMW_QOS_POLICY_RELIABILITY_RELIABLE;
+-    custom_qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
+-    custom_qos.depth = 1;
+-    custom_qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+-    SuperClass::subscribeImpl(node, base_topic, callback, custom_qos, options);
+-    logger_ = node->get_logger();
+-    clock_ = node->get_clock();
++void SubscriberPlugin::subscribeImpl(image_transport::RequiredInterfaces node_interfaces,
++                                     const std::string& base_topic, const Callback& callback,
++                                     rclcpp::QoS custom_qos, rclcpp::SubscriptionOptions options)
++{
++    custom_qos.reliable().keep_last(1).transient_local();
++    SuperClass::subscribeImpl(node_interfaces, base_topic, callback, custom_qos, options);
++    auto node_base = node_interfaces.get_node_base_interface();
++    auto node_timers = node_interfaces.get_node_timers_interface();
++    auto node_params = node_interfaces.get_node_parameters_interface();
++    auto node_logging = node_interfaces.get_node_logging_interface();
++    logger_ = node_logging->get_logger();
++    clock_ = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+     scheduled_cb_ = std::make_shared<ScheduledCB>(std::bind(&SubscriberPlugin::processFrame, this));
+-    scheduled_cb_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+-    node->get_node_waitables_interface()->add_waitable(scheduled_cb_, scheduled_cb_group_);
++    scheduled_cb_group_ = node_base->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
++    rclcpp::node_interfaces::NodeWaitables(node_base.get()).add_waitable(scheduled_cb_, scheduled_cb_group_);
+     topic_name_ = base_topic;
+-    node_base_ = rclcpp::node_interfaces::get_node_base_interface(node);
+-    node_timers_ = rclcpp::node_interfaces::get_node_timers_interface(node);
+-    node_param_ = rclcpp::node_interfaces::get_node_parameters_interface(node);
++    node_base_ = node_base;
++    node_timers_ = node_timers;
++    node_param_ = node_params;
+     failed_ = false;
+-    std::size_t len = node->get_effective_namespace().length();
++    std::string ns = node_base->get_namespace();
++    std::size_t len = (ns == "/") ? 0 : ns.length();
+     param_base_name_ = base_topic.substr(len);
+     std::replace(param_base_name_.begin(), param_base_name_.end(), '/', '.');
+     if (!param_base_name_.empty() && param_base_name_[0] == '.')
+@@ -181,9 +185,9 @@ void SubscriberPlugin::subscribeImpl(rclcpp::Node* node, const std::string& base
+     if (!param_base_name_.empty())
+         param_base_name_.push_back('.');
+     param_base_name_ += getTransportName();
+-    setupParameters(node);
+-    param_cb_handle_ = node->add_post_set_parameters_callback([this](const std::vector<rclcpp::Parameter>&)
+-                                                              { this->updateParameters(); });
++    setupParameters(node_params);
++    param_cb_handle_ = node_params->add_post_set_parameters_callback([this](const std::vector<rclcpp::Parameter>&)
++                                                                     { this->updateParameters(); });
+     updateParameters();
+ }
+ 
+@@ -241,36 +245,37 @@ void SubscriberPlugin::receiveDataStream(VideoCodec codec, MediaSubsession* subs
+     dynamic_cast<ScheduledCB&>(*scheduled_cb_).trigger();
+ }
+ 
+-void SubscriberPlugin::setupParameters(rclcpp::Node* node)
++void SubscriberPlugin::setupParameters(const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_params)
+ {
+     using rcl_interfaces::msg::ParameterDescriptor;
+-    if (!node->has_parameter(param_base_name_ + ".use_hw_decoder"))
+-        node->declare_parameter<bool>(
+-            param_base_name_ + ".use_hw_decoder", config_->use_hw_decoder,
++    if (!node_params->has_parameter(param_base_name_ + ".use_hw_decoder"))
++        node_params->declare_parameter(
++            param_base_name_ + ".use_hw_decoder", rclcpp::ParameterValue(config_->use_hw_decoder),
+             ParameterDescriptor().set__description("use NVDEC hardware acceleration if possible"));
+-    if (!node->has_parameter(param_base_name_ + ".reconnect_policy"))
+-        node->declare_parameter<int>(
+-            param_base_name_ + ".reconnect_policy", config_->reconnect_policy,
++    if (!node_params->has_parameter(param_base_name_ + ".reconnect_policy"))
++        node_params->declare_parameter(
++            param_base_name_ + ".reconnect_policy",
++            rclcpp::ParameterValue(static_cast<int64_t>(config_->reconnect_policy)),
+             ParameterDescriptor()
+                 .set__description("client reconnect policy (0 = never, 1 = on timeout, 2 = on failure, 3 = always)")
+                 .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(3)}));
+-    if (!node->has_parameter(param_base_name_ + ".timeout"))
+-        node->declare_parameter<double>(
+-            param_base_name_ + ".timeout", 1e-3 * config_->timeout.count(),
++    if (!node_params->has_parameter(param_base_name_ + ".timeout"))
++        node_params->declare_parameter(
++            param_base_name_ + ".timeout", rclcpp::ParameterValue(1e-3 * config_->timeout.count()),
+             ParameterDescriptor()
+                 .set__description("client session timeout [s] (0 = unlimited)")
+                 .set__floating_point_range(
+                     {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(60)}));
+-    if (!node->has_parameter(param_base_name_ + ".reconnect_minwait"))
+-        node->declare_parameter<double>(
+-            param_base_name_ + ".reconnect_minwait", 1e-3 * config_->reconnect_minwait.count(),
++    if (!node_params->has_parameter(param_base_name_ + ".reconnect_minwait"))
++        node_params->declare_parameter(
++            param_base_name_ + ".reconnect_minwait", rclcpp::ParameterValue(1e-3 * config_->reconnect_minwait.count()),
+             ParameterDescriptor()
+                 .set__description("minimum delay between connection attempts [s]")
+                 .set__floating_point_range(
+                     {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(60)}));
+-    if (!node->has_parameter(param_base_name_ + ".reconnect_maxwait"))
+-        node->declare_parameter<double>(
+-            param_base_name_ + ".reconnect_maxwait", 1e-3 * config_->reconnect_maxwait.count(),
++    if (!node_params->has_parameter(param_base_name_ + ".reconnect_maxwait"))
++        node_params->declare_parameter(
++            param_base_name_ + ".reconnect_maxwait", rclcpp::ParameterValue(1e-3 * config_->reconnect_maxwait.count()),
+             ParameterDescriptor()
+                 .set__description("maximum delay between connection attempts [s]")
+                 .set__floating_point_range(
+diff --git a/src/subscriber_plugin.h b/src/subscriber_plugin.h
+index b2a427723b084913291940fde6aec2188f4aac64..3946fb2b20721bebc3c1f89ab84bb9e4513ae4f1 100644
+--- a/src/subscriber_plugin.h
++++ b/src/subscriber_plugin.h
+@@ -49,8 +49,9 @@ public:
+     std::string getTransportName() const override;
+ 
+ protected:
+-    void subscribeImpl(rclcpp::Node* node, const std::string& base_topic, const Callback& callback,
+-                       rmw_qos_profile_t custom_qos, rclcpp::SubscriptionOptions options) override;
++    void subscribeImpl(image_transport::RequiredInterfaces node_interfaces, const std::string& base_topic,
++                       const Callback& callback, rclcpp::QoS custom_qos,
++                       rclcpp::SubscriptionOptions options) override;
+     void internalCallback(const std_msgs::msg::String::ConstSharedPtr& message, const Callback& callback) override;
+ 
+ private:
+@@ -67,7 +68,7 @@ private:
+     FrameDataPtr popFrame();
+     rclcpp::Duration frameLag() const noexcept;
+     void clearQueuedFrames();
+-    void setupParameters(rclcpp::Node* node);
++    void setupParameters(const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_params);
+     void updateParameters();
+ 
+     struct Config;

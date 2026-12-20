@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 20 Dec 2026 16:20:49 +0000
+Subject: Fix rolling rosdistro builds across bcr and all 5 OS targets
+
+---
+ .../fkie_message_filters/tf_filter.hpp        |  3 +-
+ .../fkie_message_filters/tf_filter_impl.hpp   | 77 +++++++++++++------
+ fkie_message_filters/test/test_buffer.cpp     |  5 +-
+ .../test/test_publish_subscribe.cpp           |  3 +-
+ 4 files changed, 59 insertions(+), 29 deletions(-)
+
+diff --git a/fkie_message_filters/include/fkie_message_filters/tf_filter.hpp b/fkie_message_filters/include/fkie_message_filters/tf_filter.hpp
+index 49290ec65cbc5cc93c6f5e87bcd4c5cdbd09168b..e4cea5091187643cd0031572d03c8984b328037a 100644
+--- a/fkie_message_filters/include/fkie_message_filters/tf_filter.hpp
++++ b/fkie_message_filters/include/fkie_message_filters/tf_filter.hpp
+@@ -160,8 +160,7 @@ private:
+     using MessageTuple = std::tuple<Inputs...>;
+     struct Impl;
+     std::shared_ptr<Impl> impl_;
+-    void transformable(tf2::TransformableRequestHandle request_handle, const std::string& target_frame,
+-                       const std::string& source_frame, tf2::TimePoint time, tf2::TransformableResult result);
++    void transformable(tf2::TransformableRequestHandle request_handle, bool available);
+     void report_failure(std::unique_lock<std::mutex>&, MessageTuple&, TfFilterResult);
+     void send_message(std::unique_lock<std::mutex>&, MessageTuple& m);
+ };
+diff --git a/fkie_message_filters/include/fkie_message_filters/tf_filter_impl.hpp b/fkie_message_filters/include/fkie_message_filters/tf_filter_impl.hpp
+index 6816b4afbdf07f32892bb84af563b91686d9f436..b014d50876a56dbb91632a3d5a123438b619f958 100644
+--- a/fkie_message_filters/include/fkie_message_filters/tf_filter_impl.hpp
++++ b/fkie_message_filters/include/fkie_message_filters/tf_filter_impl.hpp
+@@ -29,20 +29,48 @@
+ #include "logging.hpp"
+ #include "tf_filter.hpp"
+ 
+-#include <tf2_ros/buffer_interface.h>
++#include <tf2_ros/buffer_interface.hpp>
+ 
+ #include <mutex>
++#include <variant>
+ 
+ namespace fkie_message_filters
+ {
+ 
+ FKIE_MF_BEGIN_ABI_NAMESPACE
+ 
++namespace detail
++{
++
++struct BufferCoreAccessor : public tf2::BufferCore
++{
++    using tf2::BufferCore::TransformableCallback;
++    using tf2::BufferCore::TransformableRequestResult;
++
++    static std::variant<tf2::TransformableRequestHandle, TransformableRequestResult>
++    add_request(tf2::BufferCore& bc, const TransformableCallback& cb, const std::string& target_frame,
++                const std::string& source_frame, tf2::TimePoint time)
++    {
++        return (bc.*(&BufferCoreAccessor::addTransformableRequest))(cb, target_frame, source_frame, time);
++    }
++
++    static void cancel_request(tf2::BufferCore& bc, tf2::TransformableRequestHandle handle)
++    {
++        (bc.*(&BufferCoreAccessor::cancelTransformableRequest))(handle);
++    }
++};
++
++}  // namespace detail
++
+ template<class... Inputs>
+ struct TfFilter<Inputs...>::Impl
+ {
+-    static constexpr tf2::TransformableRequestHandle NeverTransformable = 0xffffffffffffffffull;
+-    static constexpr tf2::TransformableRequestHandle TransformAvailable = 0;
++    enum class RequestStatus
++    {
++        Queued,
++        Available,
++        NeverAvailable,
++    };
+ 
+     struct MessageInfo
+     {
+@@ -61,33 +89,36 @@ struct TfFilter<Inputs...>::Impl
+     {
+         for (const auto& r : requests_)
+         {
+-            bc_.cancelTransformableRequest(r.first);
++            detail::BufferCoreAccessor::cancel_request(bc_, r.first);
+         }
+     }
+ 
+-    tf2::TransformableRequestHandle make_transformable_request(std::shared_ptr<MessageInfo>& info,
+-                                                               const std::string& target_frame,
+-                                                               const std::string& source_frame,
+-                                                               const tf2::TimePoint& time) noexcept
++    RequestStatus make_transformable_request(std::shared_ptr<MessageInfo>& info,
++                                             const std::string& target_frame,
++                                             const std::string& source_frame,
++                                             const tf2::TimePoint& time) noexcept
+     {
+-        tf2::TransformableRequestHandle h = bc_.addTransformableRequest(
+-            [this](tf2::TransformableRequestHandle request_handle, const std::string& target_frame,
+-                   const std::string& source_frame, tf2::TimePoint time, tf2::TransformableResult result)
+-            { this->parent_->transformable(request_handle, target_frame, source_frame, time, result); },
++        auto res = detail::BufferCoreAccessor::add_request(
++            bc_,
++            [this](tf2::TransformableRequestHandle request_handle,
++                   const detail::BufferCoreAccessor::TransformableRequestResult& result)
++            { this->parent_->transformable(request_handle, result.available); },
+             target_frame, source_frame, time);
+-        if (h != NeverTransformable && h != TransformAvailable)
++        if (const auto* h = std::get_if<tf2::TransformableRequestHandle>(&res))
+         {
+-            info->handles.insert(h);
+-            requests_.emplace(h, info);
++            info->handles.insert(*h);
++            requests_.emplace(*h, info);
++            return RequestStatus::Queued;
+         }
+-        return h;
++        const auto& immediate = std::get<detail::BufferCoreAccessor::TransformableRequestResult>(res);
++        return immediate.available ? RequestStatus::Available : RequestStatus::NeverAvailable;
+     }
+ 
+     void cancel_all_transformable_requests(std::shared_ptr<MessageInfo>& info) noexcept
+     {
+         for (const tf2::TransformableRequestHandle& h : info->handles)
+         {
+-            bc_.cancelTransformableRequest(h);
++            detail::BufferCoreAccessor::cancel_request(bc_, h);
+             requests_.erase(h);
+         }
+         info->handles.clear();
+@@ -212,8 +243,8 @@ void TfFilter<Inputs...>::receive(helpers::argument_t<Inputs>... in)
+     V_string target_frames = impl_->target_frames_;
+     for (const std::string& target_frame : target_frames)
+     {
+-        tf2::TransformableRequestHandle h = impl_->make_transformable_request(info, target_frame, source_frame, time);
+-        if (h == Impl::NeverTransformable)
++        auto status = impl_->make_transformable_request(info, target_frame, source_frame, time);
++        if (status == Impl::RequestStatus::NeverAvailable)
+         {
+             impl_->cancel_all_transformable_requests(info);
+             report_failure(lock, info->message, TfFilterResult::TransformExpired);
+@@ -240,9 +271,7 @@ void TfFilter<Inputs...>::receive(helpers::argument_t<Inputs>... in)
+ }
+ 
+ template<class... Inputs>
+-void TfFilter<Inputs...>::transformable(tf2::TransformableRequestHandle request_handle, const std::string& target_frame,
+-                                        const std::string& source_frame, tf2::TimePoint time,
+-                                        tf2::TransformableResult result)
++void TfFilter<Inputs...>::transformable(tf2::TransformableRequestHandle request_handle, bool available)
+ {
+     using MessageInfo = typename Impl::MessageInfo;
+     if (!impl_)
+@@ -256,7 +285,7 @@ void TfFilter<Inputs...>::transformable(tf2::TransformableRequestHandle request_
+     if (!info)
+         return; /* just in case */
+     info->handles.erase(request_handle);
+-    if (info->handles.empty() || result != tf2::TransformAvailable)
++    if (info->handles.empty() || !available)
+     {
+         impl_->cancel_all_transformable_requests(info);
+         auto msg = std::find(impl_->messages_.begin(), impl_->messages_.end(), info);
+@@ -264,7 +293,7 @@ void TfFilter<Inputs...>::transformable(tf2::TransformableRequestHandle request_
+             return;
+         impl_->messages_.erase(msg);
+         --impl_->cur_queue_size_;
+-        if (result == tf2::TransformAvailable) /* Everything succeeded */
++        if (available) /* Everything succeeded */
+         {
+             std::string source_frame = strip_slash(helpers::access_ros_header_frame_id(std::get<0>(info->message)));
+             tf2::TimePoint time = tf2_ros::fromRclcpp(helpers::access_ros_header_stamp(std::get<0>(info->message)));
+diff --git a/fkie_message_filters/test/test_buffer.cpp b/fkie_message_filters/test/test_buffer.cpp
+index 32bb0e54bfbd6d4a5f165f7c892975221c9e8639..322eb64622e8fa1b97349c057e13c5d0861998fe 100644
+--- a/fkie_message_filters/test/test_buffer.cpp
++++ b/fkie_message_filters/test/test_buffer.cpp
+@@ -88,13 +88,14 @@ bool wait_for_buffer_processing(Node&& node, Buffer& buffer, const std::chrono::
+ #if FKIE_MF_RCLCPP_VERSION >= FKIE_MF_VERSION_TUPLE(22, 1, 0)
+     if (buffer.has_some())
+     {
+-        rclcpp::spin_all(node_base, std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
++        rclcpp::executors::SingleThreadedExecutor().spin_node_all(
++            node_base, std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
+     }
+ #else
+     std::chrono::system_clock::time_point deadline = std::chrono::system_clock::now() + timeout;
+     while (buffer.has_some() && std::chrono::system_clock::now() < deadline)
+     {
+-        rclcpp::spin_some(node_base);
++        rclcpp::executors::SingleThreadedExecutor().spin_node_some(node_base);
+     }
+ #endif
+     return !buffer.has_some();
+diff --git a/fkie_message_filters/test/test_publish_subscribe.cpp b/fkie_message_filters/test/test_publish_subscribe.cpp
+index 9857a3c75ef0b66c6d3fbd7db5b955c2885b379d..f66b4102295b115508f1ac03918dd404ee69194c 100644
+--- a/fkie_message_filters/test/test_publish_subscribe.cpp
++++ b/fkie_message_filters/test/test_publish_subscribe.cpp
+@@ -51,7 +51,8 @@ namespace
+ template<class NodeT>
+ void process_pending_events(NodeT&& node)
+ {
+-    rclcpp::spin_some(rclcpp::node_interfaces::get_node_base_interface(std::forward<NodeT&&>(node)));
++    rclcpp::executors::SingleThreadedExecutor().spin_node_some(
++        rclcpp::node_interfaces::get_node_base_interface(std::forward<NodeT&&>(node)));
+ }
+ 
+ }  // namespace

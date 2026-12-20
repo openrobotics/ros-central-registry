@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 20 Dec 2026 16:23:20 +0000
+Subject: Fix rolling rosdistro builds across bcr and all 5 OS targets
+
+---
+ .../turbojpeg_compressed_publisher.hpp        |  4 ++--
+ src/turbojpeg_compressed_publisher.cpp        | 22 ++++++++++++-------
+ 2 files changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/include/turbojpeg_compressed_image_transport/turbojpeg_compressed_publisher.hpp b/include/turbojpeg_compressed_image_transport/turbojpeg_compressed_publisher.hpp
+index 7e3e7d0b614226bc8fc971f11981d9f35eaad0da..a45cc83814a4e90de0d454e6d12fe12856db81fa 100644
+--- a/include/turbojpeg_compressed_image_transport/turbojpeg_compressed_publisher.hpp
++++ b/include/turbojpeg_compressed_image_transport/turbojpeg_compressed_publisher.hpp
+@@ -81,9 +81,9 @@ public:
+ protected:
+   // Overridden to set up reconfigure server
+   void advertiseImpl(
+-    rclcpp::Node * node,
++    image_transport::RequiredInterfaces node_interfaces,
+     const std::string & base_topic,
+-    rmw_qos_profile_t custom_qos,
++    rclcpp::QoS custom_qos,
+     rclcpp::PublisherOptions options) override;
+ 
+   void publish(
+diff --git a/src/turbojpeg_compressed_publisher.cpp b/src/turbojpeg_compressed_publisher.cpp
+index b27476f88c16e8ac213687f818f2dc93db7913a0..25959172acfb183add11967127ae1cfe12ce0be2 100644
+--- a/src/turbojpeg_compressed_publisher.cpp
++++ b/src/turbojpeg_compressed_publisher.cpp
+@@ -64,16 +64,18 @@ namespace turbojpeg_compressed_image_transport
+ namespace enc = sensor_msgs::image_encodings;
+ 
+ void TurbojpegCompressedPublisher::advertiseImpl(
+-  rclcpp::Node * node,
++  image_transport::RequiredInterfaces node_interfaces,
+   const std::string & base_topic,
+-  rmw_qos_profile_t custom_qos,
++  rclcpp::QoS custom_qos,
+   rclcpp::PublisherOptions options)
+ {
+-  node_ = node;
+   using Base = image_transport::SimplePublisherPlugin<sensor_msgs::msg::CompressedImage>;
+-  Base::advertiseImpl(node, base_topic, custom_qos, options);
++  Base::advertiseImpl(node_interfaces, base_topic, custom_qos, options);
+ 
+-  uint ns_len = node->get_effective_namespace().length();
++  auto node_base = node_interfaces.get_node_base_interface();
++  auto node_parameters = node_interfaces.get_node_parameters_interface();
++  std::string ns = node_base->get_namespace();
++  uint ns_len = (ns == "/") ? 1 : ns.length();
+   std::string param_base_name = base_topic.substr(ns_len);
+   std::replace(param_base_name.begin(), param_base_name.end(), '/', '.');
+ 
+@@ -89,11 +91,15 @@ void TurbojpegCompressedPublisher::advertiseImpl(
+   jpeg_range.step = 1;
+   jpeg_quality_description.integer_range.push_back(jpeg_range);
+   try {
+-    config_.jpeg_quality = node->declare_parameter(
+-      jpeg_quality_param_name_, DEFAULT_JPEG_QUALITY, jpeg_quality_description);
++    config_.jpeg_quality = static_cast<int>(
++      node_parameters->declare_parameter(
++        jpeg_quality_param_name_,
++        rclcpp::ParameterValue(DEFAULT_JPEG_QUALITY),
++        jpeg_quality_description).get<int64_t>());
+   } catch (const rclcpp::exceptions::ParameterAlreadyDeclaredException &) {
+     RCLCPP_DEBUG(logger_, "%s was previously declared", jpeg_quality_param_name_.c_str());
+-    config_.jpeg_quality = node->get_parameter(jpeg_quality_param_name_).get_value<int64_t>();
++    config_.jpeg_quality = static_cast<int>(
++      node_parameters->get_parameter(jpeg_quality_param_name_).get_value<int64_t>());
+   }
+ }
+ 

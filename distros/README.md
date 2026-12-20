@@ -1378,22 +1378,44 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   | `fedora-44` | 1249 | 0 | 28 | 79/79 |
   | `fedora-45` | 1249 | 0 | 28 | 79/79 |
   | `rhel-10` | 1249 | 0 | 28 | 79/79 |
-- **lyrical `--config=rosdistro` — 100% green across all 5 OS sources (27,614 / 27,614 targets
+- **lyrical `--config=rosdistro` — 100% green across ALL 6 dependency sources (27,614 / 27,614 targets
   each, ~1,800 packages, 644 recipes, 255 rosdep proxies, 195 OS-split proxies, `check_deps` 0
   violations):**
 
   | Source | Built / Total Targets | Status |
   | --- | ---: | --- |
+  | `bcr` (glibc 2.34 + libc++) | 27,614 / 27,614 | **100% green** |
   | `ubuntu-resolute` | 27,614 / 27,614 | **100% green** |
   | `debian-trixie` | 27,614 / 27,614 | **100% green** |
   | `fedora-44` | 27,614 / 27,614 | **100% green** |
   | `fedora-45` | 27,614 / 27,614 | **100% green** |
   | `rhel-10` | 27,614 / 27,614 | **100% green** |
-  | `bcr` (glibc 2.34 + libc++) | 26,190 / 27,614 (prior to final fixes) | 1 remaining BCR overlay item (`gstjpegparser` in `@gstreamer` for `gstreamer_ros_babel_fish`) |
 
   All `workspace_dev/src/` recipe edits and upstream patches have been saved back to
-  `distros/lyrical/recipes/` via `save_recipes` (passing `buildifier`, `ruff==0.15.22`,
-  `check_deps`, and all 27/27 unit tests).
+  `distros/lyrical/recipes/` via `save_recipes` (including `gstreamer.jpegparser.patch` for
+  `gstreamer_ros_babel_fish`, `rosdep-libpcl-all-dev/bcr` `qhull_r_library`, `moveit_kinematics`
+  `pseudoinverse.hpp`, `ouster_ros` `file_util.cpp`, and `velodyne_pointcloud` dynamic PCL).
+- **rolling `--config=rosdistro` — 100% green across ALL 6 dependency sources (23,985 / 23,985 targets
+  each, 1,615 packages, 612 recipes, 255 rosdep proxies, `check_deps` 0 violations):**
+
+  | Source | Built / Total Targets | Status |
+  | --- | ---: | --- |
+  | `bcr` (glibc 2.34 + libc++) | 23,985 / 23,985 | **100% green** |
+  | `ubuntu-resolute` | 23,985 / 23,985 | **100% green** |
+  | `debian-trixie` | 23,985 / 23,985 | **100% green** |
+  | `fedora-44` | 23,985 / 23,985 | **100% green** |
+  | `fedora-45` | 23,985 / 23,985 | **100% green** |
+  | `rhel-10` | 23,985 / 23,985 | **100% green** |
+
+  Seeded 468 additional recipes from `distros/lyrical/recipes/`, updated `mavlink` to
+  `release/rolling/mavlink/2026.12.12-1`, added the new Rolling `rmf_zone_msgs` package and
+  `rmf_task_sequence` `GoToZone`, fixed the Rolling `rosidl_typesupport_fastrtps_c`
+  `msg__type_support_c_impl.hpp.em` alias collision, bumped `ament_index_cpp` to `1.14.2`, ported
+  ~60 Rolling upstream API deltas (`rclcpp::spin_some`/`spin_all` removals, `tf2_ros/*.h` ->
+  `.hpp`, `urdf/model.h` -> `.hpp`, `image_transport`/`CameraInfoManager` `RequiredInterfaces` +
+  `rclcpp::QoS`, `rviz_common` `std::chrono::nanoseconds` `update()`, `rqt_gui_cpp` `plugin.cpp`,
+  `libstdc++` `<cmath>`/`<iomanip>` includes), and fixed `rosdep-catch2` on
+  `ubuntu-resolute`/`debian-trixie`. All edits saved back to `distros/rolling/recipes/`.
 - **Not built on `fedora-45` and `rhel-10`:** `gz_physics_vendor`, `gz_sim_vendor`, `ros_gz_sim`,
   `ros_gz_sim_demos` and a few targets of `gz_fuel_tools_vendor`, `ros_gz` and `simulation` (about
   187 targets, no tests), `incompatible` because the distributions don't package `fcl` (decision 24).
@@ -1495,16 +1517,11 @@ Hard-won lessons from bringing up both `lyrical` and `rolling` across `bcr` and 
 
 ## Next
 
-1. **Finish `lyrical` `--config=rosdistro` on `bcr`:** expose `gstjpegparser` in `@gstreamer` for
-   `gstreamer_ros_babel_fish` and run a final cached `bcr` `--config=rosdistro` pass to match the
-   5/5 100%-green OS targets.
-2. **Import & build `rolling` `--config=rosdistro`:** seed the remaining ~500 `rosdistro.repos`
-   recipes from `distros/lyrical/recipes/`, adapt rolling deltas, and build on `bcr` and OS sources.
-3. **Windows host verification:** land the blocked items in decision 28 (staged BCR/MinGW pins and
+1. **Windows host verification:** land the blocked items in decision 28 (staged BCR/MinGW pins and
    Windows pip hashes), then build and test on a Windows host.
-4. **Qt through rosdep proxies on OS sources** and audit `fedora-44`'s GCC 15/16 toolchain headers.
-5. **Packaging and toolchain:** hermetic `patchelf` `RUNPATH` rewriting, `:install_test`,
+2. **Qt through rosdep proxies on OS sources** and audit `fedora-44`'s GCC 15/16 toolchain headers.
+3. **Packaging and toolchain:** hermetic `patchelf` `RUNPATH` rewriting, `:install_test`,
    `bcr` distroless container images layered from the JSON manifests, and `qemu` for rpm sources.
-6. **CI and release workflow:** run `check_recipes`/`check_deps` in CI, add
+4. **CI and release workflow:** run `check_recipes`/`check_deps` in CI, add
    `update_distros --release` / `setup_workspace --release` / `render_modules`, and retire
    hand-maintained module patches.
