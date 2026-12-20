@@ -28,6 +28,46 @@ RosdepSystemInfo = provider(
     },
 )
 
+RosdepBcrBundleInfo = provider(
+    doc = "Explicit FHS runtime/dev assets contributed by a rosdep-* proxy under bcr (Tier 2).",
+    fields = {
+        "files": "depset of struct(dest = <relpath under prefix>, file = File): runtime assets.",
+        "dev_files": "depset of struct(dest = <relpath under prefix>, file = File): dev assets.",
+    },
+)
+
+def _rosdep_bcr_bundle_impl(ctx):
+    rt = []
+    for target, dest in ctx.attr.files.items():
+        for f in target.files.to_list():
+            rt.append(struct(dest = dest, file = f))
+    dev = []
+    for target, dest in ctx.attr.dev_files.items():
+        for f in target.files.to_list():
+            dev.append(struct(dest = dest, file = f))
+    return [
+        RosdepBcrBundleInfo(
+            files = depset(rt),
+            dev_files = depset(dev),
+        ),
+    ]
+
+rosdep_bcr_bundle = rule(
+    implementation = _rosdep_bcr_bundle_impl,
+    doc = "Attaches explicit FHS runtime/dev assets (e.g. Qt plugins, qt.conf, share/ data) to a bcr rosdep proxy.",
+    attrs = {
+        "files": attr.label_keyed_string_dict(
+            allow_files = True,
+            doc = "Mapping of Label -> destination path relative to <prefix>/ (runtime).",
+        ),
+        "dev_files": attr.label_keyed_string_dict(
+            allow_files = True,
+            doc = "Mapping of Label -> destination path relative to <prefix>/ (dev).",
+        ),
+    },
+    provides = [RosdepBcrBundleInfo],
+)
+
 def _repo_root(f):
     # external/<repo>/usr/include/foo.h -> external/<repo>; works for both
     # source files and files under bazel-out.

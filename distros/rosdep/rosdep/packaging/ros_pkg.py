@@ -183,6 +183,200 @@ def _file_mode(data: bytes) -> int:
     return 0o755 if data.startswith(b"\x7fELF") or data.startswith(b"#!") else 0o644
 
 
+def is_elf(data: bytes) -> bool:
+    """True if `data` starts with the ELF magic header."""
+    return data.startswith(b"\x7fELF")
+
+
+# Shared libraries provided by the glibc 2.34 / distroless-cc base image.
+ALLOWED_BASE_SYSTEM_LIBS: Set[str] = {
+    "ld-linux-aarch64.so.1",
+    "ld-linux-x86-64.so.2",
+    "libc.so.6",
+    "libdl.so.2",
+    "libgcc_s.so.1",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libresolv.so.2",
+    "librt.so.1",
+    "libutil.so.1",
+    "linux-vdso.so.1",
+}
+
+
+def rpath_for_entry(prefix: str, entry_name: str) -> str:
+    """Compute a relocatable $ORIGIN-based DT_RUNPATH pointing to <prefix>/lib."""
+    p = _normalize(prefix)
+    e = _normalize(entry_name)
+    rel = e[len(p) + 1:] if e.startswith(p + "/") else e
+    rel_dir = os.path.dirname(rel) or "."
+    to_lib = os.path.relpath("lib", rel_dir)
+    if to_lib == ".":
+        return "$ORIGIN"
+    return f"$ORIGIN:$ORIGIN/{to_lib}"
+
+
+def _run_patchelf(patchelf: str, args: List[str]) -> str:
+    proc = subprocess.run(
+        [patchelf] + args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"patchelf {' '.join(args)} failed:\n{proc.stderr}")
+    return proc.stdout
+
+
+def patch_elf_runpath(tree: Tree, patchelf: str) -> None:
+    """Rewrite DT_RUNPATH on all ELF binaries and shared libraries in `tree`."""
+    elf_entries = [
+        e for e in tree.entries.values()
+        if e.type == tarfile.REGTYPE and is_elf(e.data)
+    ]
+    if not elf_entries:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, entry in enumerate(elf_entries):
+            rpath = rpath_for_entry(tree.prefix, entry.name)
+            path = os.path.join(tmp, f"elf_{i}")
+            with open(path, "wb") as f:
+                f.write(entry.data)
+            os.chmod(path, 0o755)
+            _run_patchelf(patchelf, ["--set-rpath", rpath, path])
+            with open(path, "rb") as f:
+                entry.data = f.read()
+
+
+def build_bcr_deps_tree(
+    prefix: str,
+    libs: Iterable[str],
+    bundle_files: Iterable[Tuple[str, str]],
+    patchelf: Optional[str] = None,
+    exclude_basenames: Optional[Set[str]] = None,
+) -> Tree:
+    """Build a deduplicated bcr third-party install Tree from Tier 1 .so libs and Tier 2 FHS assets."""
+    norm_prefix = _normalize(prefix)
+    tree = Tree(prefix=norm_prefix)
+    seen_sonames: Set[str] = set(exclude_basenames or ())
+
+    for lib_path in sorted(libs):
+        real_path = os.path.realpath(lib_path)
+        if not os.path.isfile(real_path):
+            continue
+        with open(real_path, "rb") as f:
+            data = f.read()
+        if not is_elf(data):
+            continue
+        soname = ""
+        if patchelf:
+            try:
+                soname = _run_patchelf(patchelf, ["--print-soname", real_path]).strip()
+            except RuntimeError:
+                soname = ""
+        base = os.path.basename(lib_path)
+        target_name = soname or base
+        if target_name in seen_sonames:
+            continue
+        seen_sonames.add(target_name)
+        dest = f"{norm_prefix}/lib/{target_name}"
+        tree.entries[dest] = Entry(dest, tarfile.REGTYPE, data=data, mode=0o755)
+        # If the linker recorded the filename (e.g. libfoo.so) and it differs
+        # from the SONAME (e.g. libfoo.so.1), also add a relative symlink.
+        if base != target_name:
+            link_dest = f"{norm_prefix}/lib/{base}"
+            tree.entries.setdefault(
+                link_dest, Entry(link_dest, tarfile.SYMTYPE, linkname=target_name, mode=0o777)
+            )
+
+    for dest_rel, src_path in sorted(bundle_files):
+        rel = _normalize(dest_rel)
+        if not rel:
+            continue
+        real_src = os.path.realpath(src_path)
+        if os.path.isdir(real_src):
+            for dirpath, dirnames, filenames in os.walk(real_src):
+                dirnames.sort()
+                sub = os.path.relpath(dirpath, real_src)
+                for fn in sorted(filenames):
+                    full = os.path.join(dirpath, fn)
+                    rel_file = f"{rel}/{fn}" if sub == "." else f"{rel}/{sub}/{fn}"
+                    dest = f"{norm_prefix}/{rel_file}"
+                    with open(full, "rb") as f:
+                        data = f.read()
+                    tree.entries[dest] = Entry(dest, tarfile.REGTYPE, data=data, mode=_file_mode(data))
+        elif os.path.isfile(real_src):
+            dest = f"{norm_prefix}/{rel}"
+            with open(real_src, "rb") as f:
+                data = f.read()
+            tree.entries[dest] = Entry(dest, tarfile.REGTYPE, data=data, mode=_file_mode(data))
+
+    _add_parents(tree)
+    if patchelf:
+        patch_elf_runpath(tree, patchelf)
+    return tree
+
+
+def verify_install_tars(
+    tar_paths: Iterable[str],
+    patchelf: str,
+    allowed_system_libs: Optional[Set[str]] = None,
+) -> List[str]:
+    """Verify every ELF in the merged install tars has valid $ORIGIN RUNPATH and resolved DT_NEEDED."""
+    allowed = ALLOWED_BASE_SYSTEM_LIBS if allowed_system_libs is None else allowed_system_libs
+    provided: Set[str] = set()
+    elf_files: List[Tuple[str, bytes]] = []
+
+    for tar_path in tar_paths:
+        with tarfile.open(tar_path, mode="r:*") as tf:
+            for m in tf.getmembers():
+                name = _normalize(m.name)
+                if not name or m.isdir():
+                    continue
+                base = os.path.basename(name)
+                if ".so" in base:
+                    provided.add(base)
+                if m.isfile():
+                    data = tf.extractfile(m).read()
+                    if is_elf(data):
+                        elf_files.append((name, data))
+
+    errors: List[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, (name, data) in enumerate(elf_files):
+            path = os.path.join(tmp, f"verify_{i}")
+            with open(path, "wb") as f:
+                f.write(data)
+            os.chmod(path, 0o755)
+            try:
+                soname = _run_patchelf(patchelf, ["--print-soname", path]).strip()
+                if soname:
+                    provided.add(soname)
+            except RuntimeError:
+                pass
+
+        for i, (name, _) in enumerate(elf_files):
+            path = os.path.join(tmp, f"verify_{i}")
+            needed = [
+                line.strip()
+                for line in _run_patchelf(patchelf, ["--print-needed", path]).splitlines()
+                if line.strip()
+            ]
+            rpath = _run_patchelf(patchelf, ["--print-rpath", path]).strip()
+            if rpath:
+                for entry in rpath.split(":"):
+                    if not entry.startswith("$ORIGIN"):
+                        errors.append(f"{name}: non-relocatable RUNPATH entry '{entry}'")
+            else:
+                # Non-trivial ELFs that depend on non-system libs must have a $ORIGIN RUNPATH.
+                if any(lib not in allowed for lib in needed):
+                    errors.append(f"{name}: missing $ORIGIN RUNPATH (needs {needed})")
+            for lib in needed:
+                if lib not in provided and lib not in allowed:
+                    errors.append(f"{name}: unresolved DT_NEEDED '{lib}'")
+    return errors
+
+
 def merge_tree(tar_bytes: bytes, package: str) -> Tree:
     """
     Re-roots an isolated install tree (<prefix>/<package>/...) at <prefix>/.
@@ -514,6 +708,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     pkg.add_argument("--rpmbuild")
     pkg.add_argument("--rpm-macros-in")
     pkg.add_argument("--rpm-rpmrc-in")
+    pkg.add_argument("--patchelf", help="Path to patchelf binary to rewrite ELF RUNPATH to $ORIGIN")
     setup = sub.add_parser("setup", help="Write a tarball holding <prefix>/setup.sh.")
     setup.add_argument("--prefix", required=True, help="e.g. opt/ros/lyrical")
     setup.add_argument("--python-version", required=True)
@@ -521,7 +716,49 @@ def main(argv: Optional[List[str]] = None) -> int:
     concat = sub.add_parser("concat", help="Merge tarballs into one (later members win).")
     concat.add_argument("--out", required=True)
     concat.add_argument("tars", nargs="*")
+    bdeps = sub.add_parser("bundle-deps", help="Build a deduplicated bcr third-party deps tarball layer.")
+    bdeps.add_argument("--prefix", required=True, help="e.g. opt/ros/lyrical")
+    bdeps.add_argument("--lib", action="append", default=[], help="Tier 1 .so shared library file path")
+    bdeps.add_argument("--exclude-tar", action="append", default=[], help="ROS merged tarballs whose .so files are excluded")
+    bdeps.add_argument("--bundle-manifest", help="JSON list of [dest_relpath, src_path] pairs (Tier 2)")
+    bdeps.add_argument("--patchelf", help="Path to patchelf binary")
+    bdeps.add_argument("--out", required=True)
+    verify = sub.add_parser("verify", help="Verify ELF DT_NEEDED resolution and $ORIGIN RUNPATH in merged tarballs.")
+    verify.add_argument("--patchelf", required=True, help="Path to patchelf binary")
+    verify.add_argument("tars", nargs="+")
     args = parser.parse_args(argv)
+
+    if args.command == "bundle-deps":
+        bundle_pairs: List[Tuple[str, str]] = []
+        if args.bundle_manifest:
+            with open(args.bundle_manifest) as f:
+                bundle_pairs = [(d, s) for d, s in json.load(f)]
+        exclude_names: Set[str] = set()
+        for tar_path in args.exclude_tar:
+            with tarfile.open(tar_path, mode="r:*") as tf:
+                for m in tf.getmembers():
+                    base = os.path.basename(_normalize(m.name))
+                    if ".so" in base:
+                        exclude_names.add(base)
+        tree = build_bcr_deps_tree(
+            args.prefix,
+            args.lib,
+            bundle_pairs,
+            patchelf=os.path.abspath(args.patchelf) if args.patchelf else None,
+            exclude_basenames=exclude_names,
+        )
+        with open(args.out, "wb") as f:
+            f.write(write_tar(list(tree.entries.values()), dot_prefix=False))
+        return 0
+
+    if args.command == "verify":
+        errors = verify_install_tars(args.tars, os.path.abspath(args.patchelf))
+        if errors:
+            for err in errors:
+                print(f"INSTALL_TEST FAIL: {err}", file=sys.stderr)
+            return 1
+        print(f"INSTALL_TEST PASS: verified {len(args.tars)} tarball(s)")
+        return 0
 
     if args.command == "concat":
         entries: Dict[str, Entry] = {}
@@ -565,6 +802,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         runtime_tree, dev_tree = split_tree(full_tree)
         tree = runtime_tree if args.variant == "runtime" else dev_tree
+
+    if args.patchelf and args.variant != "dev":
+        patch_elf_runpath(tree, os.path.abspath(args.patchelf))
 
     dep_variant = "dev" if args.variant == "dev" else "runtime"
     ros_dep_names = [ros_package_name(tree.distro, d, variant=dep_variant) for d in args.ros_depends]

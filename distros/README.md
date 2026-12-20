@@ -1425,8 +1425,11 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   `python3-yaml`, `python3-orjson`); 34 shim modules from `vendor_shims`, and 20 vendored modules
   pinned in `vendored.yaml` (16 of them remapped onto the proxies).
 - **Linking and packaging:** `collect_transitive_dynamic_deps` is in `@rosdep//cc:defs.bzl` with
-  `@rosdep//:linkage` and `--config=portable`. `:pkg`, `:image` and `:image_load` build debs, rpms
-  and Docker images for the five OS sources.
+  `@rosdep//:linkage` and `--config=portable`. `:pkg`, `:pkg_dev`, `:image` and `:image_load` build
+  runtime/dev `.deb`, `.rpm`, and `bcr` `.tar` + `.manifest.json` packages and OCI container images
+  across all six sources (`bcr` on `gcr.io/distroless/cc-debian12` with deduplicated Tier 1/2
+  `_ros_bcr_deps_layer`, hermetic `@patchelf//:patchelf` `$ORIGIN` `DT_RUNPATH` rewriting, and
+  `:pkg_install_test` verifying `DT_NEEDED` resolution and relocatable `RUNPATH`).
 
 ## Open items
 
@@ -1520,8 +1523,9 @@ Hard-won lessons from bringing up both `lyrical` and `rolling` across `bcr` and 
 1. **Windows host verification:** land the blocked items in decision 28 (staged BCR/MinGW pins and
    Windows pip hashes), then build and test on a Windows host.
 2. **Qt through rosdep proxies on OS sources** and audit `fedora-44`'s GCC 15/16 toolchain headers.
-3. **Packaging and toolchain:** hermetic `patchelf` `RUNPATH` rewriting, `:install_test`,
-   `bcr` distroless container images layered from the JSON manifests, and `qemu` for rpm sources.
+3. **Packaging and toolchain:** wire `RosdepBcrBundleInfo` onto asset-heavy `rosdep-*` proxies
+   (e.g. Qt6 plugins/`qt.conf`), extend `bcr` image/install tests to `desktop_full`, and `qemu` for
+   rpm sources.
 4. **CI and release workflow:** run `check_recipes`/`check_deps` in CI, add
    `update_distros --release` / `setup_workspace --release` / `render_modules`, and retire
    hand-maintained module patches.

@@ -289,6 +289,86 @@ class RosPkgTest(unittest.TestCase):
                 "opt/ros/lyrical/share/demo_pkg/package.xml",
             ])
 
+    def test_rpath_for_entry(self):
+        self.assertEqual(ros_pkg.rpath_for_entry("opt/ros/lyrical", "opt/ros/lyrical/lib/librcutils.so"), "$ORIGIN")
+        self.assertEqual(ros_pkg.rpath_for_entry("opt/ros/lyrical", "opt/ros/lyrical/bin/ros2"), "$ORIGIN:$ORIGIN/../lib")
+        self.assertEqual(
+            ros_pkg.rpath_for_entry("opt/ros/lyrical", "opt/ros/lyrical/lib/demo_nodes_cpp/talker"),
+            "$ORIGIN:$ORIGIN/..",
+        )
+        self.assertEqual(
+            ros_pkg.rpath_for_entry("opt/ros/lyrical", "opt/ros/lyrical/lib/python3.12/site-packages/rclpy/_rclpy.so"),
+            "$ORIGIN:$ORIGIN/../../..",
+        )
+
+    def test_build_bcr_deps_tree_and_verify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Create fake ELF .so files (Tier 1) and a Tier 2 bundle asset
+            lib_a = os.path.join(tmp, "libtinyxml2.so.10")
+            lib_dup = os.path.join(tmp, "sub", "libtinyxml2.so.10")
+            lib_excluded = os.path.join(tmp, "librcutils.so")
+            os.makedirs(os.path.dirname(lib_dup), exist_ok=True)
+            for p in (lib_a, lib_dup, lib_excluded):
+                with open(p, "wb") as f:
+                    f.write(b"\x7fELF_FAKE_" + os.path.basename(p).encode())
+            qt_conf = os.path.join(tmp, "qt.conf")
+            with open(qt_conf, "w") as f:
+                f.write("[Paths]\nPlugins = plugins\n")
+
+            tree = ros_pkg.build_bcr_deps_tree(
+                "opt/ros/lyrical",
+                libs=[lib_a, lib_dup, lib_excluded],
+                bundle_files=[("bin/qt.conf", qt_conf)],
+                exclude_basenames={"librcutils.so"},
+            )
+            files = {k for k, v in tree.entries.items() if v.type != tarfile.DIRTYPE}
+            self.assertEqual(files, {
+                "opt/ros/lyrical/lib/libtinyxml2.so.10",
+                "opt/ros/lyrical/bin/qt.conf",
+            })
+
+            # Write a mock patchelf script to test verify_install_tars pass & fail cases.
+            mock_patchelf = os.path.join(tmp, "patchelf")
+            with open(mock_patchelf, "w") as f:
+                f.write("""#!/usr/bin/env python3
+import sys
+cmd, path = sys.argv[1], sys.argv[-1]
+data = open(path, "rb").read()
+if cmd == "--print-soname":
+    if b"TINY" in data:
+        print("libtinyxml2.so.10")
+elif cmd == "--print-needed":
+    if b"MAIN_OK" in data:
+        print("libtinyxml2.so.10\\nlibc.so.6")
+    elif b"MAIN_BAD_NEED" in data:
+        print("libmissing.so.1\\nlibc.so.6")
+elif cmd == "--print-rpath":
+    if b"BAD_RPATH" in data:
+        print("/usr/local/google/home/leaked")
+    else:
+        print("$ORIGIN:$ORIGIN/../lib")
+""")
+            os.chmod(mock_patchelf, 0o755)
+
+            ok_tar = os.path.join(tmp, "ok.tar")
+            with open(ok_tar, "wb") as f:
+                f.write(ros_pkg.write_tar([
+                    ros_pkg.Entry("opt/ros/lyrical/lib/libtinyxml2.so.10", tarfile.REGTYPE, b"\x7fELF_TINY", 0o755),
+                    ros_pkg.Entry("opt/ros/lyrical/bin/app", tarfile.REGTYPE, b"\x7fELF_MAIN_OK", 0o755),
+                ], dot_prefix=False))
+            self.assertEqual(ros_pkg.verify_install_tars([ok_tar], mock_patchelf), [])
+
+            bad_tar = os.path.join(tmp, "bad.tar")
+            with open(bad_tar, "wb") as f:
+                f.write(ros_pkg.write_tar([
+                    ros_pkg.Entry("opt/ros/lyrical/bin/bad_need", tarfile.REGTYPE, b"\x7fELF_MAIN_BAD_NEED", 0o755),
+                    ros_pkg.Entry("opt/ros/lyrical/bin/bad_rpath", tarfile.REGTYPE, b"\x7fELF_BAD_RPATH", 0o755),
+                ], dot_prefix=False))
+            errs = ros_pkg.verify_install_tars([bad_tar], mock_patchelf)
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("libmissing.so.1" in e for e in errs))
+            self.assertTrue(any("non-relocatable RUNPATH" in e for e in errs))
+
 
 if __name__ == "__main__":
     unittest.main()

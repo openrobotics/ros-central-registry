@@ -35,11 +35,13 @@ packages every `ament_package` reachable from a metapackage root without
 requiring per-package `ros_package_archive` declarations.
 """
 
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
 load("@rules_img//img:image.bzl", "image_manifest")
 load("@rules_img//img:layer.bzl", "layer_from_tar")
 load("@rules_img//img:load.bzl", "image_load")
 load("@rules_pkg//pkg:providers.bzl", "PackageFilesInfo")
-load("//:defs.bzl", "RosdepSystemInfo")
+load("//:defs.bzl", "RosdepBcrBundleInfo", "RosdepSystemInfo")
 
 # Per dependency source: the package format, the release suffix of package
 # versions (as the ROS build farm names them), the distribution packages every
@@ -60,7 +62,7 @@ _OS_SOURCES = [s for s in SOURCES if s != "bcr"]
 # from: a published tarball (`rootfs` in <source>.yaml), which becomes an
 # image's first layer, or a registry image (`base_image`), which images build on.
 TARBALL_BASE_SOURCES = ["ubuntu-resolute"]
-IMAGE_BASE_SOURCES = ["debian-trixie", "fedora-44", "fedora-45", "rhel-10"]
+IMAGE_BASE_SOURCES = ["bcr", "debian-trixie", "fedora-44", "fedora-45", "rhel-10"]
 ROOTFS_SOURCES = TARBALL_BASE_SOURCES + IMAGE_BASE_SOURCES
 
 _ARCH = {
@@ -77,6 +79,9 @@ RosPackageArchiveInfo = provider(
         "merged_tar": "File: the package's files merged into the install prefix, as a tarball (an image layer).",
         "transitive_merged_tars": "depset of File: merged_tar of this package and the ROS packages it depends on.",
         "system_packages": "depset of string: distribution packages needed at runtime, transitively.",
+        "bcr_libs": "depset of File: transitive shared libraries harvested for bcr bundling (Tier 1).",
+        "bcr_bundle_files": "depset of struct(dest, file): transitive Tier 2 runtime FHS assets.",
+        "bcr_bundle_dev_files": "depset of struct(dest, file): transitive Tier 2 dev FHS assets.",
     },
 )
 
@@ -88,6 +93,9 @@ _PackageDepsInfo = provider(
         "system_dev": "depset of string: OS dev packages (RosdepSystemInfo.dev_packages reached).",
         "vendored": "depset of string: rosdep-* proxy repo names reached (under bcr).",
         "ros_targets": "depset of Target: the ament_package targets reached.",
+        "bcr_libs": "depset of File: transitive shared libraries harvested under bcr (Tier 1).",
+        "bcr_bundle_files": "depset of struct(dest, file): transitive Tier 2 runtime FHS assets.",
+        "bcr_bundle_dev_files": "depset of struct(dest, file): transitive Tier 2 dev FHS assets.",
         # For an ament_package_rule itself, its own direct dependencies (before
         # stopping propagation at the ament_package_rule boundary).
         "own_ros": "depset of string: direct ROS deps of this ament_package_rule.",
@@ -99,6 +107,22 @@ _PackageDepsInfo = provider(
         "packages": "depset of struct(name, package_xml, files, ros_deps, system_runtime, system_dev, vendored).",
     },
 )
+
+def _dynamic_libs_of(target):
+    """Collect dynamic_library Files from CcSharedLibraryInfo / CcInfo on `target`."""
+    libs = []
+    if CcSharedLibraryInfo in target:
+        li = target[CcSharedLibraryInfo].linker_input
+        if li:
+            for lib in li.libraries:
+                if lib.dynamic_library:
+                    libs.append(lib.dynamic_library)
+    if CcInfo in target:
+        for li in target[CcInfo].linking_context.linker_inputs.to_list():
+            for lib in li.libraries:
+                if lib.dynamic_library:
+                    libs.append(lib.dynamic_library)
+    return libs
 
 def _children(ctx):
     found = []
@@ -117,17 +141,25 @@ def _package_deps_aspect_impl(target, ctx):
         system_runtime = [target[RosdepSystemInfo].runtime_packages]
         system_dev = [target[RosdepSystemInfo].dev_packages]
         vendored = []
+        own_bcr_libs = []
     else:
         system_runtime = []
         system_dev = []
         repo = ctx.label.repo_name.rstrip("+")
         vendored = [depset([repo])] if (repo.startswith("rosdep-") and not repo.startswith("rosdep-shim-")) else []
+        own_bcr_libs = _dynamic_libs_of(target) if ctx.rule.kind != "ament_package_rule" else []
+
+    own_bundle_rt = [target[RosdepBcrBundleInfo].files] if RosdepBcrBundleInfo in target else []
+    own_bundle_dev = [target[RosdepBcrBundleInfo].dev_files] if RosdepBcrBundleInfo in target else []
 
     child_ros = depset(transitive = [c.ros for c in children])
     child_sys_rt = depset(transitive = system_runtime + [c.system_runtime for c in children])
     child_sys_dev = depset(transitive = system_dev + [c.system_dev for c in children])
     child_vendored = depset(transitive = vendored + [c.vendored for c in children])
     child_packages = [c.packages for c in children]
+    all_bcr_libs = depset(own_bcr_libs, transitive = [c.bcr_libs for c in children])
+    all_bundle_rt = depset(transitive = own_bundle_rt + [c.bcr_bundle_files for c in children])
+    all_bundle_dev = depset(transitive = own_bundle_dev + [c.bcr_bundle_dev_files for c in children])
 
     if ctx.rule.kind == "ament_package_rule":
         pkg_name = ctx.label.repo_name.rstrip("+")
@@ -151,6 +183,9 @@ def _package_deps_aspect_impl(target, ctx):
             system_dev = depset(),
             vendored = depset(),
             ros_targets = depset([target]),
+            bcr_libs = all_bcr_libs,
+            bcr_bundle_files = all_bundle_rt,
+            bcr_bundle_dev_files = all_bundle_dev,
             own_ros = child_ros,
             own_system_runtime = child_sys_rt,
             own_system_dev = child_sys_dev,
@@ -164,6 +199,9 @@ def _package_deps_aspect_impl(target, ctx):
         system_dev = child_sys_dev,
         vendored = child_vendored,
         ros_targets = depset(transitive = [c.ros_targets for c in children]),
+        bcr_libs = all_bcr_libs,
+        bcr_bundle_files = all_bundle_rt,
+        bcr_bundle_dev_files = all_bundle_dev,
         own_ros = child_ros,
         own_system_runtime = child_sys_rt,
         own_system_dev = child_sys_dev,
@@ -215,6 +253,9 @@ def _run_package_action(
 
     inputs = [manifest, package_xml] + [f for _, f in dest_src_items]
     tools = []
+    if source.format == "tar" and getattr(ctx.executable, "patchelf", None):
+        args.add("--patchelf", ctx.executable.patchelf)
+        tools.append(ctx.attr.patchelf[DefaultInfo].files_to_run)
     if source.format == "rpm":
         args.add("--rpmbuild", ctx.executable.rpmbuild)
         args.add("--rpm-macros-in", ctx.file.rpm_macros_in)
@@ -276,6 +317,9 @@ def _ros_package_archive_impl(ctx):
 
     # The ROS packages depended on, packaged the same way (for images).
     dep_archives = [d[RosPackageArchiveInfo] for d in ctx.attr.ros_package_deps]
+    bcr_libs = depset(transitive = [d[_PackageDepsInfo].bcr_libs for d in ctx.attr.deps] + [d.bcr_libs for d in dep_archives])
+    bcr_bundle_rt = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_files for d in ctx.attr.deps] + [d.bcr_bundle_files for d in dep_archives])
+    bcr_bundle_dev = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_dev_files for d in ctx.attr.deps] + [d.bcr_bundle_dev_files for d in dep_archives])
     return [
         DefaultInfo(files = depset([out])),
         OutputGroupInfo(merged_tar = depset([merged])),
@@ -285,6 +329,9 @@ def _ros_package_archive_impl(ctx):
             merged_tar = merged,
             transitive_merged_tars = depset([merged], transitive = [d.transitive_merged_tars for d in dep_archives]),
             system_packages = depset(transitive = [system_rt] + [d.system_packages for d in dep_archives]),
+            bcr_libs = bcr_libs,
+            bcr_bundle_files = bcr_bundle_rt,
+            bcr_bundle_dev_files = bcr_bundle_dev,
         ),
     ]
 
@@ -298,6 +345,7 @@ _ros_package_archive = rule(
         ),
         "package": attr.label(mandatory = True, providers = [PackageFilesInfo], doc = "The ament_package target."),
         "package_xml": attr.label(allow_single_file = True, mandatory = True),
+        "patchelf": attr.label(executable = True, cfg = "exec"),
         "ros_package_deps": attr.label_list(
             providers = [RosPackageArchiveInfo],
             doc = "The ros_package_archive targets of the ROS packages this one depends on (for images).",
@@ -361,6 +409,7 @@ _ros_package_set = rule(
             aspects = [_package_deps_aspect],
             doc = "Root ament_package targets (e.g. @desktop_full//:ament_package).",
         ),
+        "patchelf": attr.label(executable = True, cfg = "exec"),
         "source": attr.string(mandatory = True, values = SOURCES.keys()),
         "variant": attr.string(default = "runtime", values = ["runtime", "dev", "all"]),
         "rpm_macros_in": attr.label(allow_single_file = True),
@@ -382,6 +431,12 @@ def _rpm_select(label):
         **{"//conditions:default": None}
     ))
 
+def _bcr_select(label):
+    return select(dict(
+        [("@rosdep//:" + s, None) for s in _OS_SOURCES],
+        **{"//conditions:default": label}
+    ))
+
 _CPU = select({
     "@platforms//cpu:aarch64": "aarch64",
     "@platforms//cpu:x86_64": "x86_64",
@@ -393,8 +448,9 @@ def ros_package_archive(
         package_xml = "package.xml",
         deps = None,
         ros_package_deps = [],
+        prefix = "opt/ros/lyrical",
         **kwargs):
-    """Runtime (`:<name>`) and development (`:<name>_dev`) binary packages (.deb, .rpm, or bcr .tar).
+    """Runtime (`:<name>`), development (`:<name>_dev`), and `:<name>_install_test` targets.
 
     Args:
         name: runtime target name (the matching dev package is `<name>_dev`).
@@ -405,6 +461,7 @@ def ros_package_archive(
             to `package` itself, whose `deps` and installed libraries the aspect walks.
         ros_package_deps: ros_package_archive targets of ROS packages to stack
             under this one in images (their packages must exist the same way).
+        prefix: install prefix used by `:<name>_install_test` under `bcr` (default `opt/ros/lyrical`).
         **kwargs: common attributes (visibility, tags, ...).
     """
     common = dict(
@@ -412,6 +469,7 @@ def ros_package_archive(
         deps = deps if deps != None else [package],
         package = package,
         package_xml = package_xml,
+        patchelf = _bcr_select(Label("@patchelf//:patchelf")),
         rpm_macros_in = _rpm_select(Label("@rosdep_rpm_config//:macros.in")),
         rpm_rpmrc_in = _rpm_select(Label("@rosdep_rpm_config//:rpmrc.in")),
         rpmbuild = _rpm_select(Label("@rpm//:rpmbuild")),
@@ -430,6 +488,11 @@ def ros_package_archive(
         ros_package_deps = [],
         **common
     )
+    ros_package_install_test(
+        name = name + "_install_test",
+        packages = [":" + name],
+        prefix = prefix,
+    )
 
 def ros_package_set(name, deps, variant = "runtime", **kwargs):
     """Package every ament_package reachable from `deps` as .deb/.rpm/bcr .tar.
@@ -444,6 +507,7 @@ def ros_package_set(name, deps, variant = "runtime", **kwargs):
         name = name,
         cpu = _CPU,
         deps = deps,
+        patchelf = _bcr_select(Label("@patchelf//:patchelf")),
         rpm_macros_in = _rpm_select(Label("@rosdep_rpm_config//:macros.in")),
         rpm_rpmrc_in = _rpm_select(Label("@rosdep_rpm_config//:rpmrc.in")),
         rpmbuild = _rpm_select(Label("@rpm//:rpmbuild")),
@@ -496,15 +560,133 @@ _merged_tars = rule(
     },
 )
 
+def _ros_bcr_deps_layer_impl(ctx):
+    libs = depset(
+        _dynamic_libs_of(ctx.attr.cxx_runtime) if ctx.attr.cxx_runtime else [],
+        transitive = [p[RosPackageArchiveInfo].bcr_libs for p in ctx.attr.packages],
+    )
+    tars = depset(transitive = [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages])
+    bundles = depset(transitive = [
+        p[RosPackageArchiveInfo].bcr_bundle_dev_files if ctx.attr.variant == "dev" else p[RosPackageArchiveInfo].bcr_bundle_files
+        for p in ctx.attr.packages
+    ]).to_list()
+
+    bundle_manifest = ctx.actions.declare_file(ctx.label.name + "_bundles.json")
+    ctx.actions.write(
+        bundle_manifest,
+        json.encode([[b.dest, b.file.path] for b in bundles]),
+    )
+
+    out = ctx.actions.declare_file(ctx.label.name + ".tar")
+    args = ctx.actions.args()
+    args.add("bundle-deps")
+    args.add("--prefix", ctx.attr.prefix)
+    args.add("--bundle-manifest", bundle_manifest)
+    args.add("--patchelf", ctx.executable.patchelf)
+    args.add("--out", out)
+    args.add_all(libs, before_each = "--lib")
+    args.add_all(tars, before_each = "--exclude-tar")
+
+    inputs = depset(
+        [bundle_manifest] + [b.file for b in bundles],
+        transitive = [libs, tars],
+    )
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = [args],
+        inputs = inputs,
+        tools = [ctx.attr.patchelf[DefaultInfo].files_to_run],
+        outputs = [out],
+        mnemonic = "RosBcrDepsLayer",
+        progress_message = "Bundling bcr transitive deps layer %s" % ctx.label.name,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+_ros_bcr_deps_layer = rule(
+    implementation = _ros_bcr_deps_layer_impl,
+    attrs = {
+        "cxx_runtime": attr.label(
+            default = Label("@llvm//runtimes/cxxstdlib:cxx_runtime"),
+            doc = "Shared C++ runtime (libc++.so.1, libc++abi.so.1, libunwind.so.1) for bcr.",
+        ),
+        "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
+        "patchelf": attr.label(default = Label("@patchelf//:patchelf"), executable = True, cfg = "exec"),
+        "prefix": attr.string(mandatory = True),
+        "variant": attr.string(default = "runtime", values = ["runtime", "dev"]),
+        "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
+    },
+)
+
+def _ros_package_install_test_impl(ctx):
+    tars = depset(
+        ctx.files.extra_tars,
+        transitive = [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages],
+    )
+    tool_runfiles = ctx.attr._tool[DefaultInfo].default_runfiles
+    patchelf_runfiles = ctx.attr.patchelf[DefaultInfo].default_runfiles
+
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    tar_args = " ".join(['"$RUNFILES/{}"'.format(f.short_path) for f in tars.to_list()])
+    ctx.actions.write(
+        output = script,
+        content = """#!/usr/bin/env bash
+set -euo pipefail
+RUNFILES="${{TEST_SRCDIR:-$0.runfiles}}/${{TEST_WORKSPACE:-_main}}"
+exec "$RUNFILES/{tool}" verify --patchelf "$RUNFILES/{patchelf}" {tars}
+""".format(
+            tool = ctx.executable._tool.short_path,
+            patchelf = ctx.executable.patchelf.short_path,
+            tars = tar_args,
+        ),
+        is_executable = True,
+    )
+    runfiles = ctx.runfiles(
+        files = [ctx.executable._tool, ctx.executable.patchelf],
+        transitive_files = tars,
+    ).merge(tool_runfiles).merge(patchelf_runfiles)
+    return [DefaultInfo(executable = script, runfiles = runfiles)]
+
+_ros_package_install_test = rule(
+    implementation = _ros_package_install_test_impl,
+    test = True,
+    attrs = {
+        "extra_tars": attr.label_list(allow_files = [".tar"]),
+        "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
+        "patchelf": attr.label(default = Label("@patchelf//:patchelf"), executable = True, cfg = "exec"),
+        "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
+    },
+)
+
+def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], prefix = "opt/ros/lyrical", **kwargs):
+    """Verify every ELF in the bcr install set has $ORIGIN RUNPATH and resolved DT_NEEDED."""
+    bcr_only = select(dict(
+        [("@rosdep//:" + s, ["@platforms//:incompatible"]) for s in _OS_SOURCES],
+        **{"//conditions:default": []}
+    ))
+    _ros_bcr_deps_layer(
+        name = name + "_bcr_deps",
+        packages = packages,
+        prefix = prefix,
+        target_compatible_with = bcr_only,
+        visibility = ["//visibility:private"],
+    )
+    _ros_package_install_test(
+        name = name,
+        packages = packages,
+        extra_tars = [":" + name + "_bcr_deps"],
+        target_compatible_with = bcr_only,
+        **kwargs
+    )
+
 def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyrical", tag = None, **kwargs):
     """A container image: the source's base root filesystem, the packages, and a setup.sh.
 
-    Under a dependency source's config this is an OCI image built on the
-    distribution's own base: its published root filesystem tarball as the first
-    layer (ubuntu-resolute), or its registry image pulled by digest (the
-    others). Then a layer of the ROS packages (merged into /opt/ros/<distro>,
-    runtime-only by default since `:pkg` is the runtime archive) and one with
-    setup.sh.
+    Under any dependency source's config (including `bcr` on `distroless/cc-debian12`),
+    this is an OCI image built on the distribution's own base: its published root
+    filesystem tarball as the first layer (ubuntu-resolute), or its registry image
+    pulled by digest (bcr, debian-trixie, fedora-44, fedora-45, rhel-10). Under `bcr`,
+    a deduplicated third-party deps layer (libc++/libc++abi/libunwind + Tier 1 .so libs +
+    Tier 2 RosdepBcrBundleInfo assets) is stacked beneath the ROS packages layer.
     `bazel run :<name>_load` loads it into a local Docker/Podman/containerd.
 
     Args:
@@ -512,22 +694,30 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
         packages: ros_package_archive targets to install (default `[":pkg"]`, runtime-only).
         prefix: install prefix (opt/ros/<distro>).
         tag: image tag for the _load target (default ros-<module>:<source>,
-            e.g. ros-rcutils:rhel-10).
+            e.g. ros-rcutils:bcr or ros-rcutils:rhel-10).
         **kwargs: common attributes.
     """
     visibility = kwargs.pop("visibility", None)
     compatible = select(dict(
         [("@rosdep//:" + s, []) for s in ROOTFS_SOURCES],
-        **{"//conditions:default": ["@platforms//:incompatible"]}
+        **{"//conditions:default": []}
     ))
-    source = select(dict(
-        [("@rosdep//:" + s, s) for s in ROOTFS_SOURCES],
-        **{"//conditions:default": ROOTFS_SOURCES[0]}
+    bcr_only = select(dict(
+        [("@rosdep//:" + s, ["@platforms//:incompatible"]) for s in _OS_SOURCES],
+        **{"//conditions:default": []}
     ))
+    source = _source_select(lambda s: s)
     _merged_tars(
         name = name + "_package_tars",
         packages = packages,
         target_compatible_with = compatible,
+        visibility = ["//visibility:private"],
+    )
+    _ros_bcr_deps_layer(
+        name = name + "_bcr_deps",
+        packages = packages,
+        prefix = prefix,
+        target_compatible_with = bcr_only,
         visibility = ["//visibility:private"],
     )
     _ros_setup_layer(
@@ -551,6 +741,12 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
         visibility = ["//visibility:private"],
     )
     layer_from_tar(
+        name = name + "_bcr_deps_layer",
+        src = name + "_bcr_deps",
+        target_compatible_with = bcr_only,
+        visibility = ["//visibility:private"],
+    )
+    layer_from_tar(
         name = name + "_packages_layer",
         src = name + "_package_tars",
         target_compatible_with = compatible,
@@ -566,18 +762,23 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
         name = name,
         # A registry base image, or the tarball as the first layer.
         base = select(dict(
-            [("@rosdep//:" + s, Label("//container:{}_base_image".format(s))) for s in IMAGE_BASE_SOURCES],
-            **{"//conditions:default": None}
+            [("@rosdep//:" + s, Label("//container:{}_base_image".format(s))) for s in IMAGE_BASE_SOURCES if s != "bcr"] +
+            [("@rosdep//:" + s, None) for s in TARBALL_BASE_SOURCES],
+            **{"//conditions:default": Label("//container:bcr_base_image")}
         )),
         layers = select(dict(
-            [("@rosdep//:" + s, [name + "_base_layer"]) for s in TARBALL_BASE_SOURCES],
-            **{"//conditions:default": []}
+            [("@rosdep//:" + s, [name + "_base_layer"]) for s in TARBALL_BASE_SOURCES] +
+            [("@rosdep//:" + s, []) for s in IMAGE_BASE_SOURCES if s != "bcr"],
+            **{"//conditions:default": [name + "_bcr_deps_layer"]}
         )) + [
             name + "_packages_layer",
             name + "_setup_layer",
         ],
         env = {"ROS_DISTRO": prefix.rsplit("/", 1)[-1]},
-        cmd = ["/bin/bash", "-c", "source /{}/setup.sh && exec bash".format(prefix)],
+        cmd = select(dict(
+            [("@rosdep//:" + s, ["/bin/bash", "-c", "source /{}/setup.sh && exec bash".format(prefix)]) for s in _OS_SOURCES],
+            **{"//conditions:default": None}
+        )),
         target_compatible_with = compatible,
         visibility = visibility,
         **kwargs
@@ -587,8 +788,8 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
         image = name,
         # One tag per source, so images for different sources don't replace each other.
         tag = tag or select(dict(
-            [("@rosdep//:" + s, "ros-{}:{}".format(native.module_name(), s)) for s in ROOTFS_SOURCES],
-            **{"//conditions:default": "ros-{}:latest".format(native.module_name())}
+            [("@rosdep//:" + s, "ros-{}:{}".format(native.module_name(), s)) for s in _OS_SOURCES],
+            **{"//conditions:default": "ros-{}:bcr".format(native.module_name())}
         )),
         target_compatible_with = compatible,
         visibility = visibility,
