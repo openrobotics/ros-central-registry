@@ -198,9 +198,10 @@ LEGACY_BOOTSTRAP_TRAILERS = (
 )
 
 # "rosdistro" pins third-party (non-ROS) native deps and the real pip hub
-# every other module's pip_ros proxy forwards to -- it gets a fixed custom
-# body instead of the generic RCR-deps-from-package.xml treatment, since it
-# has no package.xml of its own.
+# every other module's pip_ros proxy forwards to -- it gets a custom body
+# instead of the generic RCR-deps-from-package.xml treatment, since it
+# has no package.xml of its own.  The body is maintained by hand in the
+# registry, so this one only seeds a registry with no prior rosdistro.
 ROSDISTRO_CUSTOM_BODY = """
 # Third party deps
 bazel_dep(name = "assimp", version = "6.0.3")
@@ -322,6 +323,7 @@ def render_module_dot_bazel(
 ### Re-rendering existing MODULE.bazel files against the current template
 
 _BAZEL_DEP_RE = re.compile(r'^bazel_dep\(\s*name\s*=\s*"([^"]+)"\s*,\s*version\s*=\s*"([^"]+)"\s*\)\s*$')
+_ANY_BAZEL_DEP_RE = re.compile(r'(?m)^bazel_dep\(\s*name\s*=\s*"([^"]+)"\s*,\s*version\s*=\s*"([^"]+)"')
 _MODULE_RE = re.compile(r'module\(\s*name\s*=\s*"([^"]+)"\s*,\s*version\s*=\s*"([^"]+)"')
 _ROSDISTRO_VERSION_RE = re.compile(r"^([a-z]+)\.(\d{4}-\d{2}-\d{2})\.rcr\.\d+$")
 BCR_SECTION = "# BCR dependencies"
@@ -438,6 +440,34 @@ def refresh_module_dot_bazel(text: str, new_version: Optional[str] = None) -> Tu
         parsed.name, new_version or parsed.version, parsed.rcr_deps, distro=m.group(1), date=m.group(2)
     )
     return rendered, parsed
+
+
+def retarget_module_version(text: str, new_version: str) -> str:
+    """Return MODULE.bazel `text` with the version in its module() block replaced."""
+    m = _MODULE_RE.search(text)
+    if not m:
+        raise ValueError("no module(name=..., version=...) block")
+    return text[:m.start(2)] + new_version + text[m.end(2):]
+
+
+def carried_forward_deps(old_text: str, final_pin: Dict[str, str], modules_dir: Path) -> Dict[str, str]:
+    """
+    The non-BCR bazel_deps of a previous version of a module, re-pinned to
+    this release.  Maintainers add deps by hand that package.xml doesn't
+    list, and the overlay carried forward from that version relies on them.
+    Registry modules that aren't part of this release are dropped; deps
+    from outside the registry keep their version.
+    """
+    old_bcr = parse_module_dot_bazel(old_text).bcr_deps
+    result = {}
+    for dep, version in _ANY_BAZEL_DEP_RE.findall(old_text):
+        if dep in BCR_DEPS or dep in old_bcr or dep in rosdistro_lib.FORBIDDEN_DEPS:
+            continue
+        if dep in final_pin:
+            result[dep] = final_pin[dep]
+        elif not (modules_dir / dep).exists():
+            result[dep] = version
+    return result
 
 
 def download_archive(url: str, cache_path: Path) -> Path:
@@ -607,10 +637,10 @@ def find_candidate_patch_version(package_dir: Path) -> Optional[str]:
     for item in package_dir.iterdir():
         if not item.is_dir() or ".rcr." not in item.name:
             continue
-        parts = item.name.split(".")
-        patch_str = ".".join(parts[:-2])
-        patch_num = int(parts[-1])
-        candidates.append((patch_str, patch_num, item.name))
+        base, _, patch_num = item.name.rpartition(".rcr.")
+        # Compare numerically, so that 10.x sorts above 9.x.
+        version_key = tuple(int(n) for n in re.findall(r"\d+", base))
+        candidates.append((version_key, int(patch_num), item.name))
     if not candidates:
         return None
     candidates.sort()
@@ -632,13 +662,19 @@ def already_bootstrapped_dates(modules_dir: Path, distro: str) -> Set[str]:
     return result
 
 
-def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str, dry_run: bool) -> None:
-    print(f"Bootstrapping {distro}/{date}...")
-    distribution = rosdistro_lib.fetch_distribution_yaml(distro, date)
+def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str, dry_run: bool,
+                      commit: Optional[str] = None) -> None:
+    """
+    Bootstrap the "<distro>/<date>" tag, or, if `commit` is given, that
+    ros/rosdistro commit as release "<distro>.<date>".
+    """
+    print(f"Bootstrapping {distro}/{date}" + (f" at {commit}" if commit else "") + "...")
+    distribution = rosdistro_lib.fetch_distribution_yaml(distro, date, commit)
     packages = rosdistro_lib.resolve_packages(distribution, distro, date)
 
-    ros_url = f"https://github.com/ros/rosdistro/archive/refs/tags/{distro}/{date}.tar.gz"
-    ros_strip_prefix = rosdistro_lib.compute_default_strip_prefix("rosdistro", f"{distro}/{date}")
+    ref_path = commit or f"refs/tags/{distro}/{date}"
+    ros_url = f"https://github.com/ros/rosdistro/archive/{ref_path}.tar.gz"
+    ros_strip_prefix = rosdistro_lib.compute_default_strip_prefix("rosdistro", commit or f"{distro}/{date}")
     packages["ros"] = rosdistro_lib.PackageSource(
         version=f"{distro}.{date}", url=ros_url, default_strip_prefix=ros_strip_prefix,
         dependencies=set(packages.keys()),
@@ -744,13 +780,23 @@ def bootstrap_one_tag(modules_dir: Path, cache_dir: Path, distro: str, date: str
             write_metadata_json_if_missing(pkg_dir, pkg_source.url, "0.0.0")
 
         # Migrate: carry forward this package's own most recent patch set
-        # (from any prior upstream version) onto the new .rcr.0 version.
+        # (from any prior upstream version) onto the new .rcr.0 version,
+        # along with the hand-maintained parts of its MODULE.bazel.
         old_patched_version = find_candidate_patch_version(pkg_dir)
+        old_module = None
+        if old_patched_version is not None:
+            old_module = (pkg_dir / old_patched_version / "MODULE.bazel").read_text()
+        if old_module is not None and pkg_name == "rosdistro":
+            module_text = retarget_module_version(old_module, new_version)
+        else:
+            if old_module is not None:
+                carried = carried_forward_deps(old_module, final_pin, modules_dir)
+                carried.pop(pkg_name, None)
+                rcr_deps = {**carried, **rcr_deps}
+            module_text = render_module_dot_bazel(pkg_name, new_version, rcr_deps, distro, date, custom_body)
         new_dir = pkg_dir / new_version
         new_dir.mkdir(parents=True, exist_ok=True)
-        (new_dir / "MODULE.bazel").write_text(
-            render_module_dot_bazel(pkg_name, new_version, rcr_deps, distro, date, custom_body)
-        )
+        (new_dir / "MODULE.bazel").write_text(module_text)
         with open(new_dir / "source.json", "w") as f:
             json.dump(source_json, f, indent=4)
             f.write("\n")
@@ -790,6 +836,11 @@ def main():
         "--only-latest", action="store_true",
         help="Bootstrap only the newest new tag, skipping any intermediate tags",
     )
+    parser.add_argument(
+        "--commit",
+        help="Bootstrap this ros/rosdistro commit or branch instead of looking for new tags "
+             "(for distros that are no longer tagged, e.g. rolling)",
+    )
     args = parser.parse_args()
 
     repo_root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", ".")).resolve()
@@ -797,6 +848,14 @@ def main():
     cache_dir = repo_root / ".cache"
 
     bootstrapped = already_bootstrapped_dates(modules_dir, args.distro)
+    if args.commit:
+        sha, date = rosdistro_lib.resolve_commit(args.commit)
+        if f"{args.distro}.{date}" in bootstrapped:
+            print(f"Nothing to bootstrap -- {args.distro}.{date} already exists.")
+            return
+        bootstrap_one_tag(modules_dir, cache_dir, args.distro, date, args.dry_run, commit=sha)
+        return
+
     new_dates = rosdistro_lib.list_new_tags(args.distro, bootstrapped)
     if not new_dates:
         print(f"Nothing to bootstrap -- {args.distro} has no new tags beyond {sorted(bootstrapped)}.")
