@@ -317,6 +317,21 @@ def build_bcr_deps_tree(
     return tree
 
 
+def _expand_tar_paths(paths: Iterable[str]) -> List[str]:
+    """Expand a list of .tar files and/or directories containing .tar files (ignoring .manifest.json)."""
+    out: List[str] = []
+    for p in paths:
+        if os.path.isdir(p):
+            for dirpath, dirnames, filenames in os.walk(p):
+                dirnames.sort()
+                for fn in sorted(filenames):
+                    if fn.endswith((".tar", ".tar.gz", ".tgz")):
+                        out.append(os.path.join(dirpath, fn))
+        elif p.endswith((".tar", ".tar.gz", ".tgz")):
+            out.append(p)
+    return out
+
+
 def verify_install_tars(
     tar_paths: Iterable[str],
     patchelf: str,
@@ -327,7 +342,7 @@ def verify_install_tars(
     provided: Set[str] = set()
     elf_files: List[Tuple[str, bytes]] = []
 
-    for tar_path in tar_paths:
+    for tar_path in _expand_tar_paths(tar_paths):
         with tarfile.open(tar_path, mode="r:*") as tf:
             for m in tf.getmembers():
                 name = _normalize(m.name)
@@ -734,7 +749,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             with open(args.bundle_manifest) as f:
                 bundle_pairs = [(d, s) for d, s in json.load(f)]
         exclude_names: Set[str] = set()
-        for tar_path in args.exclude_tar:
+        for tar_path in _expand_tar_paths(args.exclude_tar):
             with tarfile.open(tar_path, mode="r:*") as tf:
                 for m in tf.getmembers():
                     base = os.path.basename(_normalize(m.name))
@@ -752,17 +767,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "verify":
-        errors = verify_install_tars(args.tars, os.path.abspath(args.patchelf))
+        tars = _expand_tar_paths(args.tars)
+        errors = verify_install_tars(tars, os.path.abspath(args.patchelf))
         if errors:
             for err in errors:
                 print(f"INSTALL_TEST FAIL: {err}", file=sys.stderr)
             return 1
-        print(f"INSTALL_TEST PASS: verified {len(args.tars)} tarball(s)")
+        print(f"INSTALL_TEST PASS: verified {len(tars)} tarball(s)")
         return 0
 
     if args.command == "concat":
         entries: Dict[str, Entry] = {}
-        for path in args.tars:
+        for path in _expand_tar_paths(args.tars):
             with tarfile.open(path, mode="r:*") as tf:
                 for m in tf.getmembers():
                     name = _normalize(m.name)

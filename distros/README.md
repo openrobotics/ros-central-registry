@@ -1425,11 +1425,14 @@ that writes debs, rpms, layers and `setup.sh`), and `@rosdep//container:<source>
   `python3-yaml`, `python3-orjson`); 34 shim modules from `vendor_shims`, and 20 vendored modules
   pinned in `vendored.yaml` (16 of them remapped onto the proxies).
 - **Linking and packaging:** `collect_transitive_dynamic_deps` is in `@rosdep//cc:defs.bzl` with
-  `@rosdep//:linkage` and `--config=portable`. `:pkg`, `:pkg_dev`, `:image` and `:image_load` build
-  runtime/dev `.deb`, `.rpm`, and `bcr` `.tar` + `.manifest.json` packages and OCI container images
-  across all six sources (`bcr` on `gcr.io/distroless/cc-debian12` with deduplicated Tier 1/2
-  `_ros_bcr_deps_layer`, hermetic `@patchelf//:patchelf` `$ORIGIN` `DT_RUNPATH` rewriting, and
-  `:pkg_install_test` verifying `DT_NEEDED` resolution and relocatable `RUNPATH`).
+  `@rosdep//:linkage` and `--config=portable`. `:pkg`, `:pkg_dev`, `:image`, `:image_load`,
+  `:pkg_install_test`, and `//:<layer>_install_test` build and verify runtime/dev `.deb`, `.rpm`,
+  and `bcr` `.tar` + `.manifest.json` packages and OCI container images across all six sources
+  (`bcr` on `gcr.io/distroless/cc-debian12` with deduplicated Tier 1/2 `_ros_bcr_deps_layer`,
+  hermetic `@patchelf//:patchelf` `$ORIGIN` `DT_RUNPATH` rewriting, and full-stack verification:
+  `//:ros_core_install_test` verified 181 tarballs and `//:desktop_full_install_test` verified 374
+  tarballs + 58 deduplicated third-party `.so`s including Qt6/Gazebo/Ogre/FCL/OpenCV/PCL with 0
+  unresolved `DT_NEEDED` and 0 non-`$ORIGIN` `RUNPATH`s).
 
 ## Open items
 

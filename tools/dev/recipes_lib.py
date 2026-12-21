@@ -364,7 +364,7 @@ def overlay_commit(repo: Path, pin: str) -> Optional[str]:
 def commit_upstream_changes(repo: Path, pin: str, message: str) -> bool:
     """Commit uncommitted changes to files that exist upstream; returns whether any."""
     upstream = files_at(repo, pin)
-    changed = [p for p in git(repo, "diff", "-z", "--name-only", "HEAD").stdout.split("\0")
+    changed = [p for p in git(repo, "diff", "-z", "--name-only", "--ignore-submodules=dirty", "HEAD").stdout.split("\0")
                if p and p in upstream]
     if not changed:
         return False
@@ -375,7 +375,7 @@ def commit_upstream_changes(repo: Path, pin: str, message: str) -> bool:
 
 def uncommitted_upstream_changes(repo: Path, pin: str) -> List[str]:
     upstream = files_at(repo, pin)
-    return sorted(p for p in git(repo, "diff", "-z", "--name-only", "HEAD").stdout.split("\0")
+    return sorted(p for p in git(repo, "diff", "-z", "--name-only", "--ignore-submodules=dirty", "HEAD").stdout.split("\0")
                   if p and p in upstream)
 
 

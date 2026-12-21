@@ -85,6 +85,16 @@ RosPackageArchiveInfo = provider(
     },
 )
 
+RosPackageSetInfo = provider(
+    doc = "A collection of ROS packages built by ros_package_set, plus transitive bcr deps.",
+    fields = {
+        "dirs": "depset of File (tree artifacts): per-package output directories containing .tar/.deb/.rpm.",
+        "bcr_libs": "depset of File: transitive shared libraries harvested for bcr bundling (Tier 1).",
+        "bcr_bundle_files": "depset of struct(dest, file): transitive Tier 2 runtime FHS assets.",
+        "bcr_bundle_dev_files": "depset of struct(dest, file): transitive Tier 2 dev FHS assets.",
+    },
+)
+
 _PackageDepsInfo = provider(
     doc = "Direct ROS, OS, and vendored dependencies of a target, plus all reachable ament packages.",
     fields = {
@@ -396,9 +406,16 @@ def _ros_package_set_impl(ctx):
 
     manifest_file = ctx.actions.declare_file(ctx.label.name + ".packages.txt")
     ctx.actions.write(manifest_file, "\n".join(sorted(manifest_lines)) + "\n")
+    out_dirs = depset(outputs)
     return [
-        DefaultInfo(files = depset(outputs)),
+        DefaultInfo(files = out_dirs),
         OutputGroupInfo(manifest = depset([manifest_file])),
+        RosPackageSetInfo(
+            dirs = out_dirs,
+            bcr_libs = depset(transitive = [d[_PackageDepsInfo].bcr_libs for d in ctx.attr.deps]),
+            bcr_bundle_files = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_files for d in ctx.attr.deps]),
+            bcr_bundle_dev_files = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_dev_files for d in ctx.attr.deps]),
+        ),
     ]
 
 _ros_package_set = rule(
@@ -417,6 +434,7 @@ _ros_package_set = rule(
         "rpmbuild": attr.label(executable = True, cfg = "exec"),
         "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
     },
+    provides = [RosPackageSetInfo],
 )
 
 def _source_select(fn):
@@ -563,13 +581,24 @@ _merged_tars = rule(
 def _ros_bcr_deps_layer_impl(ctx):
     libs = depset(
         _dynamic_libs_of(ctx.attr.cxx_runtime) if ctx.attr.cxx_runtime else [],
-        transitive = [p[RosPackageArchiveInfo].bcr_libs for p in ctx.attr.packages],
+        transitive = (
+            [p[RosPackageArchiveInfo].bcr_libs for p in ctx.attr.packages] +
+            [s[RosPackageSetInfo].bcr_libs for s in ctx.attr.package_sets]
+        ),
     )
-    tars = depset(transitive = [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages])
-    bundles = depset(transitive = [
-        p[RosPackageArchiveInfo].bcr_bundle_dev_files if ctx.attr.variant == "dev" else p[RosPackageArchiveInfo].bcr_bundle_files
-        for p in ctx.attr.packages
-    ]).to_list()
+    tars = depset(transitive = (
+        [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages] +
+        [s[RosPackageSetInfo].dirs for s in ctx.attr.package_sets]
+    ))
+    bundles = depset(transitive = (
+        [
+            p[RosPackageArchiveInfo].bcr_bundle_dev_files if ctx.attr.variant == "dev" else p[RosPackageArchiveInfo].bcr_bundle_files
+            for p in ctx.attr.packages
+        ] + [
+            s[RosPackageSetInfo].bcr_bundle_dev_files if ctx.attr.variant == "dev" else s[RosPackageSetInfo].bcr_bundle_files
+            for s in ctx.attr.package_sets
+        ]
+    )).to_list()
 
     bundle_manifest = ctx.actions.declare_file(ctx.label.name + "_bundles.json")
     ctx.actions.write(
@@ -609,6 +638,7 @@ _ros_bcr_deps_layer = rule(
             default = Label("@llvm//runtimes/cxxstdlib:cxx_runtime"),
             doc = "Shared C++ runtime (libc++.so.1, libc++abi.so.1, libunwind.so.1) for bcr.",
         ),
+        "package_sets": attr.label_list(providers = [RosPackageSetInfo]),
         "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
         "patchelf": attr.label(default = Label("@patchelf//:patchelf"), executable = True, cfg = "exec"),
         "prefix": attr.string(mandatory = True),
@@ -620,7 +650,10 @@ _ros_bcr_deps_layer = rule(
 def _ros_package_install_test_impl(ctx):
     tars = depset(
         ctx.files.extra_tars,
-        transitive = [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages],
+        transitive = (
+            [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages] +
+            [s[RosPackageSetInfo].dirs for s in ctx.attr.package_sets]
+        ),
     )
     tool_runfiles = ctx.attr._tool[DefaultInfo].default_runfiles
     patchelf_runfiles = ctx.attr.patchelf[DefaultInfo].default_runfiles
@@ -651,13 +684,14 @@ _ros_package_install_test = rule(
     test = True,
     attrs = {
         "extra_tars": attr.label_list(allow_files = [".tar"]),
+        "package_sets": attr.label_list(providers = [RosPackageSetInfo]),
         "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
         "patchelf": attr.label(default = Label("@patchelf//:patchelf"), executable = True, cfg = "exec"),
         "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
     },
 )
 
-def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], prefix = "opt/ros/lyrical", **kwargs):
+def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], package_sets = [], prefix = "opt/ros/lyrical", **kwargs):
     """Verify every ELF in the bcr install set has $ORIGIN RUNPATH and resolved DT_NEEDED."""
     bcr_only = select(dict(
         [("@rosdep//:" + s, ["@platforms//:incompatible"]) for s in _OS_SOURCES],
@@ -666,6 +700,7 @@ def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], pre
     _ros_bcr_deps_layer(
         name = name + "_bcr_deps",
         packages = packages,
+        package_sets = package_sets,
         prefix = prefix,
         target_compatible_with = bcr_only,
         visibility = ["//visibility:private"],
@@ -673,8 +708,19 @@ def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], pre
     _ros_package_install_test(
         name = name,
         packages = packages,
+        package_sets = package_sets,
         extra_tars = [":" + name + "_bcr_deps"],
         target_compatible_with = bcr_only,
+        **kwargs
+    )
+
+def ros_package_set_install_test(name, package_set, prefix = "opt/ros/lyrical", **kwargs):
+    """Verify every ELF across an entire ros_package_set (e.g. desktop_full) under bcr."""
+    ros_package_install_test(
+        name = name,
+        packages = [],
+        package_sets = [package_set],
+        prefix = prefix,
         **kwargs
     )
 
