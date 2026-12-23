@@ -60,6 +60,14 @@ class TestRender(unittest.TestCase):
         self.assertNotIn("%workspace%/..", text)
         self.assertNotIn("--vendor_dir", text)
         self.assertIn("common:ros_base --target_pattern_file=ros-ros_base.txt", text)
+        self.assertIn("common --@ament_package//bazel:install_prefix=/opt/ros/lyrical", text)
+        self.assertIn("common --@rosdep//packaging:prefix=opt/ros/lyrical", text)
+        self.assertNotIn("@ros_workspace//:install_prefix", text)
+        rolling = sw.render_bazelrc("rolling", ["ros_core"], "/tmp", Path("/repo"),
+                                    packages=["ament_package", "ros_workspace"])
+        self.assertIn("common --@ament_package//bazel:install_prefix=/opt/ros/rolling", rolling)
+        self.assertIn("common --@ros_workspace//:install_prefix=/opt/ros/rolling", rolling)
+        self.assertIn("common --@rosdep//packaging:prefix=opt/ros/rolling", rolling)
         self.assertIn("src\n", sw.render_bazelignore())
         self.assertNotIn("--platforms=@rosdep", text)
         # Launch tests start several processes each: fewer tests at once than cores.

@@ -35,6 +35,7 @@ packages every `ament_package` reachable from a metapackage root without
 requiring per-package `ros_package_archive` declarations.
 """
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
 load("@rules_img//img:image.bzl", "image_manifest")
@@ -466,7 +467,7 @@ def ros_package_archive(
         package_xml = "package.xml",
         deps = None,
         ros_package_deps = [],
-        prefix = "opt/ros/lyrical",
+        prefix = None,
         **kwargs):
     """Runtime (`:<name>`), development (`:<name>_dev`), and `:<name>_install_test` targets.
 
@@ -479,7 +480,8 @@ def ros_package_archive(
             to `package` itself, whose `deps` and installed libraries the aspect walks.
         ros_package_deps: ros_package_archive targets of ROS packages to stack
             under this one in images (their packages must exist the same way).
-        prefix: install prefix used by `:<name>_install_test` under `bcr` (default `opt/ros/lyrical`).
+        prefix: install prefix used by `:<name>_install_test` under `bcr`
+            (defaults to `@rosdep//packaging:prefix`).
         **kwargs: common attributes (visibility, tags, ...).
     """
     common = dict(
@@ -535,10 +537,11 @@ def ros_package_set(name, deps, variant = "runtime", **kwargs):
     )
 
 def _ros_setup_layer_impl(ctx):
+    prefix = (ctx.attr.prefix or ctx.attr._default_prefix[BuildSettingInfo].value).lstrip("/")
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run(
         executable = ctx.executable._tool,
-        arguments = ["setup", "--prefix", ctx.attr.prefix, "--python-version", SOURCES[ctx.attr.source].python, "--out", out.path],
+        arguments = ["setup", "--prefix", prefix, "--python-version", SOURCES[ctx.attr.source].python, "--out", out.path],
         outputs = [out],
         mnemonic = "RosSetupLayer",
     )
@@ -548,8 +551,9 @@ _ros_setup_layer = rule(
     implementation = _ros_setup_layer_impl,
     attrs = {
         "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
-        "prefix": attr.string(mandatory = True),
+        "prefix": attr.string(default = ""),
         "source": attr.string(mandatory = True, values = SOURCES.keys()),
+        "_default_prefix": attr.label(default = Label("//packaging:prefix")),
         "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
     },
 )
@@ -606,10 +610,11 @@ def _ros_bcr_deps_layer_impl(ctx):
         json.encode([[b.dest, b.file.path] for b in bundles]),
     )
 
+    prefix = (ctx.attr.prefix or ctx.attr._default_prefix[BuildSettingInfo].value).lstrip("/")
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     args = ctx.actions.args()
     args.add("bundle-deps")
-    args.add("--prefix", ctx.attr.prefix)
+    args.add("--prefix", prefix)
     args.add("--bundle-manifest", bundle_manifest)
     args.add("--patchelf", ctx.executable.patchelf)
     args.add("--out", out)
@@ -641,8 +646,9 @@ _ros_bcr_deps_layer = rule(
         "package_sets": attr.label_list(providers = [RosPackageSetInfo]),
         "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
         "patchelf": attr.label(default = Label("@patchelf//:patchelf"), executable = True, cfg = "exec"),
-        "prefix": attr.string(mandatory = True),
+        "prefix": attr.string(default = ""),
         "variant": attr.string(default = "runtime", values = ["runtime", "dev"]),
+        "_default_prefix": attr.label(default = Label("//packaging:prefix")),
         "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
     },
 )
@@ -691,7 +697,7 @@ _ros_package_install_test = rule(
     },
 )
 
-def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], package_sets = [], prefix = "opt/ros/lyrical", **kwargs):
+def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], package_sets = [], prefix = None, **kwargs):
     """Verify every ELF in the bcr install set has $ORIGIN RUNPATH and resolved DT_NEEDED."""
     bcr_only = select(dict(
         [("@rosdep//:" + s, ["@platforms//:incompatible"]) for s in _OS_SOURCES],
@@ -701,7 +707,7 @@ def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], pac
         name = name + "_bcr_deps",
         packages = packages,
         package_sets = package_sets,
-        prefix = prefix,
+        prefix = prefix or "",
         target_compatible_with = bcr_only,
         visibility = ["//visibility:private"],
     )
@@ -714,7 +720,7 @@ def ros_package_install_test(name = "pkg_install_test", packages = [":pkg"], pac
         **kwargs
     )
 
-def ros_package_set_install_test(name, package_set, prefix = "opt/ros/lyrical", **kwargs):
+def ros_package_set_install_test(name, package_set, prefix = None, **kwargs):
     """Verify every ELF across an entire ros_package_set (e.g. desktop_full) under bcr."""
     ros_package_install_test(
         name = name,
@@ -724,7 +730,7 @@ def ros_package_set_install_test(name, package_set, prefix = "opt/ros/lyrical", 
         **kwargs
     )
 
-def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyrical", tag = None, **kwargs):
+def ros_package_image(name = "image", packages = [":pkg"], prefix = None, tag = None, **kwargs):
     """A container image: the source's base root filesystem, the packages, and a setup.sh.
 
     Under any dependency source's config (including `bcr` on `distroless/cc-debian12`),
@@ -762,14 +768,14 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
     _ros_bcr_deps_layer(
         name = name + "_bcr_deps",
         packages = packages,
-        prefix = prefix,
+        prefix = prefix or "",
         target_compatible_with = bcr_only,
         visibility = ["//visibility:private"],
     )
     _ros_setup_layer(
         name = name + "_setup",
         packages = packages,
-        prefix = prefix,
+        prefix = prefix or "",
         source = source,
         target_compatible_with = compatible,
         visibility = ["//visibility:private"],
@@ -820,9 +826,15 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = "opt/ros/lyr
             name + "_packages_layer",
             name + "_setup_layer",
         ],
-        env = {"ROS_DISTRO": prefix.rsplit("/", 1)[-1]},
+        env = {"ROS_DISTRO": prefix.rsplit("/", 1)[-1]} if prefix else select({
+            Label("//packaging:prefix_rolling"): {"ROS_DISTRO": "rolling"},
+            "//conditions:default": {"ROS_DISTRO": "lyrical"},
+        }),
         cmd = select(dict(
             [("@rosdep//:" + s, ["/bin/bash", "-c", "source /{}/setup.sh && exec bash".format(prefix)]) for s in _OS_SOURCES],
+            **{"//conditions:default": None}
+        )) if prefix else select(dict(
+            [("@rosdep//:" + s, ["/bin/bash", "-c", "source /opt/ros/$ROS_DISTRO/setup.sh && exec bash"]) for s in _OS_SOURCES],
             **{"//conditions:default": None}
         )),
         target_compatible_with = compatible,

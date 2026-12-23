@@ -421,8 +421,19 @@ common:portable --@rosdep//:linkage=static"""
 
 
 def render_bazelrc(distro: str, layers: List[str], tmpdir: str, repo_root: Path,
-                   sources: Optional[List[str]] = None, containers: Iterable[str] = ()) -> str:
+                   sources: Optional[List[str]] = None, containers: Iterable[str] = (),
+                   packages: Optional[Iterable[str]] = None) -> str:
     variants = "\n".join(f"common:{layer} --target_pattern_file=ros-{layer}.txt" for layer in layers)
+    pkg_set = set(packages) if packages is not None else None
+    prefix_lines = [
+        "# Distribution install prefix (drives ament_package, ros_workspace, and @rosdep//packaging).",
+        f"common --@rosdep//packaging:prefix=opt/ros/{distro}",
+    ]
+    if pkg_set is None or "ament_package" in pkg_set:
+        prefix_lines.append(f"common --@ament_package//bazel:install_prefix=/opt/ros/{distro}")
+    if pkg_set is not None and "ros_workspace" in pkg_set:
+        prefix_lines.append(f"common --@ros_workspace//:install_prefix=/opt/ros/{distro}")
+    variants += "\n\n" + "\n".join(prefix_lines)
     variants += "\n\n" + UPSTREAM_LLVM_FLAGS
     variants += "\n\n" + PORTABLE_CONFIG
     if sources:
@@ -749,7 +760,8 @@ def main() -> None:
     write_if_changed(workspace / "MODULE.bazel", render_module(
         packages, proxies, infra, has_overrides, has_requirements, has_vendored, has_proto_toolchains, has_qt_toolchains))
     write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root,
-                                                            dep_sources(rosdep_dir), container_sources(rosdep_dir)))
+                                                            dep_sources(rosdep_dir), container_sources(rosdep_dir),
+                                                            packages=packages))
     write_if_changed(workspace / ".bazelignore", render_bazelignore())
     write_if_changed(workspace / "downloader.cfg", ci.render_downloader_config())
     write_if_changed(workspace / ci.WORKSPACE_PLATFORMS_DIR / "BUILD.bazel", ci.render_platforms_build_file())
