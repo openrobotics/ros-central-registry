@@ -676,9 +676,11 @@ def render_cc_source_build(
     includes = src_cfg.get("includes")
     defines = src_cfg.get("defines")
 
-    lines.extend([
-        'load("@rosdep//:defs.bzl", "rosdep_system_library")',
-    ])
+    has_tools = any(t.get("tool") for t in targets_cfg.values())
+    if has_tools:
+        lines.append('load("@rosdep//:defs.bzl", "rosdep_system_library", "rosdep_system_tool")')
+    else:
+        lines.append('load("@rosdep//:defs.bzl", "rosdep_system_library")')
     if any(t.get("empty") or t.get("incompatible") for t in targets_cfg.values()):
         lines.append('load("@rules_cc//cc:defs.bzl", "cc_library")')
     lines.extend([
@@ -687,6 +689,51 @@ def render_cc_source_build(
     ])
 
     for name, tcfg in targets_cfg.items():
+        if tcfg.get("tool"):
+            tool_pkgs = sorted(set(hdr_pkgs) | {p for p in closure if p.endswith("-tools") or p.endswith("-dev-tools")})
+            ld_pkg = "libc6" if "libc6" in first_arch else "glibc"
+            tool_lib_pkgs = sorted(
+                {
+                    p for p in closure
+                    if not p.endswith("-filesystem")
+                    and p not in ("filesystem", "setup", "basesystem", "tzdata")
+                    and not _is_dev_pkg(p)
+                    and not _is_python_pkg(p)
+                }
+                | {ld_pkg}
+            )
+            lines.extend([
+                "",
+                "rosdep_system_tool(",
+                f'    name = "{name}",',
+                "    files = [",
+            ])
+            for p in tool_pkgs:
+                lines.append(f'        "@rosdep_{ident}//{p}:files",')
+            lines.extend([
+                "    ],",
+                f'    ld_files = ["@rosdep_{ident}//{ld_pkg}:files"],',
+                "    libs = [",
+            ])
+            for p in tool_lib_pkgs:
+                lines.append(f'        "@rosdep_{ident}//{p}:libs",')
+            if arch_only:
+                lines.append("    ] + select({")
+                for cpu, pkgs in sorted(arch_only.items()):
+                    lines.append(f'        "{cpu}": [')
+                    for p in pkgs:
+                        lines.append(f'            "@rosdep_{ident}//{p}:libs",')
+                    lines.append("        ],")
+                lines.append('        "//conditions:default": [],')
+                lines.append("    }),")
+            else:
+                lines.append("    ],")
+            lines.extend([
+                '    target_compatible_with = ["@platforms//os:linux"],',
+                f'    tool = "{tcfg["tool"]}",',
+                ")",
+            ])
+            continue
         if tcfg.get("alias_to"):
             lines.extend([
                 "",

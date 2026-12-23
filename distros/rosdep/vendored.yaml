@@ -24,10 +24,13 @@ modules:
   cppzmq: 4.10.0.bcr.2
   freeimage: 3.19.10.bcr.6
   freetype: 2.14.1.bcr.1.rcr.0
-  # Qt, still built from the BCR for every source; patched for libstdc++ 16.
-  qtbase: 6.10.2.rcr.0
   # DART's ODE collision detector; patched so its bundled libccd stays private.
   ode: 0.16.6.bcr.2
+  # BCR modules that depend on legacy qt* module names; shimmed onto rosdep-qt6-*.
+  opencv: 4.13.0.bcr.6.rcr.0
+  vtk: 9.3.1.rcr.0
+  webots: 2025.0.0.rcr.0
+  wxwidgets: 3.3.4.rcr.0
   # The vendored modules.
   dartsim: 6.13.2.bcr.3
   gz-common: 7.4.0.rcr.0
@@ -59,20 +62,44 @@ keep_in:
   # distributions don't install; it keeps its own libjpeg-turbo.
   freeimage:
     - libjpeg_turbo
-  # Their GUI libraries link the BCR-built Qt, which brings the BCR zlib with
-  # it, and export that zlib by repository name. Until Qt comes through rosdep
-  # proxies too, the name has to keep meaning the BCR module.
-  gz-gui:
-    - zlib
-  # Until Qt comes through rosdep proxies, it keeps the BCR libraries it is
-  # built with.
-  qtbase:
-    - dbus
+  # Only built on bcr; keep non-Qt BCR deps untouched and only shim Qt.
+  opencv:
+    - eigen
+    - ffmpeg
     - libjpeg_turbo
     - libpng
-    - openssl
+    - libtiff
+    - libwebp
+    - openexr
+    - protobuf
+    - tbb
     - zlib
-  gz-sim:
+  vtk:
+    - eigen
+    - freetype
+    - jsoncpp
+    - libjpeg_turbo
+    - libpng
+    - libtiff
+    - lz4
+    - nlohmann_json
+    - proj
+    - pugixml
+    - sqlite3
+    - zlib
+  webots:
+    - assimp
+    - libjpeg_turbo
+    - libpng
+    - libzip
+    - zlib
+  wxwidgets:
+    - curl
+    - libjpeg_turbo
+    - libpng
+    - libtiff
+    - libwebp
+    - xz
     - zlib
 
 # Hand-written patches (in distros/rosdep/patches/) applied after the generated
@@ -82,12 +109,13 @@ patches:
   # that matches the dependency source's libprotobuf), not always the BCR one.
   gz-msgs:
     - gz-msgs.protoc-from-toolchain.patch
+  gz-gui:
+    - gz-gui.moc-from-toolchain.patch
   ode:
     - ode.private-libccd.patch
-  qtbase:
-    - qtbase.libstdcxx-16-unordered.patch
   gz-sim:
     - gz-sim.gui-client-shared-libraries.patch
+    - gz-sim.moc-from-toolchain.patch
 
 # Patches for modules a distribution takes from an archive rather than a
 # registry version (its overrides.MODULE.bazel has the archive_override, which
@@ -97,6 +125,13 @@ archive_patches:
   # link depends on, instead of an archive inside each shared library.
   llvm:
     - llvm.shared-cxx-runtime.patch
+  # Split runfiles_linkable_hint into one hint node per target so rules_cc's
+  # GraphNodeInfo invariant holds when another dep visits runfiles or zlib first.
+  rules_qt:
+    - rules_qt.split-runfiles-hint.patch
+  # Umbrella :glvnd_stubs cc_library for vtk/etc. on libglvnd@1.7.0.bcr.1.
+  libglvnd:
+    - libglvnd.glvnd-stubs-compat.patch
 
 # The shared library that goes with a library facade, where it isn't the
 # proxy's own target of the same name: proxy target -> shared library.

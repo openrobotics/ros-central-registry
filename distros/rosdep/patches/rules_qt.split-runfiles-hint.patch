@@ -1,0 +1,43 @@
+--- a/extension/qt_src/defs/overlay.BUILD.bazel
++++ b/extension/qt_src/defs/overlay.BUILD.bazel
+@@ -12,13 +12,12 @@
+ # Marks @rules_cc//cc/runfiles:runfiles and @zlib//:zlib as
+ # LINKABLE_MORE_THAN_ONCE within Qt's cc_shared_library graph, avoiding the
+ # need to patch @rules_cc or @zlib in the root MODULE.bazel.
++# rules_cc >= 0.2.31 already tags @rules_cc//cc/runfiles:runfiles with
++# LINKABLE_MORE_THAN_ONCE; only @zlib//zlib-1.3.2:z needs the hint here.
+ qt_linkable_more_than_once_hint(
+     name = "runfiles_linkable_hint",
+     tags = ["LINKABLE_MORE_THAN_ONCE"],
+-    targets = [
+-        "@rules_cc//cc/runfiles:runfiles",
+-        "@zlib//:zlib",
+-    ],
++    targets = ["@zlib//zlib-1.3.2:z"],
+ )
+ 
+ license_kind(
+--- a/extension/qt_src/defs/qt_internal_library.bzl
++++ b/extension/qt_src/defs/qt_internal_library.bzl
+@@ -108,17 +108,10 @@
+ )
+ 
+ def _qt_linkable_more_than_once_hint_impl(ctx):
+-    owners = []
+-    seen = {}
+-    for d in ctx.attr.targets:
+-        if str(d.label) not in seen:
+-            seen[str(d.label)] = True
+-            owners.append(d.label)
+-        if CcInfo in d:
+-            for li in d[CcInfo].linking_context.linker_inputs.to_list():
+-                if str(li.owner) not in seen:
+-                    seen[str(li.owner)] = True
+-                    owners.append(li.owner)
++    # Only tag the explicitly named target labels; sweeping transitive
++    # linker_inputs pulls in shared toolchain runtimes (e.g. cxx_runtime) and
++    # violates rules_cc's GraphNodeInfo invariant when another dep visits them first.
++    owners = [d.label for d in ctx.attr.targets]
+     return [
+         CcInfo(),
+         CcSharedLibraryHintInfo(

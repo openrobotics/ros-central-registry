@@ -39,8 +39,8 @@ distros/
     │   ├── packaging/           #   ros_package_archive, ros_package_set, ros_package_image,
     │   │                        #   ros_package_install_test, ros_pkg.py, closure_test
     │   └── platforms/           #   Digest-locked OS/distroless manifests & platform definitions
-    ├── rosdep-<key>/            # 195 OS-split + 4 hand-managed third-party proxy modules
-    ├── shims/                   # 34 generated rosdep-shim-* modules intercepting transitive BCR deps
+    ├── rosdep-<key>/            # 206 OS-split (incl. 11 Qt6) + 5 hand-managed proxy modules
+    ├── shims/                   # 46 generated rosdep-shim-* modules intercepting transitive BCR deps
     ├── vendored/                # Minimal upstream patches & overrides for 20 vendored BCR modules
     ├── vendored.yaml            # Vendored BCR module pins (Gazebo, sdformat, dartsim, ogre, ...)
     └── os_overrides.yaml        # Per-OS library/include/package metadata for split_rosdep_os
@@ -61,10 +61,10 @@ Each distribution defines non-overlapping layered `.repos` files (`bazel` → `r
   - `googletest`, `bazel_test_helper` → `@ament_cmake_gtest`; `py_pytest` → `@ament_cmake_pytest`
   - Flags: `@rmw_implementation//:rmw`, `@tracetools//:tracing_enabled_linux`, `@ros_workspace//:install_prefix`, `@rosdep//:linkage` (`--config=portable`).
 - **Versionless proxies:** `rosdep-<key>/MODULE.bazel` files carry no version pins; all BCR versions live centrally in `distros/<distro>/overrides.MODULE.bazel` and `distros/rosdep/vendored.yaml`.
-- **No silent BCR fallback on OS builds:** Each OS source (`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`) links strictly against its digest-locked system packages and native `glibc` + `libstdc++`. Missing OS C/C++ libraries (e.g. `fcl` on Fedora 45 / RHEL 10) mark affected targets `@platforms//:incompatible`; Python packages fall back to `pip` only where upstream `rosdep` specifies `pip:`.
+- **No silent BCR fallback on OS builds:** Each OS source (`ubuntu-resolute`, `debian-trixie`, `fedora-44`, `fedora-45`, `rhel-10`) links strictly against its digest-locked system packages (including Qt6 via 11 `rosdep-qt6-*` proxies and per-OS locked `moc`/`uic`/`rcc` toolchains) and native `glibc` + `libstdc++`. Under `bcr`, Qt 6.10.2 is compiled from source via upstream BCR `rules_qt@0.1.1` (`qt.compile`), completely decoupled from the legacy `bcr_staging` `qt*` modules. Missing OS C/C++ libraries (e.g. `fcl` on Fedora 45 / RHEL 10) mark affected targets `@platforms//:incompatible`; Python packages fall back to `pip` only where upstream `rosdep` specifies `pip:`.
 
 ### 3. Transitive BCR Interception (`vendored.yaml` + `shims/`)
-Vendored BCR modules (Gazebo `gz-*`, `sdformat`, `dartsim`, `ode`, `ogre`, `bullet`, `fastdds`, `cyclonedds`, `zenoh-cpp`, etc.) often declare direct `bazel_dep()` calls on libraries like `eigen`, `protobuf`, `tinyxml2`, `curl`, or `fcl`. `//tools/dev:vendor_shims` generates 34 `rosdep-shim-*` modules and wires `local_path_override` so those transitive `bazel_dep()` calls route through `cc_dynamic_facade` to our single `@rosdep-<key>` proxy — guaranteeing one shared library per dependency across the entire DAG on both `bcr` and OS builds.
+Vendored BCR modules (Gazebo `gz-*`, `sdformat`, `dartsim`, `ode`, `opencv`, `vtk`, `wxwidgets`, `webots`, etc.) often declare direct `bazel_dep()` calls on libraries like `eigen`, `protobuf`, `tinyxml2`, `curl`, `fcl`, or `qtbase`. `//tools/dev:vendor_shims` generates 46 `rosdep-shim-*` modules and wires `local_path_override` so those transitive `bazel_dep()` calls route through `cc_dynamic_facade` to our single `@rosdep-<key>` proxy — guaranteeing one shared library per dependency across the entire DAG on both `bcr` and OS builds.
 
 ### 4. One Shared C++ Runtime & Hermetic OS Test Execution
 - **Shared C++ runtime (`llvm.shared-cxx-runtime.patch`):** Under `bcr`, every binary and shared library dynamically links a single shared `libc++.so.1` + `libc++abi.so.1` + `libunwind.so.1`. Under OS sources, targets link the distro's `libstdc++.so.6` + `libgcc_s.so.1` via versioned stubs. `--config=portable` (`--dynamic_mode=off`) keeps static archives.
@@ -138,6 +138,5 @@ bazel test //tools/dev/... //tools/ci/... //tools/chores/...
 
 ## Remaining Work
 
-1. **Qt behind OS proxies on OS builds:** Qt6 (and its BCR `zlib`, `libpng`, `libjpeg-turbo`, `dbus`, `openssl`) currently comes from BCR on OS builds; move Qt behind OS `rosdep-*` proxies and audit `fedora-44`'s GCC 15/16 toolchain headers.
-2. **Windows, macOS, and `aarch64`:** 46 of 47 Windows ROS package deltas are imported, but Windows host builds await staged BCR/MinGW pins and Windows pip hashes; macOS and `aarch64` (platform locks already present) are not yet exercised.
-3. **CI & release publishing:** Wire `check_recipes` / `check_deps` and multi-source build/test jobs into GitHub Actions, add `qemu` support for cross-arch RPM tests, and implement `--release` / `render_modules` for publishing releases.
+1. **Windows, macOS, and `aarch64`:** 46 of 47 Windows ROS package deltas are imported, but Windows host builds await staged BCR/MinGW pins and Windows pip hashes; macOS and `aarch64` (platform locks already present) are not yet exercised.
+2. **CI & release publishing:** Wire `check_recipes` / `check_deps` and multi-source build/test jobs into GitHub Actions, add `qemu` support for cross-arch RPM tests, and implement `--release` / `render_modules` for publishing releases.

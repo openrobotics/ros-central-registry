@@ -44,54 +44,40 @@ VARIANTS = {
 LLVM_VERSION = "21.1.8"
 
 
-# From-source Qt 6 modules (staged under bcr_staging/modules/, served via the
-# bcr_staging registry -- see BAZELRC_TEMPLATE). These replace the prebuilt
-# rules_qt binaries.
-QT_VERSION = "6.10.2.rcr.0"
-QT_MODULES = (
-    "qt",
+# From-source Qt 6 via upstream BCR rules_qt (qt.compile). Replaces the 37
+# legacy bcr_staging Qt modules; the rosdep-qt6-* proxies consume @qt//<comp>
+# on --config=bcr and locked OS qt6-* packages on OS sources.
+RULES_QT_VERSION = "0.1.1"
+QT_VERSION = "6.10.2"
+QT_COMPONENTS = (
     "qtbase",
     "qtsvg",
-    "qtlanguageserver",
-    "qtimageformats",
-    "qtshadertools",
     "qtdeclarative",
+    "qtscxml",
     "qtwebsockets",
-    "qtwebchannel",
-    "qthttpserver",
-    "qtnetworkauth",
-    "qtserialport",
-    "qtserialbus",
-    "qtsensors",
+    "qtmultimedia",
     "qt5compat",
     "qtcharts",
-    "qtpositioning",
     "qtlocation",
-    "qtconnectivity",
-    "qtlottie",
-    "qtquicktimeline",
-    "qtvirtualkeyboard",
-    "qtremoteobjects",
-    "qtscxml",
-    "qtquick3d",
-    "qtquick3dphysics",
-    "qtgraphs",
-    "qtdatavis3d",
-    "qt3d",
-    "qtmultimedia",
-    "qtspeech",
-    "qtwayland",
-    "qtwebview",
-    "qtgrpc",
+    "qtpositioning",
     "qttools",
-    "qttranslations",
 )
 
 
 def render_qt_deps() -> str:
-    """bazel_dep lines for every from-source Qt module."""
-    return "".join(
-        f'bazel_dep(name = "{name}", version = "{QT_VERSION}")\n' for name in QT_MODULES
+    """Root-module rules_qt configuration for from-source Qt 6."""
+    components = "".join(f'        "{c}",\n' for c in QT_COMPONENTS)
+    return (
+        f'bazel_dep(name = "rules_qt", version = "{RULES_QT_VERSION}")\n'
+        "\n"
+        'qt = use_extension("@rules_qt//extension:qt.bzl", "build")\n'
+        "qt.compile(\n"
+        "    components = [\n"
+        f"{components}"
+        "    ],\n"
+        f'    version = "{QT_VERSION}",\n'
+        ")\n"
+        'use_repo(qt, "qt")\n'
     )
 
 

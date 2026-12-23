@@ -71,6 +71,9 @@ SHIM_PREFIX = "rosdep-shim-"
 # The proxy whose toolchains/ package holds the per-source protobuf toolchains
 # (written by //tools/dev:split_rosdep_os).
 PROTO_TOOLCHAIN_PROXY = "rosdep-protobuf-dev"
+# The proxy whose toolchains/ package holds the per-source Qt6 codegen toolchains
+# (moc/uic/rcc matching each OS's locked Qt6 or bcr's rules_qt).
+QT_TOOLCHAIN_PROXY = "rosdep-qt6-base-dev"
 # The RCR module that still provides the ament, Python and Rust rules.
 INFRA_MODULES = ()
 
@@ -251,7 +254,8 @@ use_repo(pip, "rosdep_pip")
 
 def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versions: Dict[str, str],
                   overrides: bool, requirements: bool = False, vendored: bool = False,
-                  proto_toolchains: bool = False) -> str:
+                  proto_toolchains: bool = False,
+                  qt_toolchains: bool = False) -> str:
     """
     MODULE.bazel for the workspace. `packages` and `proxies` map module name to
     its path relative to the workspace root.
@@ -291,6 +295,13 @@ def render_module(packages: Dict[str, str], proxies: Dict[str, str], infra_versi
             "## PROTOBUF TOOLCHAINS FOR THE SYSTEM DEPENDENCY SOURCES",
             "",
             f'register_toolchains("@{PROTO_TOOLCHAIN_PROXY}//toolchains:all")',
+        ]
+    if qt_toolchains:
+        lines += [
+            "",
+            "## QT6 CODEGEN TOOLCHAINS (per-OS locked moc/uic/rcc, bcr rules_qt fallback)",
+            "",
+            f'register_toolchains("@{QT_TOOLCHAIN_PROXY}//toolchains:all")',
         ]
     text = "\n".join(lines) + "\n" + ci.render_module_toolchains()
     return text + ROSDEP_PIP if requirements else text
@@ -711,6 +722,7 @@ def main() -> None:
     vendored_src = rosdep_dir / VENDORED_DIR
     has_vendored = (vendored_src / OVERRIDES_FILE).exists()
     has_proto_toolchains = (rosdep_dir / PROTO_TOOLCHAIN_PROXY / "toolchains" / "BUILD.bazel").exists()
+    has_qt_toolchains = (rosdep_dir / QT_TOOLCHAIN_PROXY / "toolchains" / "BUILD.bazel").exists()
     infra = {name: latest_version(repo_root / "modules", name) for name in INFRA_MODULES}
 
     overrides_src = distro_dir / OVERRIDES_FILE
@@ -735,7 +747,7 @@ def main() -> None:
             if f.name != OVERRIDES_FILE:
                 write_if_changed(workspace / VENDORED_DIR / f.name, f.read_text())
     write_if_changed(workspace / "MODULE.bazel", render_module(
-        packages, proxies, infra, has_overrides, has_requirements, has_vendored, has_proto_toolchains))
+        packages, proxies, infra, has_overrides, has_requirements, has_vendored, has_proto_toolchains, has_qt_toolchains))
     write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root,
                                                             dep_sources(rosdep_dir), container_sources(rosdep_dir)))
     write_if_changed(workspace / ".bazelignore", render_bazelignore())

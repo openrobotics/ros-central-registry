@@ -1,0 +1,85 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -1,3 +1,4 @@
++load("@qtbase//:qt.bzl", "qt_moc_file", "qt_rcc_file")
+ # Copyright 2026 Open Source Robotics Foundation, Inc.
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -1966,29 +1967,26 @@
+ ]
+ 
+ [
+-    genrule(
++    qt_moc_file(
+         name = name,
+-        srcs = [hdr],
+-        outs = ["moc_" + hdr.split("/")[-1].replace(".hh", "") + ".cpp"],
+-        cmd = "$(execpath @qtbase//:moc) $< -o $@",
+-        tools = ["@qtbase//:moc"],
++        src = hdr,
++        out = "moc_" + hdr.split("/")[-1].replace(".hh", "") + ".cpp",
+     )
+     for name, hdr in gz_sim_gui_moc_headers
+ ]
+ 
+-genrule(
++qt_rcc_file(
+     name = "gazebo_rcc",
+-    srcs = [
+-        "src/gui/resources/gazebo.qrc",
++    qrc = "src/gui/resources/gazebo.qrc",
++    qrc_name = "gazebo",
++    data = [
+         "src/gui/resources/FuelThumbnail.qml",
+         "src/gui/resources/GazeboDrawer.qml",
+         "src/gui/resources/QuickStart.qml",
+     ] + glob([
+         "src/gui/resources/images/*",
+     ]),
+-    outs = ["gazebo_rcc.cpp"],
+-    cmd = "ROOT=$$PWD && cd $$(dirname $(execpath src/gui/resources/gazebo.qrc)) && $$ROOT/$(execpath @qtbase//:rcc) --name gazebo --output $$ROOT/$@ gazebo.qrc",
+-    tools = ["@qtbase//:rcc"],
++    out = "gazebo_rcc.cpp",
+ )
+ 
+ genrule(
+--- a/bazel/gz_sim_gui_plugins.bzl
++++ b/bazel/gz_sim_gui_plugins.bzl
+@@ -1,3 +1,4 @@
++load("@qtbase//:qt.bzl", "qt_moc_file", "qt_rcc_file")
+ # Copyright 2026 Open Source Robotics Foundation, Inc.
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -31,24 +32,22 @@
+     moc_files = []
+     for hdr in moc_headers:
+         moc_name = "moc_" + name + "_" + hdr.split("/")[-1].replace(".hh", "").replace(".h", "")
+-        native.genrule(
++        qt_moc_file(
+             name = moc_name,
+-            srcs = [hdr],
+-            outs = [hdr.replace(".hh", "_moc.cpp").replace(".h", "_moc.cpp")],
+-            cmd = "$(execpath @qtbase//:moc) $< -o $@",
+-            tools = ["@qtbase//:moc"],
++            src = hdr,
++            out = hdr.replace(".hh", "_moc.cpp").replace(".h", "_moc.cpp"),
+         )
+         moc_files.append(":" + moc_name)
+ 
+     rcc_files = []
+     if qrc:
+         rcc_name = "qrc_" + name
+-        native.genrule(
++        qt_rcc_file(
+             name = rcc_name,
+-            srcs = [qrc] + qml,
+-            outs = [qrc.replace(".qrc", "_rcc.cpp")],
+-            cmd = "ROOT=$$PWD && cd $$(dirname $(execpath %s)) && $$ROOT/$(execpath @qtbase//:rcc) --name %s --output $$ROOT/$@ $$(basename $(execpath %s))" % (qrc, name, qrc),
+-            tools = ["@qtbase//:rcc"],
++            qrc = qrc,
++            qrc_name = name,
++            data = qml,
++            out = qrc.replace(".qrc", "_rcc.cpp"),
+         )
+         rcc_files.append(":" + rcc_name)
+ 

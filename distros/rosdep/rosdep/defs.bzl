@@ -143,6 +143,9 @@ def _rosdep_system_library_impl(ctx):
             first = rest.split("/", 1)[0]
             if first.endswith("-linux-gnu"):
                 multiarch_inc[root + "/usr/include/" + first] = True
+                for sub in include_subdirs:
+                    if rest.startswith(first + "/" + sub + "/"):
+                        multiarch_inc[root + "/usr/include/" + first + "/" + sub] = True
 
         # Arch-specific config headers (e.g. glibconfig.h, dbus-arch-deps.h) live
         # under usr/lib/<triplet>/<pkg>/include (Debian/Ubuntu) or
@@ -429,5 +432,98 @@ distribution built the package for (each dependency source's platform sets it)."
         "deps": attr.label_list(doc = "Python packages this one imports."),
         "runtime_packages": attr.string_list(doc = "System packages that provide it at runtime."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The package's files, usually a system package's :files."),
+    },
+)
+
+def _rloc(ctx, f):
+    """Runfiles-relative path (same convention as Bazel's rlocationpath)."""
+    sp = f.short_path
+    if sp.startswith("../"):
+        return sp[len("../"):]
+    return ctx.workspace_name + "/" + sp
+
+def _rosdep_system_tool_impl(ctx):
+    tool_name = ctx.attr.tool
+    tool_file = None
+    for f in ctx.files.files:
+        if f.basename == tool_name and ("/libexec/" in f.path or "/bin/" in f.path):
+            tool_file = f
+            break
+    if not tool_file:
+        for f in ctx.files.files:
+            if f.basename == tool_name:
+                tool_file = f
+                break
+    if not tool_file:
+        fail("{}: no executable named '{}' among files".format(ctx.label, tool_name))
+
+    ld_file = None
+    for f in ctx.files.ld_files:
+        if f.basename.startswith("ld-linux") and ".so" in f.basename:
+            ld_file = f
+            break
+    if not ld_file:
+        fail("{}: no ld-linux*.so* among ld_files".format(ctx.label))
+
+    lib_dirs_rloc = {}
+    lib_dirs_exec = {}
+    lib_files = []
+    for f in ctx.files.libs:
+        if f.extension == "so" or ".so." in f.basename:
+            lib_files.append(f)
+            rl = _rloc(ctx, f)
+            lib_dirs_rloc[rl.rsplit("/", 1)[0]] = True
+            lib_dirs_exec[f.dirname] = True
+
+    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
+    lib_path_rloc = ":".join(['"$RF/' + d + '"' for d in sorted(lib_dirs_rloc.keys())])
+    lib_path_exec = ":".join(['"$ER/' + d + '"' for d in sorted(lib_dirs_exec.keys())])
+    ctx.actions.write(
+        output = wrapper,
+        is_executable = True,
+        content = """#!/bin/sh
+set -eu
+if [ -d "${{0}}.runfiles" ]; then
+    RF="${{0}}.runfiles"
+    exec "$RF/{ld_rloc}" --library-path {lib_path_rloc} "$RF/{tool_rloc}" "$@"
+elif [ -n "${{RUNFILES_DIR:-}}" ] && [ -d "${{RUNFILES_DIR}}" ]; then
+    RF="${{RUNFILES_DIR}}"
+    exec "$RF/{ld_rloc}" --library-path {lib_path_rloc} "$RF/{tool_rloc}" "$@"
+else
+    case "$0" in
+        */bazel-out/*) ER="${{0%/bazel-out/*}}" ;;
+        *) ER="." ;;
+    esac
+    exec "$ER/{ld_exec}" --library-path {lib_path_exec} "$ER/{tool_exec}" "$@"
+fi
+""".format(
+            ld_rloc = _rloc(ctx, ld_file),
+            lib_path_rloc = lib_path_rloc,
+            tool_rloc = _rloc(ctx, tool_file),
+            ld_exec = ld_file.path,
+            lib_path_exec = lib_path_exec,
+            tool_exec = tool_file.path,
+        ),
+    )
+    runfiles = ctx.runfiles(files = [tool_file, ld_file] + lib_files)
+    return [
+        DefaultInfo(
+            executable = wrapper,
+            files = depset([wrapper]),
+            runfiles = runfiles,
+        ),
+    ]
+
+rosdep_system_tool = rule(
+    implementation = _rosdep_system_tool_impl,
+    executable = True,
+    doc = """Runs an unpacked system package executable (e.g. Qt's moc/uic/rcc) via its own
+locked dynamic linker (ld-linux) and --library-path, so it runs hermetically on any Linux host
+regardless of host glibc version.""",
+    attrs = {
+        "files": attr.label_list(allow_files = True, mandatory = True, doc = "Package :files containing the tool binary."),
+        "ld_files": attr.label_list(allow_files = True, mandatory = True, doc = "libc6/glibc :files containing ld-linux*.so*."),
+        "libs": attr.label_list(allow_files = True, mandatory = True, doc = "Shared library :libs targets in the tool's closure."),
+        "tool": attr.string(mandatory = True, doc = "Basename of the executable to invoke (e.g. 'moc', 'uic', 'rcc')."),
     },
 )

@@ -188,10 +188,17 @@ def is_elf(data: bytes) -> bool:
     return data.startswith(b"\x7fELF")
 
 
-# Shared libraries provided by the glibc 2.34 / distroless-cc base image.
+# Shared libraries provided by the glibc 2.34 / distroless-cc base image, plus
+# host GPU/GLVND driver libraries (linked via libglvnd@1.7.0.bcr.1 link-time
+# stubs so the host's GPU runtime supplies them).
 ALLOWED_BASE_SYSTEM_LIBS: Set[str] = {
     "ld-linux-aarch64.so.1",
     "ld-linux-x86-64.so.2",
+    "libEGL.so.1",
+    "libGL.so.1",
+    "libGLESv2.so.2",
+    "libGLX.so.0",
+    "libOpenGL.so.0",
     "libc.so.6",
     "libdl.so.2",
     "libgcc_s.so.1",
