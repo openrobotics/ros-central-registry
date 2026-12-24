@@ -474,7 +474,7 @@ def sync_all_platforms(
         pips: Set[str] = set()
         for entry in spec.values():
             src_cfg = (entry.get("sources") or {}).get(source)
-            if not src_cfg or src_cfg.get("incompatible"):
+            if not src_cfg or src_cfg.get("incompatible") or src_cfg.get("bcr_fallback"):
                 continue
             for p in src_cfg.get("packages") or []:
                 pkgs.add(p)
@@ -631,6 +631,21 @@ def render_cc_source_build(
 ) -> str:
     ident = source_ident(source)
     lines = [COPYRIGHT.rstrip("\n"), ""]
+
+    if src_cfg.get("bcr_fallback"):
+        lines.extend([
+            'package(default_visibility = ["//:__subpackages__"])',
+        ])
+        for name in targets_cfg:
+            lines.extend([
+                "",
+                "alias(",
+                f'    name = "{name}",',
+                f'    actual = "//bcr:{name}",',
+                f'    target_compatible_with = ["@rosdep//:{source}"],',
+                ")",
+            ])
+        return "\n".join(lines) + "\n"
 
     if src_cfg.get("incompatible"):
         lines.extend([
@@ -1036,7 +1051,7 @@ def write_proxies(
                 if src_cfg.get("incompatible"):
                     needs_platforms = True
                     needs_rules_cc = True
-                else:
+                elif not src_cfg.get("bcr_fallback"):
                     system_repos.append(f"rosdep_{source_ident(source)}")
             root_build.write_text(render_root_build(key, target_names))
         else:

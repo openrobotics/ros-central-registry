@@ -153,8 +153,17 @@ def run_vcs_import(layer_file: Path, src: Path) -> None:
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".repos", delete=False) as flat:
         flat.write(render_flat_repos(rl.read_layer(layer_file)))
+    # vcs2l's GitClient.get_git_version() crashes on non-numeric version parts
+    # such as `2.98.0.rc2...`; filter to leading numeric components.
+    vcs_shim = (
+        "import re, subprocess, sys; "
+        "from vcs2l.clients.git import GitClient; "
+        "GitClient.get_git_version = classmethod(lambda cls: "
+        "[int(x) for x in re.findall(r'\\d+', subprocess.check_output(['git', '--version']).decode().split()[2])[:3]]); "
+        "from vcs2l.commands.vcs import main; sys.exit(main())"
+    )
     try:
-        cmd = [sys.executable, "-c", "import sys; from vcs2l.commands.vcs import main; sys.exit(main())",
+        cmd = [sys.executable, "-c", vcs_shim,
                "import", "--input", flat.name, "--skip-existing", "--retry", "3", str(src)]
         result = subprocess.run(cmd, capture_output=True, text=True,
                                 env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
