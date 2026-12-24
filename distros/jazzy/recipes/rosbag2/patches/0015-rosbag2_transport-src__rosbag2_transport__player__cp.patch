@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rosbag2_transport: src__rosbag2_transport__player__cpp.patch
+
+Imported from modules/rosbag2_transport/0.33.4-1.rcr.0/patches/src__rosbag2_transport__player__cpp.patch.
+---
+ .../src/rosbag2_transport/player.cpp          | 22 ++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/rosbag2_transport/src/rosbag2_transport/player.cpp b/rosbag2_transport/src/rosbag2_transport/player.cpp
+index 52bf1022624b0116ef5d7bd7978e683399fb1e51..6a22152e3b4e2c64e8b3f5cdc0041819a9234f5b 100644
+--- a/rosbag2_transport/src/rosbag2_transport/player.cpp
++++ b/rosbag2_transport/src/rosbag2_transport/player.cpp
+@@ -368,6 +368,8 @@ private:
+   rclcpp::Service<rosbag2_interfaces::srv::Burst>::SharedPtr srv_burst_;
+   rclcpp::Service<rosbag2_interfaces::srv::Seek>::SharedPtr srv_seek_;
+   rclcpp::Service<rosbag2_interfaces::srv::Stop>::SharedPtr srv_stop_;
++  // One-shot timer that performs the stop requested via srv_stop_ (see there).
++  std::shared_ptr<rclcpp::TimerBase> deferred_stop_timer_;
+ 
+   rclcpp::Publisher<rosbag2_interfaces::msg::ReadSplitEvent>::SharedPtr split_event_pub_;
+ 
+@@ -1110,6 +1112,10 @@ void PlayerImpl::play_messages_from_queue()
+           break;
+         }
+       }
++      if (is_paused() && !play_next_.load()) {
++        main_play_loop_lk.lock();
++        continue;
++      }
+     }
+ 
+     main_play_loop_lk.lock();
+@@ -1715,7 +1721,21 @@ void PlayerImpl::create_control_services()
+       rosbag2_interfaces::srv::Stop::Request::ConstSharedPtr,
+       rosbag2_interfaces::srv::Stop::Response::SharedPtr)
+     {
+-      owner_->stop();
++      // Don't stop synchronously from inside the service callback: stop()
++      // blocks until the playback thread has exited, at which point
++      // Player::play() returns in the calling thread and `ros2 bag play`
++      // starts tearing the node down -- racing the executor, which only
++      // sends this response after the callback returns. Under some RMWs
++      // (observed with rmw_fastrtps_cpp on macOS) the response was lost
++      // and the client blocked forever. Perform the stop from a one-shot
++      // timer on the next executor iteration, i.e. after the response has
++      // been sent.
++      deferred_stop_timer_ = owner_->create_wall_timer(
++        std::chrono::milliseconds(1),
++        [this]() {
++          deferred_stop_timer_->cancel();
++          owner_->stop();
++        });
+     });
+ }
+ 

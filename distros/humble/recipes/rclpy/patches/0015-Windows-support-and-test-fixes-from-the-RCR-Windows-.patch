@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:32 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ rclpy/rclpy/impl/implementation_singleton.py | 14 +++++++++-----
+ rclpy/src/rclpy/signal_handler.cpp           |  5 +++--
+ 2 files changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/rclpy/rclpy/impl/implementation_singleton.py b/rclpy/rclpy/impl/implementation_singleton.py
+index 8ee3101df54847561a2e50d80b84bac596566e70..2120ded6dafca8cd65e4aa9ce91c266e7ed98fac 100644
+--- a/rclpy/rclpy/impl/implementation_singleton.py
++++ b/rclpy/rclpy/impl/implementation_singleton.py
+@@ -32,9 +32,13 @@ import os
+ from rpyutils import import_c_library
+ package = 'rclpy'
+ 
+-_original_dlopen_flags = sys.getdlopenflags()
+-try:
+-    sys.setdlopenflags(os.RTLD_GLOBAL | os.RTLD_LAZY)
++if hasattr(sys, 'getdlopenflags'):
++    _original_dlopen_flags = sys.getdlopenflags()
++    try:
++        sys.setdlopenflags(os.RTLD_GLOBAL | os.RTLD_LAZY)
++        rclpy_implementation = import_c_library('._rclpy_pybind11', package)
++    finally:
++        sys.setdlopenflags(_original_dlopen_flags)
++else:
++    # Windows has no dlopen flags; DLLs are always resolved individually.
+     rclpy_implementation = import_c_library('._rclpy_pybind11', package)
+-finally:
+-    sys.setdlopenflags(_original_dlopen_flags)
+diff --git a/rclpy/src/rclpy/signal_handler.cpp b/rclpy/src/rclpy/signal_handler.cpp
+index 809196fda988e0513bb5f2b8c50bb4a284956292..c2f4a90dd0cbf5080916a57954069434b28c8e56 100644
+--- a/rclpy/src/rclpy/signal_handler.cpp
++++ b/rclpy/src/rclpy/signal_handler.cpp
+@@ -180,7 +180,7 @@ CleanupdeferredSignalHandler cleanup_deferred_signal_handler;
+ 
+ }  // namespace
+ 
+-#if __APPLE__ || _POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE
++#if !defined(_WIN32) && (__APPLE__ || _POSIX_C_SOURCE >= 1 || _XOPEN_SOURCE || _POSIX_SOURCE)
+ 
+ #define SIGNAL_HANDLER_T struct sigaction
+ 
+@@ -246,7 +246,8 @@ install_signal_handler(int signum, SIGNAL_HANDLER_T handler)
+ #else
+ 
+ #ifdef _WIN32
+-#define SIGNAL_HANDLER_T _crt_signal_t
++// MinGW-w64 does not provide MSVC's _crt_signal_t typedef.
++using SIGNAL_HANDLER_T = void (*)(int);
+ #else
+ #define SIGNAL_HANDLER_T sig_t
+ #endif  // _WIN32

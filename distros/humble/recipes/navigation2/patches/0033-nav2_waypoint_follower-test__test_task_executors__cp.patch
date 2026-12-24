@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: nav2_waypoint_follower: test__test_task_executors__cpp.patch
+
+Imported from modules/nav2_waypoint_follower/1.5.2-2.rcr.0/patches/test__test_task_executors__cpp.patch.
+---
+ nav2_waypoint_follower/test/test_task_executors.cpp | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/nav2_waypoint_follower/test/test_task_executors.cpp b/nav2_waypoint_follower/test/test_task_executors.cpp
+index d2864e3f5e073193e4021ba696bf923957383bd6..67ccac981dcce73fab16810b6a2973cbc9822dfe 100644
+--- a/nav2_waypoint_follower/test/test_task_executors.cpp
++++ b/nav2_waypoint_follower/test/test_task_executors.cpp
+@@ -113,7 +113,7 @@ TEST(WaypointFollowerTest, PhotoAtWaypoint)
+   rclcpp::executors::SingleThreadedExecutor executor;
+   std::condition_variable cv;
+   std::mutex mtx;
+-  std::unique_lock<std::mutex> lck(mtx, std::defer_lock);
++  std::unique_lock<std::mutex> lck(mtx);
+   bool data_published = false;
+   auto publish_message =
+     [&]() -> void
+@@ -133,10 +133,11 @@ TEST(WaypointFollowerTest, PhotoAtWaypoint)
+       }
+       pub->publish(std::move(msg));
+       executor.spin_some();
+-      lck.lock();
+-      data_published = true;
++      {
++        std::lock_guard<std::mutex> lock(mtx);
++        data_published = true;
++      }
+       cv.notify_one();
+-      lck.unlock();
+     };
+ 
+   std::unique_ptr<nav2_waypoint_follower::PhotoAtWaypoint> paw(
+@@ -150,7 +151,7 @@ TEST(WaypointFollowerTest, PhotoAtWaypoint)
+   EXPECT_FALSE(paw->processAtWaypoint(pose, 0));
+ 
+   std::thread t1(publish_message);
+-  cv.wait(lck);
++  cv.wait(lck, [&]() { return data_published; });
+   // has image now, since we force waiting until image is published
+   EXPECT_TRUE(paw->processAtWaypoint(pose, 0));
+   t1.join();

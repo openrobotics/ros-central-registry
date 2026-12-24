@@ -1,0 +1,94 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
+load("@cmake_configure_file//:cmake_configure_file.bzl", "cmake_configure_file")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+
+package(
+    default_applicable_licenses = [":license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "license",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "LICENSE_apache_2_0",
+)
+
+filegroup(
+    name = "_test_data_0",
+    srcs = ["resources/external_control.urscript"],
+)
+
+cmake_configure_file(
+    name = "compile_options_h",
+    src = "src/compile_options.h.in",
+    out = "include/ur_client_library/compile_options.h",
+    defines = ["PRIMARY_CLIENT_STRICT_PARSING_=0"],
+)
+
+HEADERS = glob(
+    [
+        "include/**/*.h",
+        "3rdparty/**/*.h",
+        "3rdparty/**/*.hpp",
+    ],
+    allow_empty = True,
+) + [":compile_options_h"]
+
+cc_library(
+    name = "urcl_library",
+    srcs = glob(["src/**/*.cpp"]),
+    hdrs = HEADERS,
+    includes = [
+        "3rdparty",
+        "include",
+    ],
+    linkopts = ["-lpthread"],
+)
+
+cc_shared_library(
+    name = "urcl",
+    exports_filter = ["//:__subpackages__"],
+    deps = [":urcl_library"],
+)
+
+ament_index(
+    name = "ament_runtime",
+    data = ["resources/external_control.urscript"],
+    executables = [
+        "scripts/start_ursim.sh",
+        "scripts/tool_communication.py",
+    ],
+    libraries = [":urcl"],
+    package_xml = "package.xml",
+)
+
+ament_package(
+    name = "ament_package",
+    build_type = "cmake",
+    env_hooks = [
+        "hook/ament_prefix_path.dsv",
+        "hook/ros_package_path.dsv",
+    ],
+    headers = glob(["include/**"]),
+    include_prefix = "",
+    package_xml = "package.xml",
+    deps = [
+        ":ament_runtime",
+        "@ament_cmake//:ament_package",
+    ],
+)

@@ -53,7 +53,10 @@ SOURCES = {
     "debian-trixie": struct(format = "deb", release = "1trixie", base_depends = ["libc6"], python = "3.13"),
     "fedora-44": struct(format = "rpm", release = "1.fc44", base_depends = ["glibc"], python = "3.14"),
     "fedora-45": struct(format = "rpm", release = "1.fc45", base_depends = ["glibc"], python = "3.15"),
+    "rhel-9": struct(format = "rpm", release = "1.el9", base_depends = ["glibc"], python = "3.9"),
     "rhel-10": struct(format = "rpm", release = "1.el10", base_depends = ["glibc"], python = "3.12"),
+    "ubuntu-jammy": struct(format = "deb", release = "1jammy", base_depends = ["libc6"], python = "3.10"),
+    "ubuntu-noble": struct(format = "deb", release = "1noble", base_depends = ["libc6"], python = "3.12"),
     "ubuntu-resolute": struct(format = "deb", release = "1resolute", base_depends = ["libc6"], python = "3.14"),
 }
 
@@ -62,8 +65,8 @@ _OS_SOURCES = [s for s in SOURCES if s != "bcr"]
 # Sources with a base root filesystem, which tests run inside and images start
 # from: a published tarball (`rootfs` in <source>.yaml), which becomes an
 # image's first layer, or a registry image (`base_image`), which images build on.
-TARBALL_BASE_SOURCES = ["ubuntu-resolute"]
-IMAGE_BASE_SOURCES = ["bcr", "debian-trixie", "fedora-44", "fedora-45", "rhel-10"]
+TARBALL_BASE_SOURCES = ["ubuntu-jammy", "ubuntu-noble", "ubuntu-resolute"]
+IMAGE_BASE_SOURCES = ["bcr", "debian-trixie", "fedora-44", "fedora-45", "rhel-9", "rhel-10"]
 ROOTFS_SOURCES = TARBALL_BASE_SOURCES + IMAGE_BASE_SOURCES
 
 _ARCH = {
@@ -827,6 +830,8 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = None, tag = 
             name + "_setup_layer",
         ],
         env = {"ROS_DISTRO": prefix.rsplit("/", 1)[-1]} if prefix else select({
+            Label("//packaging:prefix_humble"): {"ROS_DISTRO": "humble"},
+            Label("//packaging:prefix_jazzy"): {"ROS_DISTRO": "jazzy"},
             Label("//packaging:prefix_rolling"): {"ROS_DISTRO": "rolling"},
             "//conditions:default": {"ROS_DISTRO": "lyrical"},
         }),

@@ -1,0 +1,1333 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package", "register_ament_files")
+load("@ament_cmake_ros_core//:defs.bzl", "ros_local_defines")
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+load("@launch_ros//:defs.bzl", "launch_ros_binary")
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rosdep//cc:defs.bzl", "cc_public_headers", "collect_transitive_dynamic_deps")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = ["@rules_license//licenses/spdx:BSD-3-Clause"],
+    license_text = "LICENSE",
+)
+
+DEPENDENCIES = {
+    "@geometry_msgs//:cc_shared": "@geometry_msgs//:cc",
+    "@mrpt_gui//:mrpt_gui": "@mrpt_gui//:mrpt_gui_library",
+    "@mrpt_gui//:mrpt_nanogui": "@mrpt_gui//:mrpt_nanogui_library",
+    "@mrpt_imgui//:mrpt_imgui": "@mrpt_imgui//:mrpt_imgui_library",
+    "@mrpt_imgui_vendor//:mrpt_imgui_vendor": "@mrpt_imgui_vendor//:mrpt_imgui_vendor_library",
+    "@mrpt_libros_bridge//:mrpt_libros_bridge": "@mrpt_libros_bridge//:mrpt_libros_bridge_library",
+    "@mrpt_maps//:mrpt_maps": "@mrpt_maps//:mrpt_maps_library",
+    "@mrpt_tfest//:mrpt_tfest": "@mrpt_tfest//:mrpt_tfest_library",
+    "@mrpt_topography//:mrpt_topography": "@mrpt_topography//:mrpt_topography_library",
+    "@nav_msgs//:cc_shared": "@nav_msgs//:cc",
+    "@rosdep-libconsole-bridge-dev//:console_bridge": "@rosdep-libconsole-bridge-dev//:console_bridge_library",
+    "@rosdep-libglfw3-dev//:glfw": "@rosdep-libglfw3-dev//:glfw_library",
+    "@rosdep-wxwidgets//:glu": "@rosdep-wxwidgets//:glu_library",
+    "@rosdep-liborocos-kdl-dev//:orocos-kdl": "@rosdep-liborocos-kdl-dev//:orocos-kdl_library",
+    "@rosdep-protobuf-dev//:protobuf": "@rosdep-protobuf-dev//:protobuf_library",
+    "@rosdep-tbb//:tbb": "@rosdep-tbb//:tbb_library",
+    "@rosdep-tinyxml2//:tinyxml2": "@rosdep-tinyxml2//:tinyxml2_library",
+    "@rosdep-yaml-cpp//:yaml-cpp": "@rosdep-yaml-cpp//:yaml-cpp_library",
+    "@rosdep-zlib//:zlib": "@rosdep-zlib//:zlib_library",
+    "@rosdep-python3-zmq//:zmq": "@rosdep-python3-zmq//:zmq_library",
+    "@rosgraph_msgs//:cc_shared": "@rosgraph_msgs//:cc",
+    "@sensor_msgs//:cc_shared": "@sensor_msgs//:cc",
+    "@std_msgs//:cc_shared": "@std_msgs//:cc",
+    "@stereo_msgs//:cc_shared": "@stereo_msgs//:cc",
+    "@tf2//:tf2": "@tf2//:tf2_library",
+    "@tf2_geometry_msgs//:tf2_geometry_msgs": "@tf2_geometry_msgs//:tf2_geometry_msgs_library",
+    "@tf2_msgs//:cc_shared": "@tf2_msgs//:cc",
+    "@visualization_msgs//:cc_shared": "@visualization_msgs//:cc",
+}
+
+CC_DEPS = [
+    "@rosdep-cli11//:cli11",
+    "@rosdep-cppzmq//:cppzmq",
+    "@rosdep-opengl//:opengl_headers",
+    "@rosdep-eigen//:eigen",
+    "@rosdep-pybind11-dev//:pybind11",
+    "@rules_python//python/cc:current_py_cc_headers",
+]
+
+MVSIM_PROTO_FILES = [
+    "modules/msgs/proto/AdvertiseServiceRequest.proto",
+    "modules/msgs/proto/AdvertiseTopicRequest.proto",
+    "modules/msgs/proto/CallService.proto",
+    "modules/msgs/proto/GenericAnswer.proto",
+    "modules/msgs/proto/GenericObservation.proto",
+    "modules/msgs/proto/GetServiceInfoAnswer.proto",
+    "modules/msgs/proto/GetServiceInfoRequest.proto",
+    "modules/msgs/proto/ListNodesAnswer.proto",
+    "modules/msgs/proto/ListNodesRequest.proto",
+    "modules/msgs/proto/ListTopicsAnswer.proto",
+    "modules/msgs/proto/ListTopicsRequest.proto",
+    "modules/msgs/proto/ObservationLidar2D.proto",
+    "modules/msgs/proto/Pose.proto",
+    "modules/msgs/proto/RegisterNodeAnswer.proto",
+    "modules/msgs/proto/RegisterNodeRequest.proto",
+    "modules/msgs/proto/RuntimeObject.proto",
+    "modules/msgs/proto/SrvGetAllPoses.proto",
+    "modules/msgs/proto/SrvGetAllPosesAnswer.proto",
+    "modules/msgs/proto/SrvGetLightState.proto",
+    "modules/msgs/proto/SrvGetLightStateAnswer.proto",
+    "modules/msgs/proto/SrvGetPose.proto",
+    "modules/msgs/proto/SrvGetPoseAnswer.proto",
+    "modules/msgs/proto/SrvGetVideoRecordingStatus.proto",
+    "modules/msgs/proto/SrvGetVideoRecordingStatusAnswer.proto",
+    "modules/msgs/proto/SrvInsertEntities.proto",
+    "modules/msgs/proto/SrvInsertEntitiesAnswer.proto",
+    "modules/msgs/proto/SrvRemoveEntities.proto",
+    "modules/msgs/proto/SrvRemoveEntitiesAnswer.proto",
+    "modules/msgs/proto/SrvRemoveObjects.proto",
+    "modules/msgs/proto/SrvRemoveObjectsAnswer.proto",
+    "modules/msgs/proto/SrvSetControllerTwist.proto",
+    "modules/msgs/proto/SrvSetControllerTwistAnswer.proto",
+    "modules/msgs/proto/SrvSetLightState.proto",
+    "modules/msgs/proto/SrvSetLightStateAnswer.proto",
+    "modules/msgs/proto/SrvSetPose.proto",
+    "modules/msgs/proto/SrvSetPoseAnswer.proto",
+    "modules/msgs/proto/SrvSetPoseTwist.proto",
+    "modules/msgs/proto/SrvShutdown.proto",
+    "modules/msgs/proto/SrvShutdownAnswer.proto",
+    "modules/msgs/proto/SrvSpawnObjects.proto",
+    "modules/msgs/proto/SrvSpawnObjectsAnswer.proto",
+    "modules/msgs/proto/SrvStartVideoRecording.proto",
+    "modules/msgs/proto/SrvStartVideoRecordingAnswer.proto",
+    "modules/msgs/proto/SrvStopVideoRecording.proto",
+    "modules/msgs/proto/SrvStopVideoRecordingAnswer.proto",
+    "modules/msgs/proto/SubscribeAnswer.proto",
+    "modules/msgs/proto/SubscribeRequest.proto",
+    "modules/msgs/proto/TimeStampedPose.proto",
+    "modules/msgs/proto/TopicInfo.proto",
+    "modules/msgs/proto/Twist.proto",
+    "modules/msgs/proto/UnregisterNodeRequest.proto",
+]
+
+proto_library(
+    name = "mvsim_msgs_proto",
+    srcs = MVSIM_PROTO_FILES,
+    strip_import_prefix = "modules/msgs/proto",
+)
+
+cc_proto_library(
+    name = "mvsim_msgs_cc_proto",
+    deps = [":mvsim_msgs_proto"],
+)
+
+cc_public_headers(
+    name = "mvsim_msgs_cc_proto_headers",
+    extensions = [".h"],
+    deps = [":mvsim_msgs_cc_proto"],
+)
+
+genrule(
+    name = "mvsim_msgs_proto_hdrs_gen",
+    srcs = [":mvsim_msgs_cc_proto_headers"],
+    outs = [
+        "_gen/include/mvsim/mvsim-msgs/" + f.rsplit("/", 1)[-1][:-len(".proto")] + ".pb.h"
+        for f in MVSIM_PROTO_FILES
+    ],
+    cmd = "mkdir -p $(RULEDIR)/_gen/include/mvsim/mvsim-msgs && for f in $(SRCS); do install -m 644 $$f $(RULEDIR)/_gen/include/mvsim/mvsim-msgs/$$(basename $$f); done",
+)
+
+cc_library(
+    name = "mvsim_msgs_proto_hdrs",
+    hdrs = [":mvsim_msgs_proto_hdrs_gen"],
+    includes = ["_gen/include"],
+)
+
+genrule(
+    name = "gen_mvsim_protos_py",
+    srcs = [
+        "modules/msgs/proto/AdvertiseServiceRequest.proto",
+        "modules/msgs/proto/AdvertiseTopicRequest.proto",
+        "modules/msgs/proto/CallService.proto",
+        "modules/msgs/proto/GenericAnswer.proto",
+        "modules/msgs/proto/GenericObservation.proto",
+        "modules/msgs/proto/GetServiceInfoAnswer.proto",
+        "modules/msgs/proto/GetServiceInfoRequest.proto",
+        "modules/msgs/proto/ListNodesAnswer.proto",
+        "modules/msgs/proto/ListNodesRequest.proto",
+        "modules/msgs/proto/ListTopicsAnswer.proto",
+        "modules/msgs/proto/ListTopicsRequest.proto",
+        "modules/msgs/proto/ObservationLidar2D.proto",
+        "modules/msgs/proto/Pose.proto",
+        "modules/msgs/proto/RegisterNodeAnswer.proto",
+        "modules/msgs/proto/RegisterNodeRequest.proto",
+        "modules/msgs/proto/RuntimeObject.proto",
+        "modules/msgs/proto/SrvGetAllPoses.proto",
+        "modules/msgs/proto/SrvGetAllPosesAnswer.proto",
+        "modules/msgs/proto/SrvGetLightState.proto",
+        "modules/msgs/proto/SrvGetLightStateAnswer.proto",
+        "modules/msgs/proto/SrvGetPose.proto",
+        "modules/msgs/proto/SrvGetPoseAnswer.proto",
+        "modules/msgs/proto/SrvGetVideoRecordingStatus.proto",
+        "modules/msgs/proto/SrvGetVideoRecordingStatusAnswer.proto",
+        "modules/msgs/proto/SrvInsertEntities.proto",
+        "modules/msgs/proto/SrvInsertEntitiesAnswer.proto",
+        "modules/msgs/proto/SrvRemoveEntities.proto",
+        "modules/msgs/proto/SrvRemoveEntitiesAnswer.proto",
+        "modules/msgs/proto/SrvRemoveObjects.proto",
+        "modules/msgs/proto/SrvRemoveObjectsAnswer.proto",
+        "modules/msgs/proto/SrvSetControllerTwist.proto",
+        "modules/msgs/proto/SrvSetControllerTwistAnswer.proto",
+        "modules/msgs/proto/SrvSetLightState.proto",
+        "modules/msgs/proto/SrvSetLightStateAnswer.proto",
+        "modules/msgs/proto/SrvSetPose.proto",
+        "modules/msgs/proto/SrvSetPoseAnswer.proto",
+        "modules/msgs/proto/SrvSetPoseTwist.proto",
+        "modules/msgs/proto/SrvShutdown.proto",
+        "modules/msgs/proto/SrvShutdownAnswer.proto",
+        "modules/msgs/proto/SrvSpawnObjects.proto",
+        "modules/msgs/proto/SrvSpawnObjectsAnswer.proto",
+        "modules/msgs/proto/SrvStartVideoRecording.proto",
+        "modules/msgs/proto/SrvStartVideoRecordingAnswer.proto",
+        "modules/msgs/proto/SrvStopVideoRecording.proto",
+        "modules/msgs/proto/SrvStopVideoRecordingAnswer.proto",
+        "modules/msgs/proto/SubscribeAnswer.proto",
+        "modules/msgs/proto/SubscribeRequest.proto",
+        "modules/msgs/proto/TimeStampedPose.proto",
+        "modules/msgs/proto/TopicInfo.proto",
+        "modules/msgs/proto/Twist.proto",
+        "modules/msgs/proto/UnregisterNodeRequest.proto",
+    ],
+    outs = [
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/AdvertiseServiceRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/AdvertiseTopicRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/CallService_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GenericAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GenericObservation_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GetServiceInfoAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GetServiceInfoRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListNodesAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListNodesRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListTopicsAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListTopicsRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ObservationLidar2D_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/Pose_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/RegisterNodeAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/RegisterNodeRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/RuntimeObject_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetAllPoses_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetAllPosesAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetLightState_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetLightStateAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetPose_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetPoseAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetVideoRecordingStatus_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetVideoRecordingStatusAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvInsertEntities_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvInsertEntitiesAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvRemoveEntities_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvRemoveEntitiesAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvRemoveObjects_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvRemoveObjectsAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetControllerTwist_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetControllerTwistAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetLightState_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetLightStateAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetPose_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetPoseAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetPoseTwist_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvShutdown_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvShutdownAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSpawnObjects_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSpawnObjectsAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvStartVideoRecording_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvStartVideoRecordingAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvStopVideoRecording_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvStopVideoRecordingAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SubscribeAnswer_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SubscribeRequest_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/TimeStampedPose_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/TopicInfo_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/Twist_pb2.py",
+        "_gen/local/lib/python3.X/dist-packages/mvsim_msgs/UnregisterNodeRequest_pb2.py",
+    ],
+    cmd = "mkdir -p $(RULEDIR)/_gen/local/lib/python3.X/dist-packages/mvsim_msgs && $(location @protobuf//:protoc) --python_out=$(RULEDIR)/_gen/local/lib/python3.X/dist-packages/mvsim_msgs -Iexternal/mvsim+/modules/msgs/proto $(SRCS)",
+    tools = ["@protobuf//:protoc"],
+)
+
+expand_template(
+    name = "mvsim_version_h",
+    out = "_gen/include/mvsim/mvsim_version.h",
+    substitutions = {
+        "@MVSIM_MAJOR_VERSION@": "2",
+        "@MVSIM_MINOR_VERSION@": "3",
+        "@MVSIM_PATCH_VERSION@": "1",
+    },
+    template = "cmake/mvsim_version.h.in",
+)
+
+ALL_HEADERS = glob(
+    [
+        "externals/box2d/**/*.h",
+        "externals/rapidxml/**/*.hpp",
+        "externals/rapidxml/**/*.h",
+        "modules/comms/include/**/*.h",
+        "modules/comms/include/**/*.hpp",
+        "modules/msgs/include/**/*.h",
+        "modules/raytracer/include/**/*.h",
+        "modules/simulator/include/**/*.h",
+        "modules/simulator/include/**/*.hpp",
+        "mvsim-cli/**/*.h",
+        "mvsim-dataset-gen/**/*.h",
+        "mvsim-pid-tuner/**/*.h",
+        "mvsim_node_src/include/**/*.h",
+    ],
+    allow_empty = True,
+) + [":mvsim_version_h"]
+
+cc_library(
+    name = "box2d_library",
+    srcs = [
+        "externals/box2d/src/collision/b2_broad_phase.cpp",
+        "externals/box2d/src/collision/b2_chain_shape.cpp",
+        "externals/box2d/src/collision/b2_circle_shape.cpp",
+        "externals/box2d/src/collision/b2_collide_circle.cpp",
+        "externals/box2d/src/collision/b2_collide_edge.cpp",
+        "externals/box2d/src/collision/b2_collide_polygon.cpp",
+        "externals/box2d/src/collision/b2_collision.cpp",
+        "externals/box2d/src/collision/b2_distance.cpp",
+        "externals/box2d/src/collision/b2_dynamic_tree.cpp",
+        "externals/box2d/src/collision/b2_edge_shape.cpp",
+        "externals/box2d/src/collision/b2_polygon_shape.cpp",
+        "externals/box2d/src/collision/b2_time_of_impact.cpp",
+        "externals/box2d/src/common/b2_block_allocator.cpp",
+        "externals/box2d/src/common/b2_draw.cpp",
+        "externals/box2d/src/common/b2_math.cpp",
+        "externals/box2d/src/common/b2_settings.cpp",
+        "externals/box2d/src/common/b2_stack_allocator.cpp",
+        "externals/box2d/src/common/b2_timer.cpp",
+        "externals/box2d/src/dynamics/b2_body.cpp",
+        "externals/box2d/src/dynamics/b2_chain_circle_contact.cpp",
+        "externals/box2d/src/dynamics/b2_chain_polygon_contact.cpp",
+        "externals/box2d/src/dynamics/b2_circle_contact.cpp",
+        "externals/box2d/src/dynamics/b2_contact.cpp",
+        "externals/box2d/src/dynamics/b2_contact_manager.cpp",
+        "externals/box2d/src/dynamics/b2_contact_solver.cpp",
+        "externals/box2d/src/dynamics/b2_distance_joint.cpp",
+        "externals/box2d/src/dynamics/b2_edge_circle_contact.cpp",
+        "externals/box2d/src/dynamics/b2_edge_polygon_contact.cpp",
+        "externals/box2d/src/dynamics/b2_fixture.cpp",
+        "externals/box2d/src/dynamics/b2_friction_joint.cpp",
+        "externals/box2d/src/dynamics/b2_gear_joint.cpp",
+        "externals/box2d/src/dynamics/b2_island.cpp",
+        "externals/box2d/src/dynamics/b2_joint.cpp",
+        "externals/box2d/src/dynamics/b2_motor_joint.cpp",
+        "externals/box2d/src/dynamics/b2_mouse_joint.cpp",
+        "externals/box2d/src/dynamics/b2_polygon_circle_contact.cpp",
+        "externals/box2d/src/dynamics/b2_polygon_contact.cpp",
+        "externals/box2d/src/dynamics/b2_prismatic_joint.cpp",
+        "externals/box2d/src/dynamics/b2_pulley_joint.cpp",
+        "externals/box2d/src/dynamics/b2_revolute_joint.cpp",
+        "externals/box2d/src/dynamics/b2_weld_joint.cpp",
+        "externals/box2d/src/dynamics/b2_wheel_joint.cpp",
+        "externals/box2d/src/dynamics/b2_world.cpp",
+        "externals/box2d/src/dynamics/b2_world_callbacks.cpp",
+        "externals/box2d/src/rope/b2_rope.cpp",
+    ],
+    hdrs = ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + CC_DEPS,
+)
+
+genrule(
+    name = "static_box2d_a",
+    srcs = [":box2d_library"],
+    outs = ["libbox2d.a"],
+    cmd = "for f in $(SRCS); do case $$f in *.a) cp $$f $@; exit 0;; esac; done; ar rcs $@",
+)
+
+cc_library(
+    name = "mvsim-msgs_library",
+    hdrs = ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":mvsim_msgs_cc_proto",
+        ":mvsim_msgs_proto_hdrs",
+    ],
+)
+
+cc_shared_library(
+    name = "mvsim-msgs",
+    dynamic_deps = DEPENDENCIES.keys(),
+    deps = [":mvsim-msgs_library"],
+)
+
+cc_library(
+    name = "mvsim-comms_library",
+    srcs = glob(
+        [
+            "modules/comms/src/**/*.cpp",
+            "modules/comms/src/**/*.h",
+            "modules/comms/src/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [":mvsim-msgs_library"],
+)
+
+cc_shared_library(
+    name = "mvsim-comms",
+    dynamic_deps = DEPENDENCIES.keys(),
+    deps = [":mvsim-comms_library"],
+)
+
+cc_library(
+    name = "mvsim-raytracer_library",
+    srcs = glob(
+        [
+            "modules/raytracer/src/**/*.cpp",
+            "modules/raytracer/src/**/*.h",
+            "modules/raytracer/src/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS,
+)
+
+cc_shared_library(
+    name = "mvsim-raytracer",
+    dynamic_deps = DEPENDENCIES.keys(),
+    deps = [":mvsim-raytracer_library"],
+)
+
+cc_library(
+    name = "mvsim-simulator_library",
+    srcs = glob(
+        [
+            "modules/simulator/src/**/*.cpp",
+            "modules/simulator/src/**/*.h",
+            "modules/simulator/src/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":box2d_library",
+        ":mvsim-comms_library",
+        ":mvsim-msgs_library",
+    ],
+)
+
+cc_shared_library(
+    name = "mvsim-simulator",
+    dynamic_deps = DEPENDENCIES.keys(),
+    deps = [":mvsim-simulator_library"],
+)
+
+cc_library(
+    name = "pymvsim_comms_library",
+    srcs = [
+        "modules/comms/python/generated-sources-pybind/mvsim/Comms/Client.cpp",
+        "modules/comms/python/generated-sources-pybind/mvsim/Comms/common.cpp",
+        "modules/comms/python/generated-sources-pybind/pymvsim_comms.cpp",
+        "modules/comms/python/generated-sources-pybind/std/exception.cpp",
+        "modules/comms/python/generated-sources-pybind/std/stdexcept.cpp",
+    ],
+    hdrs = ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+        "PYBIND11_MAJOR_VERSION=3",
+        "PYBIND11_MINOR_VERSION=0",
+        "PYBIND11_PATCH_VERSION=1",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":mvsim-comms_library",
+        ":mvsim-msgs_library",
+    ],
+)
+
+cc_shared_library(
+    name = "pymvsim_comms",
+    dynamic_deps = DEPENDENCIES.keys(),
+    deps = [":pymvsim_comms_library"],
+)
+
+collect_transitive_dynamic_deps(
+    name = "transitive_dynamic_deps",
+    dynamic_deps = DEPENDENCIES.keys(),
+)
+
+cc_binary(
+    name = "mvsim",
+    srcs = glob(
+        [
+            "mvsim-cli/**/*.cpp",
+            "mvsim-cli/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":box2d_library",
+        ":mvsim-comms_library",
+        ":mvsim-msgs_library",
+        ":mvsim-simulator_library",
+    ],
+)
+
+cc_binary(
+    name = "_bin/mvsim-dataset-gen",
+    srcs = glob(
+        [
+            "mvsim-dataset-gen/**/*.cpp",
+            "mvsim-dataset-gen/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_TBB",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":box2d_library",
+        ":mvsim-comms_library",
+        ":mvsim-msgs_library",
+        ":mvsim-raytracer_library",
+        ":mvsim-simulator_library",
+    ],
+)
+
+cc_binary(
+    name = "_bin/mvsim-pid-tuner",
+    srcs = glob(
+        [
+            "mvsim-pid-tuner/**/*.cpp",
+            "mvsim-pid-tuner/**/*.h",
+            "mvsim-pid-tuner/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":box2d_library",
+        ":mvsim-comms_library",
+        ":mvsim-msgs_library",
+        ":mvsim-simulator_library",
+    ],
+)
+
+cc_binary(
+    name = "mvsim_node",
+    srcs = glob(
+        ["mvsim_node_src/**/*.cpp"],
+        allow_empty = True,
+        exclude = ["mvsim_node_src/mvsim_ros2_control.cpp"],
+    ) + ALL_HEADERS,
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    data = [":ament_index"],
+    dynamic_deps = [":transitive_dynamic_deps"],
+    includes = [
+        "_gen/include",
+        "_gen/include/mvsim",
+        "externals/box2d/include",
+        "externals/box2d/src",
+        "externals/rapidxml",
+        "modules/comms/include",
+        "modules/comms/src",
+        "modules/raytracer/include",
+        "modules/raytracer/src",
+        "modules/simulator/include",
+        "modules/simulator/src",
+        "mvsim_node_src/include",
+    ],
+    local_defines = ros_local_defines() + [
+        "MVSIM_HAS_PROTOBUF",
+        "MVSIM_HAS_ROS",
+        "MVSIM_HAS_TF2_GEOMETRY_MSGS_HPP",
+        "MVSIM_HAS_ZMQ",
+        "NDEBUG",
+        "PACKAGE_ROS_VERSION=2",
+        "_FILE_OFFSET_BITS=64",
+    ],
+    deps = DEPENDENCIES.values() + CC_DEPS + [
+        ":box2d_library",
+        ":mvsim-comms_library",
+        ":mvsim-msgs_library",
+        ":mvsim-simulator_library",
+    ],
+)
+
+pkg_files(
+    name = "pkg_files_extra_187",
+    srcs = [".circleci/clang_git_format/clang_git_format/__init__.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_comms",
+)
+
+pkg_files(
+    name = "pkg_files_shlib_188_pymvsim_comms",
+    srcs = [":pymvsim_comms"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "local/lib/python3.X/dist-packages/mvsim_comms",
+    renames = {":pymvsim_comms": "pymvsim_comms.so"},
+)
+
+pkg_files(
+    name = "pkg_files_extra_189",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/AdvertiseServiceRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_190",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/AdvertiseTopicRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_191",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/CallService_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_192",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GenericAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_193",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GenericObservation_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_194",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GetServiceInfoAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_195",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/GetServiceInfoRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_196",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListNodesAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_197",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListNodesRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_198",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListTopicsAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_199",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ListTopicsRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_200",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/ObservationLidar2D_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_201",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/Pose_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_202",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/RegisterNodeAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_203",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/RegisterNodeRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_204",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetPoseAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_205",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvGetPose_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_206",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetControllerTwistAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_207",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetControllerTwist_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_208",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetPoseAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_209",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetPoseTwist_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_210",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvSetPose_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_211",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvShutdownAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_212",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SrvShutdown_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_213",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SubscribeAnswer_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_214",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/SubscribeRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_215",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/TimeStampedPose_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_216",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/TopicInfo_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_217",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/Twist_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_218",
+    srcs = ["_gen/local/lib/python3.X/dist-packages/mvsim_msgs/UnregisterNodeRequest_pb2.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+pkg_files(
+    name = "pkg_files_extra_219",
+    srcs = ["modules/msgs/python/__init__.py"],
+    prefix = "local/lib/python3.X/dist-packages/mvsim_msgs",
+)
+
+ament_index(
+    name = "ament_index",
+    data = [
+        "definitions/README.md",
+        "definitions/ackermann.vehicle.xml",
+        "definitions/agricobiot2.vehicle.xml",
+        "definitions/camera.sensor.xml",
+        "definitions/gnss.sensor.xml",
+        "definitions/helios-32-FOV-26.sensor.xml",
+        "definitions/helios-32-FOV-31.sensor.xml",
+        "definitions/helios-32-FOV-70.sensor.xml",
+        "definitions/imu.sensor.xml",
+        "definitions/jackal.vehicle.xml",
+        "definitions/jackal-ellipse.vehicle.xml",
+        "definitions/lidar2d.sensor.xml",
+        "definitions/ouster-os1.sensor.xml",
+        "definitions/pickup.vehicle.xml",
+        "definitions/rgbd_camera.sensor.xml",
+        "definitions/rplidar-a2.sensor.xml",
+        "definitions/scania_truck.vehicle.xml",
+        "definitions/small_robot.vehicle.xml",
+        "definitions/trajectories/figure_eight.trajectory.xml",
+        "definitions/trajectories/point_to_point.trajectory.xml",
+        "definitions/trajectories/square_loop.trajectory.xml",
+        "definitions/turtlebot3_burger.vehicle.xml",
+        "definitions/velodyne-vlp16.sensor.xml",
+        "models/README.md",
+        "models/hokuyo_utm30.dae",
+        "models/jackal_description/README.md",
+        "models/jackal_description/jackal.dae",
+        "models/jackal_description/jackal-wheel.dae",
+        "models/jackal_description/meshes/accessory_fender.stl",
+        "models/jackal_description/meshes/ark_enclosure.stl",
+        "models/jackal_description/meshes/bridge-plate.stl",
+        "models/jackal_description/meshes/camera-beam.stl",
+        "models/jackal_description/meshes/camera-bracket.stl",
+        "models/jackal_description/meshes/hokuyo_ust10.stl",
+        "models/jackal_description/meshes/hokuyo_utm30.stl",
+        "models/jackal_description/meshes/jackal-base.stl",
+        "models/jackal_description/meshes/jackal-fender.stl",
+        "models/jackal_description/meshes/jackal-fenders.stl",
+        "models/jackal_description/meshes/jackal-wheel.stl",
+        "models/jackal_description/meshes/kinect_mount.stl",
+        "models/jackal_description/meshes/novatel-smart6.stl",
+        "models/jackal_description/meshes/novatel-smart7.stl",
+        "models/jackal_description/meshes/sick-lms1xx-inverted-bracket.stl",
+        "models/jackal_description/meshes/sick-lms1xx-upright-bracket.stl",
+        "models/jackal_description/meshes/stereo-camera-beam.stl",
+        "models/jackal_description/meshes/stereo-camera-bracket.stl",
+        "models/jackal_description/meshes/velodyne_tower.stl",
+        "models/jackal_description/meshes/wibotic_bumper.stl",
+        "models/pioneer3at/README.md",
+        "models/pioneer3at/chassis.dae",
+        "models/pioneer3at/wheel.dae",
+        "models/simple_camera.blend",
+        "models/simple_camera.dae",
+        "models/simple_imu.blend",
+        "models/simple_imu.dae",
+        "models/velodyne-vlp16.blend",
+        "models/velodyne-vlp16.dae",
+        "mvsim_tutorial/demo_1robot.launch.py",
+        "mvsim_tutorial/demo_1robot.rviz",
+        "mvsim_tutorial/demo_1robot.world.xml",
+        "mvsim_tutorial/demo_1robot_ros2.rviz",
+        "mvsim_tutorial/demo_2robots.launch.py",
+        "mvsim_tutorial/demo_2robots.world.xml",
+        "mvsim_tutorial/demo_2robots_r1.rviz",
+        "mvsim_tutorial/demo_2robots_r1_ros2.rviz",
+        "mvsim_tutorial/demo_2robots_r2.rviz",
+        "mvsim_tutorial/demo_2robots_r2_ros2.rviz",
+        "mvsim_tutorial/demo_articulated_vehicle.world.xml",
+        "mvsim_tutorial/demo_camera.rviz",
+        "mvsim_tutorial/demo_camera.world.xml",
+        "mvsim_tutorial/demo_dataset_gen.trajectory.tum",
+        "mvsim_tutorial/demo_dataset_gen.world.xml",
+        "mvsim_tutorial/demo_dataset_gen_2d.trajectory.txt",
+        "mvsim_tutorial/demo_dataset_gen_2d.world.xml",
+        "mvsim_tutorial/demo_depth_camera.launch.py",
+        "mvsim_tutorial/demo_depth_camera.rviz",
+        "mvsim_tutorial/demo_depth_camera.world.xml",
+        "mvsim_tutorial/demo_depth_camera_ros2.rviz",
+        "mvsim_tutorial/demo_elevation_map.launch.py",
+        "mvsim_tutorial/demo_elevation_map.world.xml",
+        "mvsim_tutorial/demo_friction_zones.world.xml",
+        "mvsim_tutorial/demo_greenhouse.launch.py",
+        "mvsim_tutorial/demo_greenhouse.world.xml",
+        "mvsim_tutorial/demo_greenhouse_ros2.rviz",
+        "mvsim_tutorial/demo_indoor_outdoor.launch.py",
+        "mvsim_tutorial/demo_indoor_outdoor.world.xml",
+        "mvsim_tutorial/demo_indoor_outdoor_ros2.rviz",
+        "mvsim_tutorial/demo_jackal.launch.py",
+        "mvsim_tutorial/demo_jackal.world.xml",
+        "mvsim_tutorial/demo_lidar_odometry_benchmark.trajectory.txt",
+        "mvsim_tutorial/demo_lidar_odometry_benchmark.world.xml",
+        "mvsim_tutorial/demo_logistics_center.world.xml",
+        "mvsim_tutorial/demo_many_robots.world.xml",
+        "mvsim_tutorial/demo_multistorey.world.xml",
+        "mvsim_tutorial/demo_outdoor.world.xml",
+        "mvsim_tutorial/demo_road_circuit1.launch.py",
+        "mvsim_tutorial/demo_road_circuit1.world.xml",
+        "mvsim_tutorial/demo_road_circuit1_ros2.rviz",
+        "mvsim_tutorial/demo_trajectory.world.xml",
+        "mvsim_tutorial/demo_trajectory_ackermann.world.xml",
+        "mvsim_tutorial/demo_turtlebot_world.launch.py",
+        "mvsim_tutorial/demo_turtlebot_world.world.xml",
+        "mvsim_tutorial/demo_turtlebot_world_ros2.rviz",
+        "mvsim_tutorial/demo_walls.world.xml",
+        "mvsim_tutorial/demo_warehouse.launch.py",
+        "mvsim_tutorial/demo_warehouse.world.xml",
+        "mvsim_tutorial/demo_warehouse_ros1.rviz",
+        "mvsim_tutorial/demo_warehouse_ros2.rviz",
+        "mvsim_tutorial/demo_world1.png",
+        "mvsim_tutorial/demo_world2.png",
+        "mvsim_tutorial/elevation_mesh1.png",
+        "mvsim_tutorial/elevation_mesh1_org.png",
+        "mvsim_tutorial/elevation_mesh2.png",
+        "mvsim_tutorial/generate_demo_lidar_odometry_benchmark.py",
+        "mvsim_tutorial/mvsim_ros2_params.yaml",
+        "mvsim_tutorial/mvsim_slam.rviz",
+        "mvsim_tutorial/mvsim_slam.world.xml",
+        "mvsim_tutorial/ros1_1robot.launch",
+        "mvsim_tutorial/ros1_2robots.launch",
+        "mvsim_tutorial/ros1_camera.launch",
+        "mvsim_tutorial/ros1_depth_camera.launch",
+        "mvsim_tutorial/ros1_greenhouse.launch",
+        "mvsim_tutorial/ros1_jackal.launch",
+        "mvsim_tutorial/ros1_turtlebot_world.launch",
+        "mvsim_tutorial/ros1_warehouse.launch",
+        "mvsim_tutorial/sensor_fusion_terrain.png",
+        "mvsim_tutorial/testWalls.dae",
+        "mvsim_tutorial/uma_campus.gridmap.gz",
+        "//launch:launch_files",
+    ],
+    libraries = [
+        ":mvsim-msgs",
+        ":mvsim-comms",
+        ":mvsim-raytracer",
+        ":mvsim-simulator",
+        ":static_box2d_a",
+    ],
+    package_xml = "package.xml",
+    sonames = {
+        "mvsim-comms": ["libmvsim-comms.so.1.5.0"],
+        "mvsim-msgs": ["libmvsim-msgs.so.1.5.0"],
+        "mvsim-raytracer": ["libmvsim-raytracer.so.1.5.0"],
+        "mvsim-simulator": ["libmvsim-simulator.so.1.5.0"],
+    },
+    deps = [
+        "@geometry_msgs//:ament_index",
+        "@mrpt_gui//:ament_index",
+        "@mrpt_libros_bridge//:ament_index",
+        "@mrpt_maps//:ament_index",
+        "@mrpt_tfest//:ament_index",
+        "@mrpt_topography//:ament_index",
+        "@nav_msgs//:ament_index",
+        "@ros2launch//:ament_index",
+        "@rosgraph_msgs//:ament_index",
+        "@sensor_msgs//:ament_index",
+        "@std_msgs//:ament_index",
+        "@stereo_msgs//:ament_index",
+        "@tf2_msgs//:ament_index",
+        "@visualization_msgs//:ament_index",
+    ],
+)
+
+ament_index(
+    name = "ament_runtime",
+    executables = [":mvsim_node"],
+    libraries = [
+        ":mvsim-msgs",
+        ":mvsim-comms",
+        ":mvsim-raytracer",
+        ":mvsim-simulator",
+        ":static_box2d_a",
+    ],
+    package_xml = "package.xml",
+    programs = [
+        ":mvsim",
+        ":_bin/mvsim-dataset-gen",
+        ":_bin/mvsim-pid-tuner",
+    ],
+    deps = [":ament_index"],
+)
+
+ament_package(
+    cmake_export_dependencies = False,
+    cmake_export_include_directories = False,
+    cmake_export_libraries = False,
+    cmake_export_targets = False,
+    headers = ALL_HEADERS,
+    headers_strip_prefixes = [
+        "externals/box2d/include",
+        "modules/comms/include",
+        "modules/msgs->mvsim/mvsim-msgs",
+        "modules/raytracer/include",
+        "modules/simulator/include",
+    ],
+    include_prefix = "",
+    install = [
+        ":pkg_files_extra_187",
+        ":pkg_files_shlib_188_pymvsim_comms",
+        ":pkg_files_extra_189",
+        ":pkg_files_extra_190",
+        ":pkg_files_extra_191",
+        ":pkg_files_extra_192",
+        ":pkg_files_extra_193",
+        ":pkg_files_extra_194",
+        ":pkg_files_extra_195",
+        ":pkg_files_extra_196",
+        ":pkg_files_extra_197",
+        ":pkg_files_extra_198",
+        ":pkg_files_extra_199",
+        ":pkg_files_extra_200",
+        ":pkg_files_extra_201",
+        ":pkg_files_extra_202",
+        ":pkg_files_extra_203",
+        ":pkg_files_extra_204",
+        ":pkg_files_extra_205",
+        ":pkg_files_extra_206",
+        ":pkg_files_extra_207",
+        ":pkg_files_extra_208",
+        ":pkg_files_extra_209",
+        ":pkg_files_extra_210",
+        ":pkg_files_extra_211",
+        ":pkg_files_extra_212",
+        ":pkg_files_extra_213",
+        ":pkg_files_extra_214",
+        ":pkg_files_extra_215",
+        ":pkg_files_extra_216",
+        ":pkg_files_extra_217",
+        ":pkg_files_extra_218",
+        ":pkg_files_extra_219",
+    ],
+    package_xml = "package.xml",
+    deps = [":ament_runtime"] + [":ament_index"] + [
+        "@ament_cmake//:ament_package",
+        "@ament_cmake_gmock//:ament_package",
+        "@ament_cmake_gtest//:ament_package",
+        "@ament_cmake_xmllint//:ament_package",
+        "@ament_lint_auto//:ament_package",
+        "@ament_lint_common//:ament_package",
+        "@geometry_msgs//:ament_package",
+        "@mrpt_gui//:ament_package",
+        "@mrpt_libros_bridge//:ament_package",
+        "@mrpt_maps//:ament_package",
+        "@mrpt_tfest//:ament_package",
+        "@mrpt_topography//:ament_package",
+        "@nav_msgs//:ament_package",
+        "@ros2launch//:ament_package",
+        "@ros_environment//:ament_package",
+        "@rosgraph_msgs//:ament_package",
+        "@sensor_msgs//:ament_package",
+        "@std_msgs//:ament_package",
+        "@stereo_msgs//:ament_package",
+        "@tf2//:ament_package",
+        "@tf2_geometry_msgs//:ament_package",
+        "@tf2_msgs//:ament_package",
+        "@visualization_msgs//:ament_package",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_1robot_launch_py",
+    src = "mvsim_tutorial/demo_1robot.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_2robots_launch_py",
+    src = "mvsim_tutorial/demo_2robots.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_depth_camera_launch_py",
+    src = "mvsim_tutorial/demo_depth_camera.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_elevation_map_launch_py",
+    src = "mvsim_tutorial/demo_elevation_map.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_greenhouse_launch_py",
+    src = "mvsim_tutorial/demo_greenhouse.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_indoor_outdoor_launch_py",
+    src = "mvsim_tutorial/demo_indoor_outdoor.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_jackal_launch_py",
+    src = "mvsim_tutorial/demo_jackal.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_road_circuit1_launch_py",
+    src = "mvsim_tutorial/demo_road_circuit1.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_turtlebot_world_launch_py",
+    src = "mvsim_tutorial/demo_turtlebot_world.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)
+
+launch_ros_binary(
+    name = "mvsim_tutorial_demo_warehouse_launch_py",
+    src = "mvsim_tutorial/demo_warehouse.launch.py",
+    deps = [
+        "//:mvsim_node",
+        "//launch:launch_world_launch",
+        "@rviz2",
+    ],
+)

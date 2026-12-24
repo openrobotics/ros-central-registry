@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:26 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ .../include/iceoryx_hoofs/platform/platform_correction.hpp | 6 +++++-
+ .../platform/win/include/iceoryx_hoofs/platform/time.hpp   | 7 ++++++-
+ .../platform/win/include/iceoryx_hoofs/platform/types.hpp  | 3 +++
+ iceoryx_hoofs/platform/win/source/time.cpp                 | 2 ++
+ 4 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/platform_correction.hpp b/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/platform_correction.hpp
+index 26423e413259527a5c6cfdf099de2fd5fa12f110..1c1c0abb3fa76b84d34254c5d38f2f8474542945 100644
+--- a/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/platform_correction.hpp
++++ b/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/platform_correction.hpp
+@@ -24,11 +24,15 @@
+ // Usage Instructions: This header has to be ALWAYS the last header which
+ // is included otherwise some windows header pops up and defines some macros
+ 
+-#ifndef __PRETTY_FUNCTION__
++// GCC-compatible compilers (e.g. MinGW clang) provide __PRETTY_FUNCTION__
++// as a builtin rather than a macro; only MSVC needs it mapped.
++#if defined(_MSC_VER) && !defined(__PRETTY_FUNCTION__)
+ #define __PRETTY_FUNCTION__ __FUNCSIG__
+ #endif
+ 
++#if defined(_MSC_VER)
+ #pragma pointers_to_members(full_generality)
++#endif
+ 
+ #undef CreateMutex
+ #undef max
+diff --git a/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/time.hpp b/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/time.hpp
+index b168fb262a0ce88a9b8c0533a833fe7099d92f30..4bc746c1820a434d108a8ad014d273a02445d3d7 100644
+--- a/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/time.hpp
++++ b/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/time.hpp
+@@ -29,10 +29,12 @@
+ #include <mutex>
+ #include <thread>
+ 
++using suseconds_t = uint64_t;
++// MinGW-w64 (winpthreads) already provides these and clock_gettime().
++#if !defined(__MINGW32__)
+ #define CLOCK_REALTIME 0
+ #define CLOCK_MONOTONIC 1
+ 
+-using suseconds_t = uint64_t;
+ using clockid_t = int;
+ 
+ struct itimerspec
+@@ -40,6 +42,7 @@ struct itimerspec
+     timespec it_interval;
+     timespec it_value;
+ };
++#endif
+ 
+ struct appleTimer_t
+ {
+@@ -68,7 +71,9 @@ int timer_settime(timer_t timerid, int flags, const struct itimerspec* new_value
+ int timer_gettime(timer_t timerid, struct itimerspec* curr_value);
+ int timer_getoverrun(timer_t timerid);
+ 
++#if !defined(__MINGW32__)
+ int clock_gettime(clockid_t clk_id, struct timespec* tp);
++#endif
+ int gettimeofday(struct timeval* tp, struct timezone* tzp);
+ 
+ #endif // IOX_HOOFS_WIN_PLATFORM_TIME_HPP
+diff --git a/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/types.hpp b/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/types.hpp
+index b411aa034a0fe246765bf143652f72ae9865065c..38d285e7703d2ca809a3c484c2a5048eb42bac50 100644
+--- a/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/types.hpp
++++ b/iceoryx_hoofs/platform/win/include/iceoryx_hoofs/platform/types.hpp
+@@ -21,9 +21,12 @@
+ 
+ using gid_t = int;
+ using uid_t = int;
++// MinGW-w64's <sys/types.h> already provides these.
++#if !defined(__MINGW32__)
+ using mode_t = int;
+ using ssize_t = size_t;
+ using pid_t = int;
++#endif
+ using nlink_t = int;
+ using blksize_t = int;
+ using blkcnt_t = int;
+diff --git a/iceoryx_hoofs/platform/win/source/time.cpp b/iceoryx_hoofs/platform/win/source/time.cpp
+index f9f3dccbf9f4d135674a02bb250df349bc22456e..cee776e613a2d6fbaa4a74688f34dc114cbe2780 100644
+--- a/iceoryx_hoofs/platform/win/source/time.cpp
++++ b/iceoryx_hoofs/platform/win/source/time.cpp
+@@ -162,6 +162,7 @@ int timer_getoverrun(timer_t)
+     return 0;
+ }
+ 
++#if !defined(__MINGW32__)
+ int clock_gettime(clockid_t clk_id, struct timespec* tp)
+ {
+     if (clk_id == CLOCK_MONOTONIC)
+@@ -182,6 +183,7 @@ int clock_gettime(clockid_t clk_id, struct timespec* tp)
+     errno = EINVAL;
+     return -1;
+ }
++#endif
+ 
+ int gettimeofday(struct timeval* tp, struct timezone* tzp)
+ {

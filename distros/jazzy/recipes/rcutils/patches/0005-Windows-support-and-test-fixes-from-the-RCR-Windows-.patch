@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:33 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ src/filesystem.c                   | 15 +++++++++++++++
+ test/test_filesystem.cpp           |  7 ++++---
+ test/test_logging_output_format.py |  4 ++--
+ 3 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/src/filesystem.c b/src/filesystem.c
+index 681e7665e641ea3681f249222106a28e6f868614..97ecca392d0fe3925a8b4ae5498083b8c8e70ba5 100644
+--- a/src/filesystem.c
++++ b/src/filesystem.c
+@@ -536,9 +536,24 @@ rcutils_get_file_size(const char * file_path)
+     return 0;
+   }
+ 
++#ifdef _WIN32
++  // stat() reports the size of a symbolic link itself (zero) rather than of
++  // its target, so open the file (which follows links) and query that.
++  HANDLE handle = CreateFileA(
++    file_path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++  if (INVALID_HANDLE_VALUE == handle) {
++    return 0;
++  }
++  LARGE_INTEGER file_size;
++  BOOL ok = GetFileSizeEx(handle, &file_size);
++  CloseHandle(handle);
++  return ok ? (size_t)(file_size.QuadPart) : 0;
++#else
+   struct stat stat_buffer;
+   int rc = stat(file_path, &stat_buffer);
+   return rc == 0 ? (size_t)(stat_buffer.st_size) : 0;
++#endif
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/test/test_filesystem.cpp b/test/test_filesystem.cpp
+index 4cbe6e03628b391702e4b6c1176106879edffb65..55aec095fa5b4af252173dc6374bdb61d8edbc16 100644
+--- a/test/test_filesystem.cpp
++++ b/test/test_filesystem.cpp
+@@ -528,9 +528,10 @@ TEST_F(TestFilesystemFixture, calculate_file_size) {
+     g_allocator.deallocate(path, g_allocator.state);
+   });
+ #ifdef WIN32
+-  // Due to different line breaks on windows, we have one more byte in the file.
+-  // See https://github.com/ros2/rcutils/issues/198
+-  ASSERT_EQ(6u, size);
++  // Due to different line breaks on windows, we have one more byte in the file
++  // when it was checked out with CRLF line endings (but not, e.g., when it
++  // comes from a source archive). See https://github.com/ros2/rcutils/issues/198
++  ASSERT_TRUE(size == 6u || size == 5u) << size;
+ #else
+   ASSERT_EQ(5u, size);
+ #endif
+diff --git a/test/test_logging_output_format.py b/test/test_logging_output_format.py
+index 3172dd6475456818baba005ff79f545add40df02..29569cc8f8328e118e6e4bc652340fbdb55e7267 100644
+--- a/test/test_logging_output_format.py
++++ b/test/test_logging_output_format.py
+@@ -32,10 +32,10 @@ def generate_test_description():
+     # Re-use the test_logging_long_messages test binary and modify the output format from an
+     # environment variable.
+     executable = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'test_logging_long_messages')
+-    if not os.path.exists(executable):
+-        executable = os.path.join(os.getcwd(), 'test_logging_long_messages')
+     if os.name == 'nt':
+         executable += '.exe'
++    if not os.path.exists(executable):
++        executable = os.path.join(os.getcwd(), os.path.basename(executable))
+     env_long = dict(os.environ)
+     # In this custom output, the long message is output twice, to test both dynamic allocation and
+     # re-allocation.

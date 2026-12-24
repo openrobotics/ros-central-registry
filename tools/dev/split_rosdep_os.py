@@ -54,7 +54,10 @@ SOURCES = (
     "debian-trixie",
     "fedora-44",
     "fedora-45",
+    "rhel-9",
     "rhel-10",
+    "ubuntu-jammy",
+    "ubuntu-noble",
     "ubuntu-resolute",
 )
 
@@ -63,7 +66,10 @@ SOURCE_ROSDEP_OS: Dict[str, Tuple[str, str]] = {
     "debian-trixie": ("debian", "trixie"),
     "fedora-44": ("fedora", "44"),
     "fedora-45": ("fedora", "45"),
+    "rhel-9": ("rhel", "9"),
     "rhel-10": ("rhel", "10"),
+    "ubuntu-jammy": ("ubuntu", "jammy"),
+    "ubuntu-noble": ("ubuntu", "noble"),
     "ubuntu-resolute": ("ubuntu", "resolute"),
 }
 

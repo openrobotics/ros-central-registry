@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rmw_zenoh_cpp: src__detail__zenoh_config__cpp.patch
+
+Imported from modules/rmw_zenoh_cpp/0.10.6-1.rcr.0/patches/src__detail__zenoh_config__cpp.patch.
+---
+ rmw_zenoh_cpp/src/detail/zenoh_config.cpp | 49 +++++++++++++----------
+ 1 file changed, 27 insertions(+), 22 deletions(-)
+
+diff --git a/rmw_zenoh_cpp/src/detail/zenoh_config.cpp b/rmw_zenoh_cpp/src/detail/zenoh_config.cpp
+index 785322058b015b593e9c9ab2cf80a16dd67d1237..2c49692a1da435a87372923a442cc29da64cf5b0 100644
+--- a/rmw_zenoh_cpp/src/detail/zenoh_config.cpp
++++ b/rmw_zenoh_cpp/src/detail/zenoh_config.cpp
+@@ -24,8 +24,8 @@
+ #include <zenoh/api/config.hxx>
+ 
+ #include "logging_macros.hpp"
++#include "src/detail/default_zenoh_config.hpp"
+ 
+-#include <ament_index_cpp/get_package_share_directory.hpp>
+ #include <rmw/impl/cpp/macros.hpp>
+ 
+ ///=============================================================================
+@@ -34,13 +34,12 @@ namespace rmw_zenoh_cpp
+ namespace
+ {
+ /// Map the configurable entity to a pair of environment variable name that
+-/// stores the absolute path to the Zenoh config and the default config filename.
+-/// Note: The default config file should be located within rmw_zenoh_cpp/config/.
++/// stores the absolute path to the Zenoh config and the default config string.
+ static const std::unordered_map<ConfigurableEntity,
+   std::pair<const char *, const char *>> envar_map = {
+   {ConfigurableEntity::Session,
+-    {"ZENOH_SESSION_CONFIG_URI", "DEFAULT_RMW_ZENOH_SESSION_CONFIG.json5"}},
+-  {ConfigurableEntity::Router, {"ZENOH_ROUTER_CONFIG_URI", "DEFAULT_RMW_ZENOH_ROUTER_CONFIG.json5"}}
++    {"ZENOH_SESSION_CONFIG_URI", kDefaultSessionConfig}},
++  {ConfigurableEntity::Router, {"ZENOH_ROUTER_CONFIG_URI", kDefaultRouterConfig}}
+ };
+ 
+ static const char * router_check_attempts_envar = "ZENOH_ROUTER_CHECK_ATTEMPTS";
+@@ -53,9 +52,8 @@ static const char * zenoh_config_override = "ZENOH_CONFIG_OVERRIDE";
+ 
+ std::optional<zenoh::Config> _get_z_config(
+   const char * envar_name,
+-  const char * default_uri)
++  const char * default_config_str)
+ {
+-  const char * configured_uri;
+   const char * envar_uri;
+   // Get the path to the zenoh configuration file from the environment variable.
+   if (NULL != rcutils_get_env(envar_name, &envar_uri)) {
+@@ -66,14 +64,20 @@ std::optional<zenoh::Config> _get_z_config(
+   }
+   // If the environment variable is set, try to read the configuration from the file,
+   // if the environment variable is not set use internal configuration
+-  configured_uri = envar_uri[0] != '\0' ? envar_uri : default_uri;
+-  // Try to read the configuration
+   zenoh::ZResult result;
+-  zenoh::Config config = zenoh::Config::from_file(configured_uri, &result);
++  zenoh::Config config = envar_uri[0] != '\0' ?
++    zenoh::Config::from_file(envar_uri, &result) :
++    zenoh::Config::from_str(default_config_str, &result);
+   if (result != Z_OK) {
+-    RMW_ZENOH_LOG_ERROR_NAMED(
+-      "rmw_zenoh_cpp",
+-      "Invalid configuration file %s", configured_uri);
++    if (envar_uri[0] != '\0') {
++      RMW_ZENOH_LOG_ERROR_NAMED(
++        "rmw_zenoh_cpp",
++        "Invalid configuration file %s", envar_uri);
++    } else {
++      RMW_ZENOH_LOG_ERROR_NAMED(
++        "rmw_zenoh_cpp",
++        "Invalid built-in default configuration");
++    }
+     return std::nullopt;
+   }
+ 
+@@ -102,9 +106,15 @@ std::optional<zenoh::Config> _get_z_config(
+     }
+   }
+ 
+-  RMW_ZENOH_LOG_DEBUG_NAMED(
+-    "rmw_zenoh_cpp",
+-    "configured using configuration file %s", configured_uri);
++  if (envar_uri[0] != '\0') {
++    RMW_ZENOH_LOG_DEBUG_NAMED(
++      "rmw_zenoh_cpp",
++      "configured using configuration file %s", envar_uri);
++  } else {
++    RMW_ZENOH_LOG_DEBUG_NAMED(
++      "rmw_zenoh_cpp",
++      "configured using built-in default configuration");
++  }
+   return config;
+ }
+ }  // namespace
+@@ -118,12 +128,7 @@ std::optional<zenoh::Config> get_z_config(const ConfigurableEntity & entity)
+       "rmw_zenoh_cpp", "get_z_config called with invalid ConfigurableEntity.");
+     return std::nullopt;
+   }
+-  // Get the absolute path to the default configuration file.
+-  static const std::string path_to_config_folder =
+-    ament_index_cpp::get_package_share_directory("rmw_zenoh_cpp") + "/config/";
+-  const std::string default_config_path = path_to_config_folder + envar_map_it->second.second;
+-
+-  return _get_z_config(envar_map_it->second.first, default_config_path.c_str());
++  return _get_z_config(envar_map_it->second.first, envar_map_it->second.second);
+ }
+ 
+ ///=============================================================================

@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Thu, 24 Dec 2026 19:10:11 +0000
+Subject: rmw_fastrtps: adapt for FastCDR 2.x and FastDDS 2.14.x APIs
+
+Signed-off-by: Andrew Symington <simmers@google.com>
+---
+ rmw_fastrtps_cpp/src/rmw_serialize.cpp        |  5 ++--
+ .../TypeSupport_impl.hpp                      | 18 +++++++--------
+ .../src/rmw_serialize.cpp                     |  5 ++--
+ .../custom_service_info.hpp                   |  4 ++--
+ .../src/TypeSupport_impl.cpp                  | 23 ++++++++++---------
+ rmw_fastrtps_shared_cpp/src/qos.cpp           |  4 ++--
+ rmw_fastrtps_shared_cpp/src/rmw_publish.cpp   |  2 +-
+ rmw_fastrtps_shared_cpp/src/rmw_request.cpp   |  2 +-
+ rmw_fastrtps_shared_cpp/src/rmw_response.cpp  |  2 +-
+ rmw_fastrtps_shared_cpp/src/rmw_service.cpp   |  2 +-
+ 10 files changed, 35 insertions(+), 32 deletions(-)
+
+diff --git a/rmw_fastrtps_cpp/src/rmw_serialize.cpp b/rmw_fastrtps_cpp/src/rmw_serialize.cpp
+index 8689e69c5091755ef7bae627099d46a2993bb4e5..4e4a78df3c986a4134ac05611bd0a213e42806d5 100644
+--- a/rmw_fastrtps_cpp/src/rmw_serialize.cpp
++++ b/rmw_fastrtps_cpp/src/rmw_serialize.cpp
+@@ -52,7 +52,8 @@ rmw_serialize(
+   eprosima::fastcdr::FastBuffer buffer(
+     reinterpret_cast<char *>(serialized_message->buffer), data_length);
+   eprosima::fastcdr::Cdr ser(
+-    buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN, eprosima::fastcdr::Cdr::DDS_CDR);
++    buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN, eprosima::fastcdr::CdrVersion::XCDRv1);
++  ser.set_encoding_flag(eprosima::fastcdr::EncodingAlgorithmFlag::PLAIN_CDR);
+ 
+   auto ret = tss.serializeROSmessage(ros_message, ser, callbacks);
+   serialized_message->buffer_length = data_length;
+@@ -82,7 +83,7 @@ rmw_deserialize(
+   eprosima::fastcdr::FastBuffer buffer(
+     reinterpret_cast<char *>(serialized_message->buffer), serialized_message->buffer_length);
+   eprosima::fastcdr::Cdr deser(buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN,
+-    eprosima::fastcdr::Cdr::DDS_CDR);
++    eprosima::fastcdr::CdrVersion::XCDRv1);
+ 
+   auto ret = tss.deserializeROSmessage(deser, ros_message, callbacks);
+   return ret == true ? RMW_RET_OK : RMW_RET_ERROR;
+diff --git a/rmw_fastrtps_dynamic_cpp/include/rmw_fastrtps_dynamic_cpp/TypeSupport_impl.hpp b/rmw_fastrtps_dynamic_cpp/include/rmw_fastrtps_dynamic_cpp/TypeSupport_impl.hpp
+index 3f5f2801191c1c62284c1a8050530573078b619e..a77463f845268648bfb885d2422f3b1609b93ee4 100644
+--- a/rmw_fastrtps_dynamic_cpp/include/rmw_fastrtps_dynamic_cpp/TypeSupport_impl.hpp
++++ b/rmw_fastrtps_dynamic_cpp/include/rmw_fastrtps_dynamic_cpp/TypeSupport_impl.hpp
+@@ -51,9 +51,9 @@ static void check_sequence_size(
+   const size_t size,
+   eprosima::fastcdr::Cdr & deser)
+ {
+-  auto state = deser.getState();
++  auto state = deser.get_state();
+   bool correct_size = deser.jump(size);
+-  deser.setState(state);
++  deser.set_state(state);
+   if (!correct_size) {
+     throw eprosima::fastcdr::exception::NotEnoughMemoryException(
+             "Insufficent input buffer for sequence length");
+@@ -96,7 +96,7 @@ void serialize_field(
+   if (!member->is_array_) {
+     ser << *static_cast<T *>(field);
+   } else if (member->array_size_ && !member->is_upper_bound_) {
+-    ser.serializeArray(static_cast<T *>(field), member->array_size_);
++    ser.serialize_array(static_cast<T *>(field), member->array_size_);
+   } else {
+     std::vector<T> & data = *reinterpret_cast<std::vector<T> *>(field);
+     ser << data;
+@@ -142,10 +142,10 @@ void serialize_field(
+   if (!member->is_array_) {
+     ser << *static_cast<T *>(field);
+   } else if (member->array_size_ && !member->is_upper_bound_) {
+-    ser.serializeArray(static_cast<T *>(field), member->array_size_);
++    ser.serialize_array(static_cast<T *>(field), member->array_size_);
+   } else {
+     auto & data = *reinterpret_cast<typename GenericCSequence<T>::type *>(field);
+-    ser.serializeSequence(reinterpret_cast<T *>(data.data), data.size);
++    ser.serialize_sequence(reinterpret_cast<T *>(data.data), data.size);
+   }
+ }
+ 
+@@ -585,7 +585,7 @@ void deserialize_field(
+   if (!member->is_array_) {
+     deser >> *static_cast<T *>(field);
+   } else if (member->array_size_ && !member->is_upper_bound_) {
+-    deser.deserializeArray(static_cast<T *>(field), member->array_size_);
++    deser.deserialize_array(static_cast<T *>(field), member->array_size_);
+   } else {
+     auto & vector = *reinterpret_cast<std::vector<T> *>(field);
+     deser >> vector;
+@@ -602,7 +602,7 @@ inline void deserialize_field<std::string>(
+     deser >> *static_cast<std::string *>(field);
+   } else if (member->array_size_ && !member->is_upper_bound_) {
+     std::string * array = static_cast<std::string *>(field);
+-    deser.deserializeArray(array, member->array_size_);
++    deser.deserialize_array(array, member->array_size_);
+   } else {
+     auto & vector = *reinterpret_cast<std::vector<std::string> *>(field);
+     deser >> vector;
+@@ -647,7 +647,7 @@ void deserialize_field(
+   if (!member->is_array_) {
+     deser >> *static_cast<T *>(field);
+   } else if (member->array_size_ && !member->is_upper_bound_) {
+-    deser.deserializeArray(static_cast<T *>(field), member->array_size_);
++    deser.deserialize_array(static_cast<T *>(field), member->array_size_);
+   } else {
+     auto & data = *reinterpret_cast<typename GenericCSequence<T>::type *>(field);
+     int32_t dsize = 0;
+@@ -656,7 +656,7 @@ void deserialize_field(
+     if (!GenericCSequence<T>::init(&data, dsize)) {
+       throw std::runtime_error("unable to initialize sequence");
+     }
+-    deser.deserializeArray(reinterpret_cast<T *>(data.data), dsize);
++    deser.deserialize_array(reinterpret_cast<T *>(data.data), dsize);
+   }
+ }
+ 
+diff --git a/rmw_fastrtps_dynamic_cpp/src/rmw_serialize.cpp b/rmw_fastrtps_dynamic_cpp/src/rmw_serialize.cpp
+index c6d28b0fa9f4500aec1f073daf3b9dded93096f5..6ddc845b9eaed77055bd2b1c5afad0f15ae67e22 100644
+--- a/rmw_fastrtps_dynamic_cpp/src/rmw_serialize.cpp
++++ b/rmw_fastrtps_dynamic_cpp/src/rmw_serialize.cpp
+@@ -55,7 +55,8 @@ rmw_serialize(
+     reinterpret_cast<char *>(serialized_message->buffer),
+     data_length);
+   eprosima::fastcdr::Cdr ser(
+-    buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN, eprosima::fastcdr::Cdr::DDS_CDR);
++    buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN, eprosima::fastcdr::CdrVersion::XCDRv1);
++  ser.set_encoding_flag(eprosima::fastcdr::EncodingAlgorithmFlag::PLAIN_CDR);
+ 
+   auto ret = tss->serializeROSmessage(ros_message, ser, ts->data);
+   serialized_message->buffer_length = data_length;
+@@ -86,7 +87,7 @@ rmw_deserialize(
+   eprosima::fastcdr::FastBuffer buffer(
+     reinterpret_cast<char *>(serialized_message->buffer), serialized_message->buffer_length);
+   eprosima::fastcdr::Cdr deser(buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN,
+-    eprosima::fastcdr::Cdr::DDS_CDR);
++    eprosima::fastcdr::CdrVersion::XCDRv1);
+ 
+   auto ret = tss->deserializeROSmessage(deser, ros_message, ts->data);
+   type_registry.return_message_type_support(ts);
+diff --git a/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp b/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp
+index fe72d9caad769ea5fbd0a8cb7621a886d75b1bc4..e1721f3ca5f49d197d824562f0dd18d30c0df6e7 100644
+--- a/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp
++++ b/rmw_fastrtps_shared_cpp/include/rmw_fastrtps_shared_cpp/custom_service_info.hpp
+@@ -117,10 +117,10 @@ public:
+       }
+     } else if (writer != nullptr) {
+       std::vector<eprosima::fastdds::dds::InstanceHandle_t> handles;
+-      if (writer->get_matched_subscriptions(handles) == eprosima::fastdds::dds::RETCODE_OK) {
++      if (writer->get_matched_subscriptions(handles) == ReturnCode_t::RETCODE_OK) {
+         subscriptions_set_t current_subs;
+         for (const auto & handle : handles) {
+-          current_subs.insert(eprosima::fastdds::rtps::iHandle2GUID(handle));
++          current_subs.insert(eprosima::fastrtps::rtps::iHandle2GUID(handle));
+         }
+         for (auto it = subscriptions_.begin(); it != subscriptions_.end(); ) {
+           if (current_subs.find(*it) == current_subs.end()) {
+diff --git a/rmw_fastrtps_shared_cpp/src/TypeSupport_impl.cpp b/rmw_fastrtps_shared_cpp/src/TypeSupport_impl.cpp
+index bad85cbd0776d46d7746350a5748d52b26a36810..bb5c394045acd71d06cdcdbe1975ebf5dd20e914 100644
+--- a/rmw_fastrtps_shared_cpp/src/TypeSupport_impl.cpp
++++ b/rmw_fastrtps_shared_cpp/src/TypeSupport_impl.cpp
+@@ -71,11 +71,11 @@ bool TypeSupport::serialize(
+   auto ser_data = static_cast<SerializedData *>(data);
+   if (ser_data->is_cdr_buffer) {
+     auto ser = static_cast<eprosima::fastcdr::Cdr *>(ser_data->data);
+-    if (payload->max_size >= ser->getSerializedDataLength()) {
+-      payload->length = static_cast<uint32_t>(ser->getSerializedDataLength());
++    if (payload->max_size >= ser->get_serialized_data_length()) {
++      payload->length = static_cast<uint32_t>(ser->get_serialized_data_length());
+       payload->encapsulation = ser->endianness() ==
+         eprosima::fastcdr::Cdr::BIG_ENDIANNESS ? CDR_BE : CDR_LE;
+-      memcpy(payload->data, ser->getBufferPointer(), ser->getSerializedDataLength());
++      memcpy(payload->data, ser->get_buffer_pointer(), ser->get_serialized_data_length());
+       return true;
+     }
+   } else {
+@@ -83,11 +83,12 @@ bool TypeSupport::serialize(
+       reinterpret_cast<char *>(payload->data),
+       payload->max_size);  // Object that manages the raw buffer.
+     eprosima::fastcdr::Cdr ser(fastbuffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN,
+-      eprosima::fastcdr::Cdr::DDS_CDR);  // Object that serializes the data.
++      eprosima::fastcdr::CdrVersion::XCDRv1);  // Object that serializes the data.
++    ser.set_encoding_flag(eprosima::fastcdr::EncodingAlgorithmFlag::PLAIN_CDR);
+     if (this->serializeROSmessage(ser_data->data, ser, ser_data->impl)) {
+       payload->encapsulation = ser.endianness() ==
+         eprosima::fastcdr::Cdr::BIG_ENDIANNESS ? CDR_BE : CDR_LE;
+-      payload->length = (uint32_t)ser.getSerializedDataLength();
++      payload->length = (uint32_t)ser.get_serialized_data_length();
+       return true;
+     }
+   }
+@@ -118,7 +119,7 @@ bool TypeSupport::deserialize(
+   eprosima::fastcdr::Cdr deser(
+     fastbuffer,
+     eprosima::fastcdr::Cdr::DEFAULT_ENDIAN,
+-    eprosima::fastcdr::Cdr::DDS_CDR);
++    eprosima::fastcdr::CdrVersion::XCDRv1);
+   return deserializeROSmessage(deser, ser_data->data, ser_data->impl);
+ }
+ 
+@@ -131,7 +132,7 @@ std::function<uint32_t()> TypeSupport::getSerializedSizeProvider(void * data)
+     {
+       if (ser_data->is_cdr_buffer) {
+         auto ser = static_cast<eprosima::fastcdr::Cdr *>(ser_data->data);
+-        return static_cast<uint32_t>(ser->getSerializedDataLength());
++        return static_cast<uint32_t>(ser->get_serialized_data_length());
+       }
+       return static_cast<uint32_t>(
+         this->getEstimatedSerializedSize(
+@@ -265,12 +266,12 @@ const TypeObject * GetCompleteObject(
+   // DDS document)
+   eprosima::fastcdr::Cdr ser(
+     fastbuffer, eprosima::fastcdr::Cdr::LITTLE_ENDIANNESS,
+-    eprosima::fastcdr::Cdr::DDS_CDR);  // Object that serializes the data.
++    eprosima::fastcdr::CdrVersion::XCDRv1);  // Object that serializes the data.
+   payload.encapsulation = CDR_LE;
+ 
+   type_object->serialize(ser);
+   payload.length =
+-    static_cast<uint32_t>(ser.getSerializedDataLength());  // Get the serialized length
++    static_cast<uint32_t>(ser.get_serialized_data_length());  // Get the serialized length
+   MD5 objectHash;
+   objectHash.update(reinterpret_cast<char *>(payload.data), payload.length);
+   objectHash.finalize();
+@@ -341,12 +342,12 @@ const TypeObject * GetMinimalObject(
+   // DDS document)
+   eprosima::fastcdr::Cdr ser(
+     fastbuffer, eprosima::fastcdr::Cdr::LITTLE_ENDIANNESS,
+-    eprosima::fastcdr::Cdr::DDS_CDR);  // Object that serializes the data.
++    eprosima::fastcdr::CdrVersion::XCDRv1);  // Object that serializes the data.
+   payload.encapsulation = CDR_LE;
+ 
+   type_object->serialize(ser);
+   payload.length =
+-    static_cast<uint32_t>(ser.getSerializedDataLength());  // Get the serialized length
++    static_cast<uint32_t>(ser.get_serialized_data_length());  // Get the serialized length
+   MD5 objectHash;
+   objectHash.update(reinterpret_cast<char *>(payload.data), payload.length);
+   objectHash.finalize();
+diff --git a/rmw_fastrtps_shared_cpp/src/qos.cpp b/rmw_fastrtps_shared_cpp/src/qos.cpp
+index 4e5452ca53d34155eee31dadee6525929b5fd985..3d97f8105cddbd08683b804b05c51cf28b87c64e 100644
+--- a/rmw_fastrtps_shared_cpp/src/qos.cpp
++++ b/rmw_fastrtps_shared_cpp/src/qos.cpp
+@@ -156,8 +156,8 @@ get_datawriter_qos(
+   eprosima::fastdds::dds::DataWriterQos & datawriter_qos)
+ {
+   if (fill_entity_qos_from_profile(qos_policies, datawriter_qos)) {
+-    datawriter_qos.reliable_writer_qos().times.heartbeat_period =
+-      eprosima::fastdds::dds::Duration_t(0, 100000000);
++    datawriter_qos.reliable_writer_qos().times.heartbeatPeriod =
++      eprosima::fastrtps::Duration_t(0, 100000000);
+     return true;
+   }
+ 
+diff --git a/rmw_fastrtps_shared_cpp/src/rmw_publish.cpp b/rmw_fastrtps_shared_cpp/src/rmw_publish.cpp
+index c6033a2604d1da925ad3589a3ebeba2fa16d7b7c..6e74adb5ea78f280ed6da062f117c816cdc3a180 100644
+--- a/rmw_fastrtps_shared_cpp/src/rmw_publish.cpp
++++ b/rmw_fastrtps_shared_cpp/src/rmw_publish.cpp
+@@ -94,7 +94,7 @@ __rmw_publish_serialized_message(
+   eprosima::fastcdr::FastBuffer buffer(
+     reinterpret_cast<char *>(serialized_message->buffer), serialized_message->buffer_length);
+   eprosima::fastcdr::Cdr ser(
+-    buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN, eprosima::fastcdr::Cdr::DDS_CDR);
++    buffer, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN, eprosima::fastcdr::CdrVersion::XCDRv1);
+   if (!ser.jump(serialized_message->buffer_length)) {
+     RMW_SET_ERROR_MSG("cannot correctly set serialized buffer");
+     return RMW_RET_ERROR;
+diff --git a/rmw_fastrtps_shared_cpp/src/rmw_request.cpp b/rmw_fastrtps_shared_cpp/src/rmw_request.cpp
+index ef4e6b41be29bb395e8fd243a6854239f80c8510..96a67af5bb63ab7ece8af7616e0a07598a75e652 100644
+--- a/rmw_fastrtps_shared_cpp/src/rmw_request.cpp
++++ b/rmw_fastrtps_shared_cpp/src/rmw_request.cpp
+@@ -124,7 +124,7 @@ __rmw_take_request(
+         auto raw_type_support = dynamic_cast<rmw_fastrtps_shared_cpp::TypeSupport *>(
+           info->response_type_support_.get());
+         eprosima::fastcdr::Cdr deser(*request.buffer_, eprosima::fastcdr::Cdr::DEFAULT_ENDIAN,
+-          eprosima::fastcdr::Cdr::DDS_CDR);
++          eprosima::fastcdr::CdrVersion::XCDRv1);
+         if (raw_type_support->deserializeROSmessage(
+             deser, ros_request, info->request_type_support_impl_))
+         {
+diff --git a/rmw_fastrtps_shared_cpp/src/rmw_response.cpp b/rmw_fastrtps_shared_cpp/src/rmw_response.cpp
+index a10656fbf49c4a3206b1b64279467590ac9bb8d0..eb8d840c554322ab0e3d0ebec9f245474039e12f 100644
+--- a/rmw_fastrtps_shared_cpp/src/rmw_response.cpp
++++ b/rmw_fastrtps_shared_cpp/src/rmw_response.cpp
+@@ -79,7 +79,7 @@ __rmw_take_response(
+         eprosima::fastcdr::Cdr deser(
+           *response.buffer_,
+           eprosima::fastcdr::Cdr::DEFAULT_ENDIAN,
+-          eprosima::fastcdr::Cdr::DDS_CDR);
++          eprosima::fastcdr::CdrVersion::XCDRv1);
+         if (raw_type_support->deserializeROSmessage(
+             deser, ros_response, info->response_type_support_impl_))
+         {
+diff --git a/rmw_fastrtps_shared_cpp/src/rmw_service.cpp b/rmw_fastrtps_shared_cpp/src/rmw_service.cpp
+index c1aed00fd6c8810399ae141ef1ad7b83804f7f6b..c237f1707d813f029c2b561fbd72aa8dcd1d4cc5 100644
+--- a/rmw_fastrtps_shared_cpp/src/rmw_service.cpp
++++ b/rmw_fastrtps_shared_cpp/src/rmw_service.cpp
+@@ -115,7 +115,7 @@ __rmw_destroy_service(
+     // Delete DataWriter
+     if (nullptr != info->response_writer_) {
+       info->response_writer_->wait_for_acknowledgments(
+-        eprosima::fastdds::dds::Duration_t(5, 0));
++        eprosima::fastrtps::Duration_t(5, 0));
+     }
+     ret = participant_info->publisher_->delete_datawriter(info->response_writer_);
+     if (ret != ReturnCode_t::RETCODE_OK) {

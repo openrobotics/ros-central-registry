@@ -364,6 +364,64 @@ def dep_sources(rosdep_dir: Path) -> List[str]:
 
 DEP_SOURCE_CPUS = ("x86_64", "aarch64")
 
+# REP 2000 supported OS dependency sources per ROS 2 distribution.
+# `bcr` (the default hermetic from-source build) is supported for every distro.
+DISTRO_SOURCES: Dict[str, Tuple[str, ...]] = {
+    "humble": ("ubuntu-jammy",),
+    "jazzy": ("rhel-9", "ubuntu-noble"),
+    "lyrical": ("debian-trixie", "fedora-44", "fedora-45", "rhel-10", "ubuntu-resolute"),
+    "rolling": ("debian-trixie", "fedora-44", "fedora-45", "rhel-10", "ubuntu-resolute"),
+}
+
+
+# Modules in distros/rosdep/vendored/overrides.MODULE.bazel that are only
+# brought into the dependency graph by ROS gz_*_vendor packages (absent in
+# Humble and in non-simulation variants). Bazel rejects single_version_override
+# for modules not present in the dependency graph.
+GZ_VENDOR_ONLY_MODULES = frozenset({
+    "dartsim", "freeimage", "gz-common", "gz-fuel-tools", "gz-gui", "gz-math",
+    "gz-msgs", "gz-physics", "gz-plugin", "gz-rendering", "gz-sensors",
+    "gz-sim", "gz-tools", "gz-transport", "gz-utils", "ode", "sdformat",
+})
+
+# Subset of GZ_VENDOR_ONLY_MODULES used directly by ros_gz packages when
+# gz_*_vendor packages are absent (e.g. Humble).
+ROS_GZ_DIRECT_MODULES = frozenset({
+    "gz-math", "gz-msgs", "gz-transport", "gz-utils",
+})
+
+ROS_GZ_PACKAGES = frozenset({"ros_gz_bridge", "ros_gz_image", "ros_gz_sim"})
+
+
+def filter_vendored_overrides(text: str, packages: Dict[str, str]) -> str:
+    """Drop Gazebo-only vendored overrides that are not in the dependency graph."""
+    if any(p.startswith("gz_") and p.endswith("_vendor") for p in packages):
+        return text
+    if any(p in ROS_GZ_PACKAGES for p in packages):
+        drop = GZ_VENDOR_ONLY_MODULES - ROS_GZ_DIRECT_MODULES
+    elif "rviz_default_plugins" in packages:
+        drop = GZ_VENDOR_ONLY_MODULES - frozenset({"gz-math", "gz-utils"})
+    else:
+        drop = GZ_VENDOR_ONLY_MODULES
+    blocks = re.split(r"\n(?=(?:single_version_override|archive_override|git_override|local_path_override)\()", text)
+    kept = []
+    for block in blocks:
+        m = re.search(r'module_name\s*=\s*"([^"]+)"', block)
+        if m and m.group(1) in drop:
+            continue
+        kept.append(block)
+    return "\n".join(kept)
+
+
+def distro_dep_sources(distro: str, rosdep_dir: Path) -> List[str]:
+    """Dependency sources supported by `distro` that exist in `rosdep_dir`."""
+    available = dep_sources(rosdep_dir)
+    allowed = DISTRO_SOURCES.get(distro)
+    if allowed is None:
+        return available
+    allowed_set = set(allowed)
+    return [s for s in available if s in allowed_set]
+
 
 def host_cpu() -> str:
     """The host's CPU in @platforms//cpu terms."""
@@ -762,14 +820,19 @@ def main() -> None:
     if has_requirements:
         write_if_changed(workspace / "requirements.txt", requirements_src.read_text())
     if has_vendored:
-        write_if_changed(workspace / VENDORED_OVERRIDES_FILE, (vendored_src / OVERRIDES_FILE).read_text())
+        write_if_changed(
+            workspace / VENDORED_OVERRIDES_FILE,
+            filter_vendored_overrides((vendored_src / OVERRIDES_FILE).read_text(), packages),
+        )
         for f in sorted(vendored_src.iterdir()):
             if f.name != OVERRIDES_FILE:
                 write_if_changed(workspace / VENDORED_DIR / f.name, f.read_text())
     write_if_changed(workspace / "MODULE.bazel", render_module(
         packages, proxies, infra, has_overrides, has_requirements, has_vendored, has_proto_toolchains, has_qt_toolchains))
+    supported_sources = distro_dep_sources(args.distro, rosdep_dir)
+    supported_containers = [s for s in container_sources(rosdep_dir) if s in set(supported_sources)]
     write_if_changed(workspace / ".bazelrc", render_bazelrc(args.distro, layers, args.tmpdir, repo_root,
-                                                            dep_sources(rosdep_dir), container_sources(rosdep_dir),
+                                                            supported_sources, supported_containers,
                                                             packages=packages))
     write_if_changed(workspace / ".bazelignore", render_bazelignore())
     write_if_changed(workspace / "downloader.cfg", ci.render_downloader_config())

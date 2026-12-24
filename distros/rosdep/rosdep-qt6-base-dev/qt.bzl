@@ -19,8 +19,8 @@ On --config=bcr (the default):
   - Qt6 libraries are linked dynamically via cc_shared_library (*_shared) collected
     automatically from QtSharedLibraryInfo, and QPA/image/implied plugins are linked.
 
-On OS dependency sources (--config=ubuntu-resolute, debian-trixie, fedora-44,
-fedora-45, rhel-10):
+On OS dependency sources (--config=ubuntu-resolute, ubuntu-noble, ubuntu-jammy,
+debian-trixie, fedora-44, fedora-45, rhel-9, rhel-10):
   - moc/uic/rcc come from the OS's locked qt6-base-dev-tools / qt6-qtbase-devel
     packages via @rosdep-qt6-base-dev//toolchains (exact Qt version match, zero
     Qt C++ compilation).

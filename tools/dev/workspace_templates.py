@@ -694,6 +694,7 @@ platform(
     constraint_values = [
         "@llvm//constraints/libc:gnu.2.34",
     ],
+    flags = ["--@rules_python//python/config_settings:python_version=3.12"],
     parents = ["@platforms//host"],
     visibility = ["//visibility:public"],
 )
@@ -1037,7 +1038,7 @@ osx.libraries(names = ["libcups"])
 
 # Python configuration
 
-PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
+PYTHON_VERSIONS = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 DEFAULT_PYTHON_VERSION = "3.12"
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")

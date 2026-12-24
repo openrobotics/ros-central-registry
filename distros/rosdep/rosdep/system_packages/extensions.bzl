@@ -97,6 +97,7 @@ filegroup(
             "data.tar*",
             "debian-binary",
             "package.rpm",
+            "**/*\\\\*",
         ],
     ),
 )

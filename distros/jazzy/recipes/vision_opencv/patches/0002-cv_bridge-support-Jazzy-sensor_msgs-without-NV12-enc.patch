@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Thu, 24 Dec 2026 17:25:47 +0000
+Subject: cv_bridge: support Jazzy sensor_msgs without NV12 encoding constant
+
+Signed-off-by: Andrew Symington <simmers@google.com>
+---
+ cv_bridge/src/cv_bridge.cpp | 64 ++++++++++++++++++++++++-------------
+ cv_bridge/test/utest.cpp    |  4 +--
+ cv_bridge/test/utest2.cpp   | 20 +++++++-----
+ 3 files changed, 55 insertions(+), 33 deletions(-)
+
+diff --git a/cv_bridge/src/cv_bridge.cpp b/cv_bridge/src/cv_bridge.cpp
+index f185d010471159b6b1aaaae8e087a7c9a7dd50a6..9ac27262add723baacfef289cbbca8e9792ad588 100644
+--- a/cv_bridge/src/cv_bridge.cpp
++++ b/cv_bridge/src/cv_bridge.cpp
+@@ -56,12 +56,30 @@ namespace enc = sensor_msgs::image_encodings;
+ namespace cv_bridge
+ {
+ 
++// Jazzy's sensor_msgs/image_encodings.hpp does not define NV12 yet.
++static constexpr char kNv12Encoding[] = "nv12";
++
++static inline bool isColorEncoding(const std::string & encoding)
++{
++  return encoding == kNv12Encoding || enc::isColor(encoding);
++}
++
++static inline int numChannelsEncoding(const std::string & encoding)
++{
++  return (encoding == kNv12Encoding || encoding == enc::NV21) ? 1 : enc::numChannels(encoding);
++}
++
++static inline int bitDepthEncoding(const std::string & encoding)
++{
++  return encoding == kNv12Encoding ? 8 : enc::bitDepth(encoding);
++}
++
+ // Semi-planar YUV 4:2:0 encodings (NV12, NV21) store a full resolution Y plane followed by a
+ // half resolution interleaved UV plane, i.e. height * 3 / 2 rows of `step` bytes each. OpenCV
+ // handles them as a single channel cv::Mat holding both planes (see cv::COLOR_YUV2BGR_NV12).
+ static inline bool isYUV420SemiPlanar(const std::string & encoding)
+ {
+-  return encoding == enc::NV12 || encoding == enc::NV21;
++  return encoding == kNv12Encoding || encoding == enc::NV21;
+ }
+ 
+ // Number of cv::Mat rows needed to hold an image of the given encoding and height.
+@@ -115,7 +133,7 @@ int getCvType(const std::string & encoding)
+   // Miscellaneous
+   if (encoding == enc::YUV422) {return CV_8UC2;}
+   if (encoding == enc::YUV422_YUY2) {return CV_8UC2;}
+-  if (encoding == enc::NV12) {return CV_8UC1;}
++  if (encoding == kNv12Encoding) {return CV_8UC1;}
+   if (encoding == enc::NV21) {return CV_8UC1;}
+ 
+   // Check all the generic content encodings
+@@ -150,7 +168,7 @@ Encoding getEncoding(const std::string & encoding)
+   if ((encoding == enc::RGBA8) || (encoding == enc::RGBA16)) {return RGBA;}
+   if (encoding == enc::YUV422) {return YUV422;}
+   if (encoding == enc::YUV422_YUY2) {return YUV422_YUY2;}
+-  if (encoding == enc::NV12) {return NV12;}
++  if (encoding == kNv12Encoding) {return NV12;}
+   if (encoding == enc::NV21) {return NV21;}
+ 
+   if ((encoding == enc::BAYER_RGGB8) || (encoding == enc::BAYER_RGGB16)) {return BAYER_RGGB;}
+@@ -248,14 +266,14 @@ const std::vector<int> getConversionCode(std::string src_encoding, std::string d
+ {
+   Encoding src_encod = getEncoding(src_encoding);
+   Encoding dst_encod = getEncoding(dst_encoding);
+-  bool is_src_known_format = enc::isColor(src_encoding) || enc::isMono(src_encoding) ||
++  bool is_src_known_format = isColorEncoding(src_encoding) || enc::isMono(src_encoding) ||
+     enc::isBayer(src_encoding) || (src_encoding == enc::YUV422) ||
+     (src_encoding == enc::YUV422_YUY2);
+-  bool is_dst_known_format = enc::isColor(dst_encoding) || enc::isMono(dst_encoding) ||
++  bool is_dst_known_format = isColorEncoding(dst_encoding) || enc::isMono(dst_encoding) ||
+     enc::isBayer(dst_encoding) || (dst_encoding == enc::YUV422) ||
+     (dst_encoding == enc::YUV422_YUY2);
+   bool is_num_channels_the_same =
+-    (enc::numChannels(src_encoding) == enc::numChannels(dst_encoding));
++    (numChannelsEncoding(src_encoding) == numChannelsEncoding(dst_encoding));
+ 
+   // A known image format is mono, color, bayer or YUV. If the source is not one (a generic type
+   // such as 16UC1), we can only keep the data as it is. Otherwise, fail
+@@ -306,7 +324,7 @@ const std::vector<int> getConversionCode(std::string src_encoding, std::string d
+ 
+   // And deal with depth differences if the colors are different
+   std::vector<int> res = val->second;
+-  if ((enc::bitDepth(src_encoding) != enc::bitDepth(dst_encoding)) &&
++  if ((bitDepthEncoding(src_encoding) != bitDepthEncoding(dst_encoding)) &&
+     (getEncoding(src_encoding) != getEncoding(dst_encoding)))
+   {
+     res.push_back(SAME_ENCODING);
+@@ -321,8 +339,8 @@ const std::vector<int> getConversionCode(std::string src_encoding, std::string d
+ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
+ {
+   int source_type = getCvType(source.encoding);
+-  int byte_depth = enc::bitDepth(source.encoding) / 8;
+-  int num_channels = enc::numChannels(source.encoding);
++  int byte_depth = bitDepthEncoding(source.encoding) / 8;
++  int num_channels = numChannelsEncoding(source.encoding);
+ 
+   if (byte_depth <= 0 || num_channels <= 0) {
+     std::stringstream ss;
+@@ -428,8 +446,8 @@ CvImagePtr toCvCopyImpl(
+       int conversion_code = conversion_codes[i];
+       if (conversion_code == SAME_ENCODING) {
+         // Same number of channels, but different bit depth
+-        int src_depth = enc::bitDepth(src_encoding);
+-        int dst_depth = enc::bitDepth(dst_encoding);
++        int src_depth = bitDepthEncoding(src_encoding);
++        int dst_depth = bitDepthEncoding(dst_encoding);
+         // Keep the number of channels for now but changed to the final depth
+         int image2_type = CV_MAKETYPE(CV_MAT_DEPTH(getCvType(dst_encoding)), image1.channels());
+ 
+@@ -715,13 +733,13 @@ CvImageConstPtr cvtColorForDisplay(
+   if (encoding.empty()) {
+     try {
+       // Let's decide upon an output encoding
+-      if (enc::numChannels(source->encoding) == 1) {
++      if (numChannelsEncoding(source->encoding) == 1) {
+         // 64 bit images are floating point (64FC1), which are scaled for display
+         if ((source->encoding == enc::TYPE_32SC1) ||
+-          (enc::bitDepth(source->encoding) == 8) ||
+-          (enc::bitDepth(source->encoding) == 16) ||
+-          (enc::bitDepth(source->encoding) == 32) ||
+-          (enc::bitDepth(source->encoding) == 64))
++          (bitDepthEncoding(source->encoding) == 8) ||
++          (bitDepthEncoding(source->encoding) == 16) ||
++          (bitDepthEncoding(source->encoding) == 32) ||
++          (bitDepthEncoding(source->encoding) == 64))
+         {
+           encoding = enc::BGR8;
+         } else {
+@@ -729,9 +747,9 @@ CvImageConstPtr cvtColorForDisplay(
+         }
+       } else {
+         // We choose BGR by default here as we assume people will use OpenCV
+-        if ((enc::bitDepth(source->encoding) == 8) ||
+-          (enc::bitDepth(source->encoding) == 16) ||
+-          (enc::bitDepth(source->encoding) == 32))
++        if ((bitDepthEncoding(source->encoding) == 8) ||
++          (bitDepthEncoding(source->encoding) == 16) ||
++          (bitDepthEncoding(source->encoding) == 32))
+         {
+           encoding = enc::BGR8;
+         } else {
+@@ -746,8 +764,8 @@ CvImageConstPtr cvtColorForDisplay(
+               "cv_bridge.cvtColorForDisplay() output encoding is empty and cannot be guessed.");
+     }
+   } else {
+-    if ((!enc::isColor(encoding_out) && !enc::isMono(encoding_out)) ||
+-      (enc::bitDepth(encoding) != 8))
++    if ((!isColorEncoding(encoding_out) && !enc::isMono(encoding_out)) ||
++      (bitDepthEncoding(encoding) != 8))
+     {
+       throw Exception(
+               "cv_bridge.cvtColorForDisplay() does not have an output encoding "
+@@ -788,7 +806,7 @@ CvImageConstPtr cvtColorForDisplay(
+       CvImagePtr result(new CvImage());
+       result->header = source->header;
+       result->encoding = encoding;
+-      if (enc::numChannels(encoding) == 1) {
++      if (numChannelsEncoding(encoding) == 1) {
+         result->image = cv::Mat(source->image.size(), CV_8UC1);
+         result->image.setTo(255. / 2.);
+       } else {
+@@ -800,7 +818,7 @@ CvImageConstPtr cvtColorForDisplay(
+   }
+ 
+   if (min_image_value != max_image_value) {
+-    if (enc::numChannels(source->encoding) != 1) {
++    if (numChannelsEncoding(source->encoding) != 1) {
+       throw Exception(
+               "cv_bridge.cvtColorForDisplay() scaling for images "
+               "with more than one channel is unsupported");
+diff --git a/cv_bridge/test/utest.cpp b/cv_bridge/test/utest.cpp
+index 290e08eae47e9360d3946155d8cc3647400f9832..d806d8e726f44f3f676caa54560478bb5212ad95 100644
+--- a/cv_bridge/test/utest.cpp
++++ b/cv_bridge/test/utest.cpp
+@@ -286,7 +286,7 @@ TEST(CvBridgeTest, semiPlanarYUV420)
+   const int height = 48;
+ 
+   const std::vector<std::pair<std::string, int>> cases = {
+-    {enc::NV12, cv::COLOR_YUV2BGR_NV12},
++    {"nv12", cv::COLOR_YUV2BGR_NV12},
+     {enc::NV21, cv::COLOR_YUV2BGR_NV21}};
+ 
+   for (const auto & c : cases) {
+@@ -349,7 +349,7 @@ TEST(CvBridgeTest, semiPlanarYUV420TypeAdapter)
+   const int width = 4;
+   const int height = 4;
+ 
+-  for (const std::string encoding : {enc::NV12, enc::NV21}) {
++  for (const std::string encoding : {std::string("nv12"), std::string(enc::NV21)}) {
+     SCOPED_TRACE(encoding);
+ 
+     cv::Mat yuv(height * 3 / 2, width, CV_8UC1);
+diff --git a/cv_bridge/test/utest2.cpp b/cv_bridge/test/utest2.cpp
+index d419708567fa3ba780782aa4f6f53a1459785dcb..6bde02f1e954123e69de9d183b824df94f0e12bd 100644
+--- a/cv_bridge/test/utest2.cpp
++++ b/cv_bridge/test/utest2.cpp
+@@ -46,11 +46,13 @@
+ 
+ namespace enc = sensor_msgs::image_encodings;
+ 
++static constexpr char kNv12Encoding[] = "nv12";
++
+ // NV12 / NV21 hold a full resolution Y plane plus a half height interleaved UV plane, so the
+ // single channel cv::Mat backing them has height * 3 / 2 rows.
+ int matRows(const std::string & encoding, int height)
+ {
+-  return (encoding == enc::NV12 || encoding == enc::NV21) ? height + height / 2 : height;
++  return (encoding == kNv12Encoding || encoding == enc::NV21) ? height + height / 2 : height;
+ }
+ 
+ bool isUnsigned(const std::string & encoding)
+@@ -141,7 +143,7 @@ getEncodings()
+     // enc::BAYER_GRBG16,
+     enc::YUV422,
+     enc::YUV422_YUY2,
+-    enc::NV12,
++    kNv12Encoding,
+     enc::NV21
+   };
+   return std::vector<std::string>(std::begin(encodings), std::end(encodings));
+@@ -149,10 +151,12 @@ getEncodings()
+ 
+ TEST(OpencvTests, testCase_encode_decode)
+ {
+-  using enc::isColor;
++  auto isColor = [](const std::string & e) { return e == kNv12Encoding || enc::isColor(e); };
+   using enc::isMono;
+-  using enc::numChannels;
+-  using enc::bitDepth;
++  auto numChannels = [](const std::string & e) {
++      return (e == kNv12Encoding || e == enc::NV21) ? 1 : enc::numChannels(e);
++    };
++  auto bitDepth = [](const std::string & e) { return e == kNv12Encoding ? 8 : enc::bitDepth(e); };
+ 
+   std::vector<std::string> encodings = getEncodings();
+   for (size_t i = 0; i < encodings.size(); ++i) {
+@@ -181,7 +185,7 @@ TEST(OpencvTests, testCase_encode_decode)
+       // which also hold a second plane
+       auto can_relabel = [](const std::string & from, const std::string & to) {
+           return cv_bridge::getCvType(from) == cv_bridge::getCvType(to) &&
+-                 to != enc::NV12 && to != enc::NV21;
++                 to != kNv12Encoding && to != enc::NV21;
+         };
+ 
+       cv_bridge::CvImageConstPtr cv_image;
+@@ -216,7 +220,7 @@ TEST(OpencvTests, testCase_encode_decode)
+           // We do not support conversion to YUV422/NV12/NV21 for now, except from themselves
+           if (((dst_encoding == enc::YUV422) && (src_encoding != enc::YUV422)) ||
+             ((dst_encoding == enc::YUV422_YUY2) && (src_encoding != enc::YUV422_YUY2)) ||
+-            ((dst_encoding == enc::NV12) && (src_encoding != enc::NV12)) ||
++            ((dst_encoding == kNv12Encoding) && (src_encoding != kNv12Encoding)) ||
+             ((dst_encoding == enc::NV21) && (src_encoding != enc::NV21)))
+           {
+             EXPECT_THROW(cv_bridge::toCvShare(image_msg, dst_encoding), cv_bridge::Exception);
+@@ -228,7 +232,7 @@ TEST(OpencvTests, testCase_encode_decode)
+           // We do not support conversion to YUV422/NV12/NV21 for now, except from themselves
+           if (((src_encoding == enc::YUV422) && (dst_encoding != enc::YUV422)) ||
+             ((src_encoding == enc::YUV422_YUY2) && (dst_encoding != enc::YUV422_YUY2)) ||
+-            ((src_encoding == enc::NV12) && (dst_encoding != enc::NV12)) ||
++            ((src_encoding == kNv12Encoding) && (dst_encoding != kNv12Encoding)) ||
+             ((src_encoding == enc::NV21) && (dst_encoding != enc::NV21)))
+           {
+             EXPECT_THROW((void)cvtColor(cv_image, src_encoding)->image, cv_bridge::Exception);

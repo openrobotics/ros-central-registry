@@ -71,7 +71,7 @@ import yaml
 
 from tools.dev import rosdistro_fetch as rosdistro_lib
 
-DEFAULT_DISTROS = ("lyrical", "rolling")
+DEFAULT_DISTROS = ("humble", "jazzy", "lyrical", "rolling")
 ROSDISTRO_URL = "https://github.com/ros/rosdistro.git"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 

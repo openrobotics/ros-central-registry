@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: ublox_gps: include__ublox_gps__async_worker__hpp.patch
+
+Imported from modules/ublox_gps/3.0.0-3.rcr.3/patches/include__ublox_gps__async_worker__hpp.patch.
+---
+ ublox_gps/include/ublox_gps/async_worker.hpp | 17 +++++++++--------
+ 1 file changed, 9 insertions(+), 8 deletions(-)
+
+diff --git a/ublox_gps/include/ublox_gps/async_worker.hpp b/ublox_gps/include/ublox_gps/async_worker.hpp
+index 2315163ec42b074d563487f2abbc1100c7576821..bd72ad8b9d0006c1667c573d2ae456269864c064 100644
+--- a/ublox_gps/include/ublox_gps/async_worker.hpp
++++ b/ublox_gps/include/ublox_gps/async_worker.hpp
+@@ -39,7 +39,8 @@
+ 
+ #include <asio/buffer.hpp>
+ #include <asio/error_code.hpp>
+-#include <asio/io_service.hpp>
++#include <asio/io_context.hpp>
++#include <asio/post.hpp>
+ #include <asio/placeholders.hpp>
+ #include <asio/write.hpp>
+ #include <asio/ip/udp.hpp>
+@@ -63,7 +64,7 @@ class AsyncWorker final : public Worker {
+    * @param buffer_size the size of the input and output buffers
+    */
+   explicit AsyncWorker(std::shared_ptr<StreamT> stream,
+-                       std::shared_ptr<asio::io_service> io_service,
++                       std::shared_ptr<asio::io_context> io_service,
+                        std::size_t buffer_size,
+                        int debug,
+                        const rclcpp::Logger& logger);
+@@ -124,7 +125,7 @@ class AsyncWorker final : public Worker {
+   void doClose();
+ 
+   std::shared_ptr<StreamT> stream_; //!< The I/O stream
+-  std::shared_ptr<asio::io_service> io_service_; //!< The I/O service
++  std::shared_ptr<asio::io_context> io_service_; //!< The I/O service
+ 
+   std::mutex read_mutex_; //!< Lock for the input buffer
+   std::condition_variable read_condition_;
+@@ -150,7 +151,7 @@ class AsyncWorker final : public Worker {
+ 
+ template <typename StreamT>
+ AsyncWorker<StreamT>::AsyncWorker(std::shared_ptr<StreamT> stream,
+-        std::shared_ptr<asio::io_service> io_service,
++        std::shared_ptr<asio::io_context> io_service,
+         std::size_t buffer_size,
+         int debug,
+         const rclcpp::Logger& logger)
+@@ -159,13 +160,13 @@ AsyncWorker<StreamT>::AsyncWorker(std::shared_ptr<StreamT> stream,
+ 
+   out_.reserve(buffer_size);
+ 
+-  io_service_->post(std::bind(&AsyncWorker<StreamT>::doRead, this));
++  asio::post(*io_service_, std::bind(&AsyncWorker<StreamT>::doRead, this));
+   background_thread_ = std::make_shared<std::thread>([this]{ io_service_->run(); });
+ }
+ 
+ template <typename StreamT>
+ AsyncWorker<StreamT>::~AsyncWorker() {
+-  io_service_->post(std::bind(&AsyncWorker<StreamT>::doClose, this));
++  asio::post(*io_service_, std::bind(&AsyncWorker<StreamT>::doClose, this));
+   background_thread_->join();
+   //io_service_->reset();
+ }
+@@ -185,7 +186,7 @@ bool AsyncWorker<StreamT>::send(const unsigned char* data,
+   }
+   out_.insert(out_.end(), data, data + size);
+ 
+-  io_service_->post(std::bind(&AsyncWorker<StreamT>::doWrite, this));
++  asio::post(*io_service_, std::bind(&AsyncWorker<StreamT>::doWrite, this));
+   return true;
+ }
+ 
+@@ -314,7 +315,7 @@ void AsyncWorker<StreamT>::readEnd(const asio::error_code& error,
+   }
+ 
+   if (!stopping_) {
+-    io_service_->post(std::bind(&AsyncWorker<StreamT>::doRead, this));
++    asio::post(*io_service_, std::bind(&AsyncWorker<StreamT>::doRead, this));
+   }
+ }
+ 

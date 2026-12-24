@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Sun, 13 Dec 2026 16:31:20 +0000
+Subject: Windows support and test fixes from the RCR Windows branch
+
+---
+ ament_mypy/ament_mypy/main.py | 41 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/ament_mypy/ament_mypy/main.py b/ament_mypy/ament_mypy/main.py
+index ed71ecd7bfdf792d0cc2338d274fa05bedb83fb8..be3e0e6ca6a714c672798f1672cedeb6d6a03682 100755
+--- a/ament_mypy/ament_mypy/main.py
++++ b/ament_mypy/ament_mypy/main.py
+@@ -163,11 +163,50 @@ def _generate_mypy_report(paths: List[str],
+             mypy_argv.append('--disable-error-code=str-unpack')
+     except Exception:
+         pass
++
++    short_typeshed = _windows_short_typeshed_dir()
++    if short_typeshed is not None:
++        mypy_argv.append('--custom-typeshed-dir')
++        mypy_argv.append(short_typeshed)
++
+     mypy_argv += paths
+-    res = mypy.api.run(mypy_argv)  # type: Tuple[str, str, int]
++    try:
++        res = mypy.api.run(mypy_argv)  # type: Tuple[str, str, int]
++    finally:
++        if short_typeshed is not None:
++            import shutil
++            shutil.rmtree(short_typeshed, ignore_errors=True)
+     return res
+ 
+ 
++def _windows_short_typeshed_dir() -> Optional[str]:
++    """Return a short-path copy of mypy's bundled typeshed, or None.
++
++    On Windows, Bazel materializes a py_test's runfiles as real copies (not
++    symlinks), so mypy's bundled typeshed lives far below the 260-character
++    MAX_PATH limit. Windows then only exposes those files through the
++    extended-length ``\\\\?\\`` path prefix, but mypy records its typeshed
++    directory without that prefix. Its "is this file part of typeshed?" check
++    therefore fails and every stdlib stub is reported as a user module that
++    "shadows library module ..." (e.g. ``sys``), failing the check with
++    spurious errors. Copying typeshed to a short temporary path keeps every
++    path under MAX_PATH, so no prefixing happens and mypy recognizes its own
++    typeshed again. Only needed on Windows; other platforms return None and
++    use mypy's typeshed in place.
++    """
++    if os.name != 'nt':
++        return None
++    import mypy
++    bundled = os.path.join(os.path.dirname(mypy.__file__), 'typeshed')
++    if not os.path.isdir(bundled):
++        return None
++    import shutil
++    import tempfile
++    short_dir = tempfile.mkdtemp(prefix='ament_mypy_ts_')
++    shutil.copytree(bundled, short_dir, dirs_exist_ok=True)
++    return short_dir
++
++
+ def _get_xunit_content(errors: List[Match],
+                        testname: str,
+                        filenames: List[str],

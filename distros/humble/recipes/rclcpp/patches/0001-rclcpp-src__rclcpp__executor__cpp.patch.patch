@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclcpp: src__rclcpp__executor__cpp.patch
+
+Imported from modules/rclcpp/32.0.3-1.rcr.1/patches/src__rclcpp__executor__cpp.patch.
+---
+ rclcpp/src/rclcpp/executor.cpp | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/rclcpp/src/rclcpp/executor.cpp b/rclcpp/src/rclcpp/executor.cpp
+index a406cb6e8efa7a9eade089bff17e5f4d7fd1ad09..f251c73fd4781a3508a89852e7d60103f3546cf5 100644
+--- a/rclcpp/src/rclcpp/executor.cpp
++++ b/rclcpp/src/rclcpp/executor.cpp
+@@ -16,6 +16,7 @@
+ #include <memory>
+ #include <map>
+ #include <string>
++#include <thread>
+ #include <type_traits>
+ #include <utility>
+ #include <vector>
+@@ -486,7 +487,15 @@ Executor::spin_once(std::chrono::nanoseconds timeout)
+ void
+ Executor::cancel()
+ {
+-  spinning.store(false);
++  if (!spinning.exchange(false)) {
++    const auto start = std::chrono::steady_clock::now();
++    while (!spinning.load() &&
++      std::chrono::steady_clock::now() - start < std::chrono::milliseconds(10))
++    {
++      std::this_thread::yield();
++    }
++    spinning.store(false);
++  }
+   try {
+     interrupt_guard_condition_.trigger();
+   } catch (const rclcpp::exceptions::RCLError & ex) {

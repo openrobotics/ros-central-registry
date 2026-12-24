@@ -1,0 +1,188 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
+load("@ament_cmake_ros_core//:defs.bzl", "ros_local_defines")
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes")
+load("@rules_python//python:defs.bzl", "py_library")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:BSD-3-Clause",
+    ],
+    license_text = "LICENSE",
+)
+
+DEPENDENCIES = {
+    "@mrpt_graphs//:mrpt_graphs": "@mrpt_graphs//:mrpt_graphs_library",
+    "@mrpt_obs//:mrpt_obs": "@mrpt_obs//:mrpt_obs_library",
+    "@rosdep-liboctomap-dev//:octomap_shared": "@rosdep-liboctomap-dev//:octomap",
+}
+
+CC_DEPS = [
+    "@rosdep-eigen//:eigen",
+    "@rosdep-pybind11-dev//:pybind11",
+    "@rules_python//python/cc:current_py_cc_headers",
+]
+
+cc_library(
+    name = "mrpt_maps_library",
+    srcs = glob(
+        [
+            "src/**/*.cpp",
+            "src/**/*.h",
+            "src/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = glob(
+        [
+            "include/**/*.h",
+            "include/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + [
+        ":config_h",
+    ],
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "include",
+        "src",
+    ],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + CC_DEPS,
+)
+
+cc_shared_library(
+    name = "mrpt_maps",
+    dynamic_deps = DEPENDENCIES.keys(),
+    deps = [":mrpt_maps_library"],
+)
+
+cc_library(
+    name = "_bindings_library",
+    srcs = ["python_bindings/mrpt_maps_py.cpp"],
+    hdrs = glob(
+        [
+            "include/**/*.h",
+            "include/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + [
+        ":config_h",
+    ],
+    copts = [
+        "-Wno-missing-template-arg-list-after-template-kw",
+    ],
+    includes = [
+        "_gen/include",
+        "include",
+        "src",
+    ],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + CC_DEPS + [":mrpt_maps_library"],
+)
+
+cc_shared_library(
+    name = "_bindings",
+    dynamic_deps = DEPENDENCIES.keys(),
+    shared_lib_name = "mrpt/maps/_bindings.so",
+    deps = [":_bindings_library"],
+)
+
+py_library(
+    name = "mrpt",
+    srcs = ["python/mrpt/maps/__init__.py"],
+    imports = ["python"],
+    deps = [
+        "@mrpt_graphs//:mrpt",
+        "@mrpt_obs//:mrpt",
+    ],
+)
+
+expand_template(
+    name = "config_h",
+    out = "_gen/include/mrpt/maps/config.h",
+    substitutions = {},
+    template = "config.h.in",
+)
+
+ament_index(
+    name = "ament_index",
+    libraries = [
+        ":mrpt_maps",
+    ],
+    package_xml = "package.xml",
+    sonames = {
+        "mrpt_maps": [
+            "libmrpt_maps.so.3.3",
+            "libmrpt_maps.so.3.3.1",
+        ],
+    },
+    deps = [
+        "@mrpt_graphs//:ament_index",
+        "@mrpt_obs//:ament_index",
+    ],
+)
+
+ament_index(
+    name = "ament_runtime",
+    libraries = [
+        ":mrpt_maps",
+    ],
+    package_xml = "package.xml",
+    deps = [":ament_index"],
+)
+
+ament_package(
+    build_type = "cmake",
+    cmake_export_dependencies = False,
+    cmake_export_include_directories = False,
+    cmake_export_libraries = False,
+    cmake_export_targets = False,
+    egg_info = False,
+    headers = [
+        ":config_h",
+    ] + glob(
+        [
+            "include/**/*.h",
+            "include/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    include_prefix = "",
+    install_package_xml = False,
+    package_xml = "package.xml",
+    python = [
+        ":mrpt",
+        ":_bindings",
+    ],
+    python_strip_prefix = "python",
+    deps = [":ament_runtime"] + [":ament_index"] + [
+        "@mrpt_graphs//:ament_package",
+        "@mrpt_obs//:ament_package",
+    ],
+)

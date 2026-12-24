@@ -1,0 +1,178 @@
+load("@ament_cmake_core//:defs.bzl", "ament_index", "ament_package")
+load("@ament_cmake_ros_core//:defs.bzl", "ros_local_defines")
+load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@rules_license//rules:license.bzl", "license")
+load("@rules_python//python:defs.bzl", "py_library")
+
+package(
+    default_applicable_licenses = [":package_license"],
+    default_visibility = ["//visibility:public"],
+)
+
+license(
+    name = "package_license",
+    license_kinds = [
+        "@rules_license//licenses/spdx:BSD-3-Clause",
+    ],
+    license_text = "LICENSE",
+)
+
+DEPENDENCIES = {
+    "@mrpt_tfest//:mrpt_tfest": "@mrpt_tfest//:mrpt_tfest_library",
+    "@mrpt_viz//:mrpt_viz": "@mrpt_viz//:mrpt_viz_library",
+    "@rosdep-tinyxml2//:tinyxml2": "@rosdep-tinyxml2//:tinyxml2_library",
+}
+
+CC_DEPS = [
+    "@rosdep-eigen//:eigen",
+    "@rosdep-pybind11-dev//:pybind11",
+    "@rules_python//python/cc:current_py_cc_headers",
+]
+
+cc_library(
+    name = "mrpt_obs_library",
+    srcs = glob(
+        [
+            "src/**/*.cpp",
+            "src/**/*.h",
+            "src/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = glob(
+        [
+            "include/**/*.h",
+            "include/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + [":config_h"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    includes = [
+        "_gen/include",
+        "include",
+        "src",
+    ],
+    local_defines = ros_local_defines() + ["_FILE_OFFSET_BITS=64"],
+    deps = DEPENDENCIES.values() + CC_DEPS,
+)
+
+cc_shared_library(
+    name = "mrpt_obs",
+    dynamic_deps = DEPENDENCIES.keys(),
+    exports_filter = ["//:__subpackages__"],
+    deps = [":mrpt_obs_library"],
+)
+
+cc_library(
+    name = "_bindings_library",
+    srcs = ["python_bindings/mrpt_obs_py.cpp"],
+    hdrs = glob(
+        [
+            "include/**/*.h",
+            "include/**/*.hpp",
+        ],
+        allow_empty = True,
+    ) + [":config_h"],
+    copts = ["-Wno-missing-template-arg-list-after-template-kw"],
+    includes = [
+        "_gen/include",
+        "include",
+        "src",
+    ],
+    local_defines = ros_local_defines(),
+    deps = DEPENDENCIES.values() + CC_DEPS + [":mrpt_obs_library"],
+)
+
+cc_shared_library(
+    name = "_bindings",
+    dynamic_deps = DEPENDENCIES.keys() + [":mrpt_obs"],
+    exports_filter = ["//:__subpackages__"],
+    shared_lib_name = "mrpt/obs/_bindings.so",
+    deps = [":_bindings_library"],
+)
+
+py_library(
+    name = "mrpt",
+    srcs = ["python/mrpt/obs/__init__.py"],
+    imports = ["python"],
+    deps = [
+        "@mrpt_tfest//:mrpt",
+        "@mrpt_viz//:mrpt",
+    ],
+)
+
+expand_template(
+    name = "config_h",
+    out = "_gen/include/mrpt/obs/config.h",
+    substitutions = {
+        "${CMAKE_MRPT_HAS_TINYXML2_SYSTEM}": "1",
+        "${CMAKE_MRPT_HAS_TINYXML2}": "1",
+    },
+    template = "config.h.in",
+)
+
+ament_index(
+    name = "ament_index",
+    libraries = [
+        ":mrpt_obs",
+    ],
+    package_xml = "package.xml",
+    sonames = {
+        "mrpt_obs": [
+            "libmrpt_obs.so.3.3",
+            "libmrpt_obs.so.3.3.1",
+        ],
+    },
+    deps = [
+        "@mrpt_common//:ament_index",
+        "@mrpt_tfest//:ament_index",
+        "@mrpt_viz//:ament_index",
+    ],
+)
+
+ament_index(
+    name = "ament_runtime",
+    libraries = [
+        ":mrpt_obs",
+    ],
+    package_xml = "package.xml",
+    sonames = {
+        "mrpt_obs": [
+            "libmrpt_obs.so.3.3",
+            "libmrpt_obs.so.3.3.1",
+        ],
+    },
+    deps = [":ament_index"],
+)
+
+ament_package(
+    build_type = "cmake",
+    cmake_export_dependencies = False,
+    cmake_export_include_directories = False,
+    cmake_export_libraries = False,
+    cmake_export_targets = False,
+    egg_info = False,
+    headers = [
+        ":config_h",
+    ] + glob(
+        [
+            "include/**/*.h",
+            "include/**/*.hpp",
+        ],
+        allow_empty = True,
+    ),
+    include_prefix = "",
+    install_package_xml = False,
+    package_xml = "package.xml",
+    python = [
+        ":mrpt",
+        ":_bindings",
+    ],
+    python_strip_prefix = "python",
+    deps = [":ament_runtime"] + [":ament_index"] + [
+        "@mrpt_common//:ament_package",
+        "@mrpt_tfest//:ament_package",
+        "@mrpt_viz//:ament_package",
+    ],
+)

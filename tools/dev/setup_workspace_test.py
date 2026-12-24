@@ -256,5 +256,36 @@ class FlatReposTest(unittest.TestCase):
         self.assertNotIn("extends", text)
 
 
+class FilterVendoredOverridesTest(unittest.TestCase):
+    SAMPLE = (
+        "# header\n\n"
+        'single_version_override(\n    module_name = "cppzmq",\n    version = "4.10.0",\n)\n\n'
+        'single_version_override(\n    module_name = "gz-math",\n    version = "9.3.0",\n)\n\n'
+        'single_version_override(\n    module_name = "gz-msgs",\n    version = "12.0.2",\n)\n\n'
+        'single_version_override(\n    module_name = "gz-transport",\n    version = "15.1.0",\n)\n\n'
+        'single_version_override(\n    module_name = "gz-utils",\n    version = "4.0.0",\n)\n\n'
+        'single_version_override(\n    module_name = "gz-tools",\n    version = "2.0.3",\n)\n\n'
+        'single_version_override(\n    module_name = "gz-sim",\n    version = "10.5.0",\n)\n\n'
+        'single_version_override(\n    module_name = "sdformat",\n    version = "16.1.0",\n)\n'
+    )
+
+    def test_keeps_all_with_gz_vendor(self):
+        out = sw.filter_vendored_overrides(self.SAMPLE, {"gz_sim_vendor": "src/gz_sim_vendor"})
+        self.assertEqual(out, self.SAMPLE)
+
+    def test_keeps_ros_gz_subset_without_gz_vendor(self):
+        out = sw.filter_vendored_overrides(self.SAMPLE, {"ros_gz_bridge": "src/ros_gz/ros_gz_bridge"})
+        for kept in ("cppzmq", "gz-math", "gz-msgs", "gz-transport", "gz-utils"):
+            self.assertIn(f'module_name = "{kept}"', out)
+        for dropped in ("gz-tools", "gz-sim", "sdformat"):
+            self.assertNotIn(f'module_name = "{dropped}"', out)
+
+    def test_drops_all_gz_without_gz_packages(self):
+        out = sw.filter_vendored_overrides(self.SAMPLE, {"rclcpp": "src/rclcpp/rclcpp"})
+        self.assertIn('module_name = "cppzmq"', out)
+        for dropped in ("gz-math", "gz-msgs", "gz-transport", "gz-utils", "gz-tools", "gz-sim", "sdformat"):
+            self.assertNotIn(f'module_name = "{dropped}"', out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROS Central Registry <rcr@openrobotics.org>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: rclcpp:
+ test__rclcpp__executors__test_executors_busy_waiting__cpp.patch
+
+Imported from modules/rclcpp/32.0.3-1.rcr.1/patches/test__rclcpp__executors__test_executors_busy_waiting__cpp.patch.
+---
+ .../rclcpp/executors/test_executors_busy_waiting.cpp  | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/rclcpp/test/rclcpp/executors/test_executors_busy_waiting.cpp b/rclcpp/test/rclcpp/executors/test_executors_busy_waiting.cpp
+index bc3ce4b62d88a0032bec4967fc0318c5de884225..4eb2a99bdfbad1e317e1a76d9de969a7bef7712f 100644
+--- a/rclcpp/test/rclcpp/executors/test_executors_busy_waiting.cpp
++++ b/rclcpp/test/rclcpp/executors/test_executors_busy_waiting.cpp
+@@ -143,9 +143,9 @@ TYPED_TEST(TestBusyWaiting, test_spin)
+   bool first_check_passed = false;
+ 
+   this->set_up_and_trigger_waitable([&cv, &cv_m, &first_check_passed]() {
++      std::unique_lock<std::mutex> lk(cv_m);
+       cv.notify_one();
+       if (!first_check_passed) {
+-        std::unique_lock<std::mutex> lk(cv_m);
+         cv.wait_for(lk, 1s, [&]() {return first_check_passed;});
+       }
+   });
+@@ -158,17 +158,20 @@ TYPED_TEST(TestBusyWaiting, test_spin)
+   // wait until thread has started (first execute of waitable)
+   {
+     std::unique_lock<std::mutex> lk(cv_m);
+-    cv.wait_for(lk, 10s);
++    cv.wait_for(lk, 10s, [this]() {return this->waitable->get_count() > 0u;});
+   }
+   EXPECT_GT(this->waitable->get_count(), 0u);
+ 
+-  first_check_passed = true;
++  {
++    std::lock_guard<std::mutex> lk(cv_m);
++    first_check_passed = true;
++  }
+   cv.notify_one();
+ 
+   // wait until the executor has finished (second execute of waitable)
+   {
+     std::unique_lock<std::mutex> lk(cv_m);
+-    cv.wait_for(lk, 10s);
++    cv.wait_for(lk, 10s, [this]() {return this->waitable->get_count() >= 2u;});
+   }
+   EXPECT_EQ(this->waitable->get_count(), 2u);
+ 

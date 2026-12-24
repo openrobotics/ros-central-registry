@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Thu, 24 Dec 2026 19:42:11 +0000
+Subject: rviz: fix remaining Ogre 14 SceneNode API calls and switch robot_link
+ to gz-math
+
+Signed-off-by: Andrew Symington <simmers@google.com>
+---
+ .../interaction/selection_renderer.cpp        |  9 +++++++--
+ rviz_common/src/rviz_common/render_panel.cpp  |  6 ++++--
+ .../src/rviz_common/visualization_manager.cpp |  9 +++++++--
+ .../displays/camera/camera_display.cpp        | 16 ++++++++++-----
+ .../rviz_default_plugins/robot/robot_link.cpp | 20 +++++++++----------
+ .../fps/fps_view_controller.cpp               |  2 +-
+ .../src/internal/rviz_scene_test.cpp          |  4 ++--
+ 7 files changed, 42 insertions(+), 24 deletions(-)
+
+diff --git a/rviz_common/src/rviz_common/interaction/selection_renderer.cpp b/rviz_common/src/rviz_common/interaction/selection_renderer.cpp
+index bdcdf0f36b1a960e4144c53ff2fc0c1b1601d83e..2639da1a4b1c978ae2d4cbe8503402eb21e86532 100644
+--- a/rviz_common/src/rviz_common/interaction/selection_renderer.cpp
++++ b/rviz_common/src/rviz_common/interaction/selection_renderer.cpp
+@@ -67,6 +67,9 @@ void SelectionRenderer::initialize(Ogre::Camera * camera, Ogre::SceneManager * s
+ {
+   camera_ = camera;
+   scene_manager_ = scene_manager;
++  if (camera_ && !camera_->getParentSceneNode() && scene_manager_) {
++    scene_manager_->getRootSceneNode()->createChildSceneNode()->attachObject(camera_);
++  }
+ 
+   fallback_pick_material_ = Ogre::MaterialManager::getSingleton().getByName(
+     "rviz/DefaultPickAndDepth");
+@@ -165,8 +168,10 @@ void SelectionRenderer::configureCamera(
+ 
+   camera_->setCustomProjectionMatrix(true, scale_matrix * trans_matrix * proj_matrix);
+ 
+-  camera_->setPosition(viewport->getCamera()->getDerivedPosition());
+-  camera_->setOrientation(viewport->getCamera()->getDerivedOrientation());
++  if (auto * camera_node = camera_->getParentSceneNode()) {
++    camera_node->setPosition(viewport->getCamera()->getDerivedPosition());
++    camera_node->setOrientation(viewport->getCamera()->getDerivedOrientation());
++  }
+ }
+ 
+ float SelectionRenderer::getRelativeCoordinate(float coordinate, int dimension) const
+diff --git a/rviz_common/src/rviz_common/render_panel.cpp b/rviz_common/src/rviz_common/render_panel.cpp
+index 273426aa886808f078e32e60c464ed75b89f8ec8..8e73e9dc65af5466787733c979e4eeaf9b5d92a1 100644
+--- a/rviz_common/src/rviz_common/render_panel.cpp
++++ b/rviz_common/src/rviz_common/render_panel.cpp
+@@ -109,8 +109,10 @@ void RenderPanel::initialize(DisplayContext * context, bool use_main_scene)
+     camera_name = "RenderPanelCamera" + std::to_string(count++);
+     auto default_camera_ = context_->getSceneManager()->createCamera(camera_name);
+     default_camera_->setNearClipDistance(0.01f);
+-    default_camera_->setPosition(default_camera_pose_);
+-    default_camera_->lookAt(Ogre::Vector3(0, 0, 0));
++    auto camera_node = context_->getSceneManager()->getRootSceneNode()->createChildSceneNode();
++    camera_node->attachObject(default_camera_);
++    camera_node->setPosition(default_camera_pose_);
++    camera_node->lookAt(Ogre::Vector3(0, 0, 0), Ogre::Node::TS_WORLD);
+ 
+     rviz_rendering::RenderWindowOgreAdapter::setOgreCamera(render_window_, default_camera_);
+   }
+diff --git a/rviz_common/src/rviz_common/visualization_manager.cpp b/rviz_common/src/rviz_common/visualization_manager.cpp
+index 6a80f11b601f8276eee9cd10f38c6411867234c6..cc55063840202b95cbf65d7f44913d6a92f3b9b7 100644
+--- a/rviz_common/src/rviz_common/visualization_manager.cpp
++++ b/rviz_common/src/rviz_common/visualization_manager.cpp
+@@ -443,8 +443,13 @@ void VisualizationManager::onUpdate()
+     view_manager_->getCurrent()->getCamera())
+   {
+     using rviz_rendering::RenderWindowOgreAdapter;
+-    RenderWindowOgreAdapter::getDirectionalLight(render_panel_->getRenderWindow())->setDirection(
+-      view_manager_->getCurrent()->getCamera()->getDerivedDirection());
++    if (auto * light_node =
++      RenderWindowOgreAdapter::getDirectionalLight(render_panel_->getRenderWindow())
++      ->getParentSceneNode())
++    {
++      light_node->setDirection(
++        view_manager_->getCurrent()->getCamera()->getDerivedDirection());
++    }
+   }
+ 
+   frame_count_++;
+diff --git a/rviz_default_plugins/src/rviz_default_plugins/displays/camera/camera_display.cpp b/rviz_default_plugins/src/rviz_default_plugins/displays/camera/camera_display.cpp
+index 0285bad9a6c395e60fb1a6d999eacbc50327a98e..7183880f60cf8b5dc2367c04a651649e581c1b72 100644
+--- a/rviz_default_plugins/src/rviz_default_plugins/displays/camera/camera_display.cpp
++++ b/rviz_default_plugins/src/rviz_default_plugins/displays/camera/camera_display.cpp
+@@ -393,8 +393,11 @@ void CameraDisplay::clear()
+     "No CameraInfo received on [" + QString::fromStdString(camera_info_topic) + "]. "
+     "Topic may not exist.");
+ 
+-  rviz_rendering::RenderWindowOgreAdapter::getOgreCamera(
+-    render_panel_->getRenderWindow())->setPosition(rviz_common::RenderPanel::default_camera_pose_);
++  if (auto * camera_node = rviz_rendering::RenderWindowOgreAdapter::getOgreCamera(
++      render_panel_->getRenderWindow())->getParentSceneNode())
++  {
++    camera_node->setPosition(rviz_common::RenderPanel::default_camera_pose_);
++  }
+ 
+   if (tf_filter_) {
+     tf_filter_->clear();
+@@ -503,9 +506,12 @@ bool CameraDisplay::updateCamera()
+   }
+ 
+   auto render_window = render_panel_->getRenderWindow();
+-  rviz_rendering::RenderWindowOgreAdapter::getOgreCamera(render_window)->setPosition(position);
+-  rviz_rendering::RenderWindowOgreAdapter::getOgreCamera(render_window)
+-  ->setOrientation(orientation);
++  if (auto * camera_node =
++    rviz_rendering::RenderWindowOgreAdapter::getOgreCamera(render_window)->getParentSceneNode())
++  {
++    camera_node->setPosition(position);
++    camera_node->setOrientation(orientation);
++  }
+ 
+   Ogre::Vector2 zoom = getZoomFromInfo(info, dimensions);
+   Ogre::Matrix4 proj_matrix = calculateProjectionMatrix(info, dimensions, zoom);
+diff --git a/rviz_default_plugins/src/rviz_default_plugins/robot/robot_link.cpp b/rviz_default_plugins/src/rviz_default_plugins/robot/robot_link.cpp
+index cd9c7447636e058a5e6669a7e5905a368611691e..6eb71f1bf0ef7454da6e6123db0c15bfd31bfd34 100644
+--- a/rviz_default_plugins/src/rviz_default_plugins/robot/robot_link.cpp
++++ b/rviz_default_plugins/src/rviz_default_plugins/robot/robot_link.cpp
+@@ -50,11 +50,11 @@
+ 
+ #include <QFileInfo>  // NOLINT cpplint cannot handle include order here
+ 
+-#include <ignition/math/Inertial.hh>
+-#include <ignition/math/MassMatrix3.hh>
+-#include <ignition/math/Pose3.hh>
+-#include <ignition/math/Quaternion.hh>
+-#include <ignition/math/Vector3.hh>
++#include <gz/math/Inertial.hh>
++#include <gz/math/MassMatrix3.hh>
++#include <gz/math/Pose3.hh>
++#include <gz/math/Quaternion.hh>
++#include <gz/math/Vector3.hh>
+ 
+ #include "resource_retriever/retriever.hpp"
+ 
+@@ -877,18 +877,18 @@ void RobotLink::createMass(const urdf::LinkConstSharedPtr & link)
+ void RobotLink::createInertia(const urdf::LinkConstSharedPtr & link)
+ {
+   if (link->inertial) {
+-    const ignition::math::Vector3d i_xx_yy_zz(
++    const gz::math::Vector3d i_xx_yy_zz(
+       link->inertial->ixx,
+       link->inertial->iyy,
+       link->inertial->izz);
+-    const ignition::math::Vector3d Ixyxzyz(
++    const gz::math::Vector3d Ixyxzyz(
+       link->inertial->ixy,
+       link->inertial->ixz,
+       link->inertial->iyz);
+-    ignition::math::MassMatrix3d mass_matrix(link->inertial->mass, i_xx_yy_zz, Ixyxzyz);
++    gz::math::MassMatrix3d mass_matrix(link->inertial->mass, i_xx_yy_zz, Ixyxzyz);
+ 
+-    ignition::math::Vector3d box_scale;
+-    ignition::math::Quaterniond box_rot;
++    gz::math::Vector3d box_scale;
++    gz::math::Quaterniond box_rot;
+     if (!mass_matrix.EquivalentBox(box_scale, box_rot)) {
+       // Invalid inertia, load with default scale
+       if (link->parent_joint && link->parent_joint->type != urdf::Joint::FIXED) {
+diff --git a/rviz_default_plugins/src/rviz_default_plugins/view_controllers/fps/fps_view_controller.cpp b/rviz_default_plugins/src/rviz_default_plugins/view_controllers/fps/fps_view_controller.cpp
+index b342e38f56473aebb0a740800a3d2edd2f94381f..82500a34ad475da5e15c7ea73000d1b7a83ebdf5 100644
+--- a/rviz_default_plugins/src/rviz_default_plugins/view_controllers/fps/fps_view_controller.cpp
++++ b/rviz_default_plugins/src/rviz_default_plugins/view_controllers/fps/fps_view_controller.cpp
+@@ -215,7 +215,7 @@ void FPSViewController::update(float dt, float ros_dt)
+ 
+ void FPSViewController::lookAt(const Ogre::Vector3 & point)
+ {
+-  camera_->lookAt(point);
++  camera_scene_node_->lookAt(point, Ogre::Node::TS_WORLD);
+   setPropertiesFromCamera(camera_);
+ }
+ 
+diff --git a/rviz_visual_testing_framework/src/internal/rviz_scene_test.cpp b/rviz_visual_testing_framework/src/internal/rviz_scene_test.cpp
+index 2de7a45779113d3073d7fcd3e1719971bc3fd997..b766d3b582fd17952be6a13cfc651246d6efb16a 100644
+--- a/rviz_visual_testing_framework/src/internal/rviz_scene_test.cpp
++++ b/rviz_visual_testing_framework/src/internal/rviz_scene_test.cpp
+@@ -68,7 +68,7 @@ void RvizTestScene::setUpCamera()
+   cam_node_ = manager_->getRootSceneNode()->createChildSceneNode();
+   cam_node_->attachObject(camera_);
+   cam_node_->setPosition(cam_pose_);
+-  camera_->lookAt(cam_look_at_vector_);
++  cam_node_->lookAt(cam_look_at_vector_, Ogre::Node::TS_WORLD);
+ }
+ 
+ void RvizTestScene::installCamera()
+@@ -102,5 +102,5 @@ void RvizTestScene::setCamPose(Ogre::Vector3 pose)
+ 
+ void RvizTestScene::setLookAt(Ogre::Vector3 look_at)
+ {
+-  camera_->lookAt(look_at);
++  cam_node_->lookAt(look_at, Ogre::Node::TS_WORLD);
+ }

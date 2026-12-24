@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Thu, 24 Dec 2026 19:10:37 +0000
+Subject: rviz: fix Ogre 14 SceneNode API and Qt 6 compatibility
+
+Signed-off-by: Andrew Symington <simmers@google.com>
+---
+ .../rviz_common/properties/ros_action_property.hpp     |  8 ++++----
+ .../rviz_common/properties/ros_topic_property.hpp      |  8 +++++---
+ rviz_common/src/rviz_common/add_display_dialog.cpp     |  3 +--
+ .../src/rviz_common/properties/property_tree_model.cpp |  1 +
+ .../src/rviz_common/properties/ros_action_property.cpp |  6 +++---
+ .../src/rviz_common/properties/ros_topic_property.cpp  |  4 ++--
+ rviz_common/src/rviz_common/tool_manager.cpp           |  4 ++--
+ rviz_common/src/rviz_common/visualization_frame.cpp    |  3 ++-
+ .../displays/depth_cloud/depth_cloud_display.cpp       | 10 +++++-----
+ .../src/rviz_rendering/ogre_render_window_impl.cpp     |  8 +++++---
+ 10 files changed, 30 insertions(+), 25 deletions(-)
+
+diff --git a/rviz_common/include/rviz_common/properties/ros_action_property.hpp b/rviz_common/include/rviz_common/properties/ros_action_property.hpp
+index a47d9793a5d05cc5ef73082bad756281f59ecf81..39e77d776f928ba8334f25ed75bff55b18621d79 100644
+--- a/rviz_common/include/rviz_common/properties/ros_action_property.hpp
++++ b/rviz_common/include/rviz_common/properties/ros_action_property.hpp
+@@ -30,7 +30,7 @@
+ #define RVIZ_COMMON__PROPERTIES__ROS_ACTION_PROPERTY_HPP_
+ 
+ #include <QObject>
+-#include <QRegExp>
++#include <QRegularExpression>
+ #include <QString>
+ 
+ #include <memory>
+@@ -90,20 +90,20 @@ public:
+     const QString & default_value = QString(),
+     const QString & action_type = QString(),
+     const QString & description = QString(),
+-    const QRegExp & filter = QRegExp(),
++    const QRegularExpression & filter = QRegularExpression(),
+     Property * parent = 0,
+     const char * changed_slot = 0,
+     QObject * receiver = 0);
+ 
+   void enableFilter(bool enabled);
+ 
+-  QRegExp filter() const;
++  QRegularExpression filter() const;
+ 
+ protected Q_SLOTS:
+   void fillActionList() override;
+ 
+ private:
+-  QRegExp filter_;
++  QRegularExpression filter_;
+   bool filter_enabled_;
+ };
+ 
+diff --git a/rviz_common/include/rviz_common/properties/ros_topic_property.hpp b/rviz_common/include/rviz_common/properties/ros_topic_property.hpp
+index c55303e6debd4948cfc18c58ce780757a84cc18b..fbfedee45922a299bba2ae0a35752e5496c5d906 100644
+--- a/rviz_common/include/rviz_common/properties/ros_topic_property.hpp
++++ b/rviz_common/include/rviz_common/properties/ros_topic_property.hpp
+@@ -31,6 +31,8 @@
+ 
+ #include <string>
+ 
++#include <QRegularExpression>
++
+ #include "rviz_common/properties/editable_enum_property.hpp"
+ #include "rviz_common/ros_integration/ros_node_abstraction_iface.hpp"
+ #include "rviz_common/visibility_control.hpp"
+@@ -89,20 +91,20 @@ public:
+     const QString & default_value = QString(),
+     const QString & message_type = QString(),
+     const QString & description = QString(),
+-    const QRegExp & filter = QRegExp(),
++    const QRegularExpression & filter = QRegularExpression(),
+     Property * parent = 0,
+     const char * changed_slot = 0,
+     QObject * receiver = 0);
+ 
+   void enableFilter(bool enabled);
+ 
+-  QRegExp filter() const;
++  QRegularExpression filter() const;
+ 
+ protected Q_SLOTS:
+   void fillTopicList() override;
+ 
+ private:
+-  QRegExp filter_;
++  QRegularExpression filter_;
+   bool filter_enabled_;
+ };
+ 
+diff --git a/rviz_common/src/rviz_common/add_display_dialog.cpp b/rviz_common/src/rviz_common/add_display_dialog.cpp
+index c8908087336d5f3976e5261c1ee404971b67d129..7049a608a45b841f827378d8764c94924fcdb66c 100644
+--- a/rviz_common/src/rviz_common/add_display_dialog.cpp
++++ b/rviz_common/src/rviz_common/add_display_dialog.cpp
+@@ -652,8 +652,7 @@ void TopicDisplayWidget::findPlugins(DisplayFactory * factory)
+       // For now, we assume that all types supported by plugins have the form
+       // "<pkg_name>/msg/<type_name>", though in the future zero or more namespaces may be
+       // permitted.
+-      QRegExp delim("/");
+-      QStringList topic_type_parts = topic_type.split(delim);
++      QStringList topic_type_parts = topic_type.split("/");
+       if (topic_type_parts.size() == 2) {
+         topic_type = topic_type_parts.at(0) + "/msg/" + topic_type_parts.at(1);
+         RVIZ_COMMON_LOG_WARNING_STREAM(
+diff --git a/rviz_common/src/rviz_common/properties/property_tree_model.cpp b/rviz_common/src/rviz_common/properties/property_tree_model.cpp
+index da7b04ff6cb5732ab74d63dc6554dd78854126e6..7617214180a81f5074cb9f831e5df1766c68115e 100644
+--- a/rviz_common/src/rviz_common/properties/property_tree_model.cpp
++++ b/rviz_common/src/rviz_common/properties/property_tree_model.cpp
+@@ -32,6 +32,7 @@
+ 
+ #include <cstdio>
+ 
++#include <QIODevice>  // NOLINT: cpplint is unable to handle the include order here
+ #include <QMimeData>  // NOLINT: cpplint is unable to handle the include order here
+ #include <QStringList>  // NOLINT: cpplint is unable to handle the include order here
+ 
+diff --git a/rviz_common/src/rviz_common/properties/ros_action_property.cpp b/rviz_common/src/rviz_common/properties/ros_action_property.cpp
+index c187eb4bfe69c43fba26004b0bf14b9e36f78457..91f1ec6a225e7ce4b378180357c252a57081a183 100644
+--- a/rviz_common/src/rviz_common/properties/ros_action_property.cpp
++++ b/rviz_common/src/rviz_common/properties/ros_action_property.cpp
+@@ -34,7 +34,7 @@
+ 
+ #include <QApplication>  // NOLINT: cpplint can't handle Qt imports
+ #include <QObject>  // NOLINT: cpplint can't handle Qt imports
+-#include <QRegExp>  // NOLINT: cpplint can't handle Qt imports
++#include <QRegularExpression>  // NOLINT: cpplint can't handle Qt imports
+ #include <QString>  // NOLINT: cpplint can't handle Qt imports
+ #include <QStringList>  // NOLINT: cpplint can't handle Qt imports
+ 
+@@ -121,7 +121,7 @@ RosFilteredActionProperty::RosFilteredActionProperty(
+   const QString & default_value,
+   const QString & action_type,
+   const QString & description,
+-  const QRegExp & filter,
++  const QRegularExpression & filter,
+   Property * parent,
+   const char * changed_slot,
+   QObject * receiver)
+@@ -137,7 +137,7 @@ void RosFilteredActionProperty::enableFilter(bool enabled)
+   fillActionList();
+ }
+ 
+-QRegExp RosFilteredActionProperty::filter() const
++QRegularExpression RosFilteredActionProperty::filter() const
+ {
+   return filter_;
+ }
+diff --git a/rviz_common/src/rviz_common/properties/ros_topic_property.cpp b/rviz_common/src/rviz_common/properties/ros_topic_property.cpp
+index 6a1fab396667135bb048f00d06893a72d8cbcb99..a3b56cdc3e8dd63bc9859178b63491912a8fdd13 100644
+--- a/rviz_common/src/rviz_common/properties/ros_topic_property.cpp
++++ b/rviz_common/src/rviz_common/properties/ros_topic_property.cpp
+@@ -94,7 +94,7 @@ RosFilteredTopicProperty::RosFilteredTopicProperty(
+   const QString & default_value,
+   const QString & message_type,
+   const QString & description,
+-  const QRegExp & filter,
++  const QRegularExpression & filter,
+   Property * parent,
+   const char * changed_slot,
+   QObject * receiver)
+@@ -110,7 +110,7 @@ void RosFilteredTopicProperty::enableFilter(bool enabled)
+   fillTopicList();
+ }
+ 
+-QRegExp RosFilteredTopicProperty::filter() const
++QRegularExpression RosFilteredTopicProperty::filter() const
+ {
+   return filter_;
+ }
+diff --git a/rviz_common/src/rviz_common/tool_manager.cpp b/rviz_common/src/rviz_common/tool_manager.cpp
+index 500b2a3b69a9e0c11f278f4173b05c4dcfb16269..7de9a76beeae23c8bef80715e9147b5111247767 100644
+--- a/rviz_common/src/rviz_common/tool_manager.cpp
++++ b/rviz_common/src/rviz_common/tool_manager.cpp
+@@ -35,7 +35,7 @@
+ 
+ #include <QKeyEvent>  // NOLINT: cpplint is unable to handle the include order here
+ #include <QKeySequence>  // NOLINT: cpplint is unable to handle the include order here
+-#include <QRegExp>  // NOLINT: cpplint is unable to handle the include order here
++#include <QRegularExpression>  // NOLINT: cpplint is unable to handle the include order here
+ 
+ #include "rviz_common/logging.hpp"
+ 
+@@ -52,7 +52,7 @@ using rviz_common::properties::PropertyTreeModel;
+ 
+ QString addSpaceToCamelCase(QString input)
+ {
+-  QRegExp re = QRegExp("([A-Z])([a-z]*)");
++  QRegularExpression re("([A-Z])([a-z]*)");
+   input.replace(re, " \\1\\2");
+   return input.trimmed();
+ }
+diff --git a/rviz_common/src/rviz_common/visualization_frame.cpp b/rviz_common/src/rviz_common/visualization_frame.cpp
+index e7e389551bd8987ff3ebd71f7bda6f46d2b4a217..ac33d12b847ec1059d9922936252fe27c2e3c2c0 100644
+--- a/rviz_common/src/rviz_common/visualization_frame.cpp
++++ b/rviz_common/src/rviz_common/visualization_frame.cpp
+@@ -41,6 +41,7 @@
+ #include <OgreMeshManager.h>
+ #include <OgreMaterialManager.h>
+ 
++#include <QActionGroup>  // NOLINT cpplint cannot handle include order here
+ #include <QApplication>  // NOLINT cpplint cannot handle include order here
+ #include <QCloseEvent>  // NOLINT cpplint cannot handle include order here
+ #include <QDesktopServices>  // NOLINT cpplint cannot handle include order here
+@@ -281,7 +282,7 @@ void VisualizationFrame::initialize(
+   QWidget * central_widget = new QWidget(this);
+   QHBoxLayout * central_layout = new QHBoxLayout;
+   central_layout->setSpacing(0);
+-  central_layout->setMargin(0);
++  central_layout->setContentsMargins(0, 0, 0, 0);
+ 
+   render_panel_ = new RenderPanel(central_widget);
+ 
+diff --git a/rviz_default_plugins/src/rviz_default_plugins/displays/depth_cloud/depth_cloud_display.cpp b/rviz_default_plugins/src/rviz_default_plugins/displays/depth_cloud/depth_cloud_display.cpp
+index 1b09e0b922166d568292ca7d320cb71e84928da9..edb2c87018a531a2dfbf926ba0ef169273e32f5b 100644
+--- a/rviz_default_plugins/src/rviz_default_plugins/displays/depth_cloud/depth_cloud_display.cpp
++++ b/rviz_default_plugins/src/rviz_default_plugins/displays/depth_cloud/depth_cloud_display.cpp
+@@ -33,7 +33,7 @@
+ #include <Ogre.h>
+ #include <tf2_ros/message_filter.h>
+ 
+-#include <QRegExp>
++#include <QRegularExpression>
+ 
+ #include <iostream>
+ #include <functional>
+@@ -81,8 +81,8 @@ DepthCloudDisplay::DepthCloudDisplay()
+ {
+   ml_depth_data_ = std::make_unique<rviz_common::MultiLayerDepth>();
+   // Depth map properties
+-  QRegExp depth_filter("depth");
+-  depth_filter.setCaseSensitivity(Qt::CaseInsensitive);
++  QRegularExpression depth_filter(
++    "depth", QRegularExpression::CaseInsensitiveOption);
+ 
+   reliability_policy_property_ = new rviz_common::properties::EditableEnumProperty(
+     "Reliability Policy",
+@@ -123,8 +123,8 @@ DepthCloudDisplay::DepthCloudDisplay()
+   depth_transport_property_->setStdString("raw");
+ 
+   // color image properties
+-  QRegExp color_filter("color|rgb|bgr|gray|mono");
+-  color_filter.setCaseSensitivity(Qt::CaseInsensitive);
++  QRegularExpression color_filter(
++    "color|rgb|bgr|gray|mono", QRegularExpression::CaseInsensitiveOption);
+ 
+   color_topic_property_ = new rviz_common::properties::RosFilteredTopicProperty(
+     "Color Image Topic", "",
+diff --git a/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp b/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp
+index 4d43fae9a057b87c5784462c95233167ab3046f9..c9a1671e3ec7f3df50bda3e584659b8da106fc3c 100644
+--- a/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp
++++ b/rviz_rendering/src/rviz_rendering/ogre_render_window_impl.cpp
+@@ -221,16 +221,18 @@ RenderWindowImpl::initialize()
+ 
+     ogre_directional_light_ = ogre_scene_manager_->createLight("MainDirectional");
+     ogre_directional_light_->setType(Ogre::Light::LT_DIRECTIONAL);
+-    ogre_directional_light_->setDirection(Ogre::Vector3(-1, 0, -1));
+     ogre_directional_light_->setDiffuseColour(Ogre::ColourValue(1.0f, 1.0f, 1.0f));
++    auto light_node = ogre_scene_manager_->getRootSceneNode()->createChildSceneNode();
++    light_node->setDirection(Ogre::Vector3(-1, 0, -1));
++    light_node->attachObject(ogre_directional_light_);
+ 
+     ogre_camera_ = ogre_scene_manager_->createCamera("MainCamera");
+     ogre_camera_->setNearClipDistance(0.1f);
+     ogre_camera_->setFarClipDistance(200.0f);
+ 
+     auto camera_node_ = ogre_scene_manager_->getRootSceneNode()->createChildSceneNode();
+-    ogre_camera_->setPosition(Ogre::Vector3(0.0f, 10.0f, 10.0f));
+-    ogre_camera_->lookAt(Ogre::Vector3(0.0f, 0.0f, 0.0f));
++    camera_node_->setPosition(Ogre::Vector3(0.0f, 10.0f, 10.0f));
++    camera_node_->lookAt(Ogre::Vector3(0.0f, 0.0f, 0.0f), Ogre::Node::TS_WORLD);
+     camera_node_->attachObject(ogre_camera_);
+   }
+ 

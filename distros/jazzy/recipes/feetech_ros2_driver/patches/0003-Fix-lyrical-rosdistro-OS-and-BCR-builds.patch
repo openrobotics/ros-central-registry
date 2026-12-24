@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Symington <simmers@google.com>
+Date: Fri, 18 Dec 2026 16:47:30 +0000
+Subject: Fix lyrical rosdistro OS and BCR builds
+
+---
+ .../feetech_ros2_driver.hpp                   | 16 ++++
+ src/feetech_ros2_driver.cpp                   | 77 ++++++++++++++++++-
+ 2 files changed, 91 insertions(+), 2 deletions(-)
+
+diff --git a/include/feetech_ros2_driver/feetech_ros2_driver.hpp b/include/feetech_ros2_driver/feetech_ros2_driver.hpp
+index 42a565d553d54e8d9e3774244cc45659fb4d1529..9de2c839d76cc1803ed38bb7ffef5f5ee9fb38ba 100644
+--- a/include/feetech_ros2_driver/feetech_ros2_driver.hpp
++++ b/include/feetech_ros2_driver/feetech_ros2_driver.hpp
+@@ -6,8 +6,10 @@
+ #include <hardware_interface/hardware_info.hpp>
+ #include <hardware_interface/system_interface.hpp>
+ #include <map>
++#include <memory>
+ #include <rclcpp_lifecycle/node_interfaces/lifecycle_node_interface.hpp>
+ #include <rclcpp_lifecycle/state.hpp>
++#include <utility>
+ #include <vector>
+ 
+ #if __has_include(<hardware_interface/hardware_interface/version.h>)
+@@ -30,9 +32,15 @@ class FeetechHardwareInterface : public hardware_interface::SystemInterface {
+   CallbackReturn on_init(const hardware_interface::HardwareInfo& info) override;
+ #endif
+ 
++#if HARDWARE_INTERFACE_VERSION_GTE(6, 0, 0)
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> on_export_state_interfaces() override;
++
++  std::vector<hardware_interface::CommandInterface::SharedPtr> on_export_command_interfaces() override;
++#else
+   std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
+ 
+   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
++#endif
+ 
+   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
+ 
+@@ -55,5 +63,13 @@ class FeetechHardwareInterface : public hardware_interface::SystemInterface {
+   CallbackReturn load_yaml_config_and_warn_(JointIdConfigMap& out_yaml);
+   CallbackReturn configure_joints_(const JointIdConfigMap& yaml_by_id);
+   CallbackReturn validate_model_series_();
++
++#if HARDWARE_INTERFACE_VERSION_GTE(6, 0, 0)
++  void sync_state_interfaces_();
++  void sync_command_interfaces_to_handles_();
++  void sync_command_interfaces_from_handles_();
++  std::vector<std::pair<hardware_interface::StateInterface::SharedPtr, double*>> state_bindings_;
++  std::vector<std::pair<hardware_interface::CommandInterface::SharedPtr, double*>> command_bindings_;
++#endif
+ };
+ }  // namespace feetech_ros2_driver
+diff --git a/src/feetech_ros2_driver.cpp b/src/feetech_ros2_driver.cpp
+index af7ecd7462fea2df9e696c36b357b7becfb2e19d..e4982c333b43becaaa2a186e6a579ab6a3513f7e 100644
+--- a/src/feetech_ros2_driver.cpp
++++ b/src/feetech_ros2_driver.cpp
+@@ -1,6 +1,7 @@
+ #include <fmt/ranges.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <feetech_driver/common.hpp>
+ #include <feetech_driver/communication_protocol.hpp>
+ #include <feetech_ros2_driver/feetech_ros2_driver.hpp>
+@@ -149,7 +150,7 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
+                                                   {"acceleration", SMS_STS_ACC}}) {
+       if (const auto param_it = merged_params.find(parameter_name); param_it != merged_params.end()) {
+         const auto result = communication_protocol_->write(
+-            joint_ids_[i], address, std::experimental::make_array(static_cast<uint8_t>(std::stoi(param_it->second))));
++            joint_ids_[i], address, std::array<uint8_t, 1>{static_cast<uint8_t>(std::stoi(param_it->second))});
+         if (!result) {
+           spdlog::error("FeetechHardwareInterface::configure_joints_ -> {}", result.error());
+           return CallbackReturn::ERROR;
+@@ -230,6 +231,68 @@ CallbackReturn FeetechHardwareInterface::validate_model_series_() {
+   return CallbackReturn::SUCCESS;
+ }
+ 
++#if HARDWARE_INTERFACE_VERSION_GTE(6, 0, 0)
++void FeetechHardwareInterface::sync_state_interfaces_() {
++  for (auto& [handle, ptr] : state_bindings_) {
++    std::ignore = handle->set_value(*ptr);
++  }
++}
++
++void FeetechHardwareInterface::sync_command_interfaces_to_handles_() {
++  for (auto& [handle, ptr] : command_bindings_) {
++    std::ignore = handle->set_value(*ptr);
++  }
++}
++
++void FeetechHardwareInterface::sync_command_interfaces_from_handles_() {
++  for (auto& [handle, ptr] : command_bindings_) {
++    double val = *ptr;
++    if (handle->get_value(val, false)) {
++      *ptr = val;
++    }
++  }
++}
++
++std::vector<hardware_interface::StateInterface::ConstSharedPtr>
++FeetechHardwareInterface::on_export_state_interfaces() {
++  state_bindings_.clear();
++  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
++  state_hw_positions_.resize(info_.joints.size(), 0.0);
++  state_hw_velocities_.resize(info_.joints.size(), 0.0);
++  auto add_state = [&](const std::string& name, const std::string& iface, double* ptr) {
++    auto handle = std::make_shared<hardware_interface::StateInterface>(name, iface);
++    std::ignore = handle->set_value(*ptr);
++    state_bindings_.emplace_back(handle, ptr);
++    state_interfaces.emplace_back(handle);
++  };
++  for (uint i = 0; i < info_.joints.size(); i++) {
++    add_state(info_.joints[i].name, hardware_interface::HW_IF_POSITION, &state_hw_positions_[i]);
++    add_state(info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &state_hw_velocities_[i]);
++  }
++
++  return state_interfaces;
++}
++
++std::vector<hardware_interface::CommandInterface::SharedPtr>
++FeetechHardwareInterface::on_export_command_interfaces() {
++  command_bindings_.clear();
++  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
++  hw_positions_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
++  auto add_command = [&](const std::string& name, const std::string& iface, double* ptr) {
++    auto handle = std::make_shared<hardware_interface::CommandInterface>(name, iface);
++    std::ignore = handle->set_value(*ptr);
++    command_bindings_.emplace_back(handle, ptr);
++    command_interfaces.emplace_back(handle);
++  };
++  for (uint i = 0; i < info_.joints.size(); i++) {
++    if (!info_.joints[i].command_interfaces.empty()) {
++      add_command(info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_positions_[i]);
++    }
++  }
++
++  return command_interfaces;
++}
++#else
+ std::vector<hardware_interface::StateInterface> FeetechHardwareInterface::export_state_interfaces() {
+   std::vector<hardware_interface::StateInterface> state_interfaces;
+   state_hw_positions_.resize(info_.joints.size(), 0.0);
+@@ -253,6 +316,7 @@ std::vector<hardware_interface::CommandInterface> FeetechHardwareInterface::expo
+ 
+   return command_interfaces;
+ }
++#endif
+ 
+ hardware_interface::return_type FeetechHardwareInterface::read(const rclcpp::Time& /* time */,
+                                                                const rclcpp::Duration& /* period */) {
+@@ -271,11 +335,17 @@ hardware_interface::return_type FeetechHardwareInterface::read(const rclcpp::Tim
+     state_hw_velocities_[index] = feetech_driver::to_radians(
+         feetech_driver::from_sts(feetech_driver::WordBytes{.low = readings[2], .high = readings[3]}));
+   });
++#if HARDWARE_INTERFACE_VERSION_GTE(6, 0, 0)
++  sync_state_interfaces_();
++#endif
+   return hardware_interface::return_type::OK;
+ }
+ 
+ hardware_interface::return_type FeetechHardwareInterface::write(const rclcpp::Time& /* time */,
+                                                                 const rclcpp::Duration& /* period */) {
++#if HARDWARE_INTERFACE_VERSION_GTE(6, 0, 0)
++  sync_command_interfaces_from_handles_();
++#endif
+   // Create vectors only for joints that have command interfaces
+   std::vector<uint8_t> commanded_joint_ids;
+   std::vector<int> commanded_positions;
+@@ -310,13 +380,16 @@ CallbackReturn FeetechHardwareInterface::on_activate(const rclcpp_lifecycle::Sta
+   read(rclcpp::Time{}, rclcpp::Duration::from_seconds(0));
+   // Set the initial command to current joint positions
+   hw_positions_ = state_hw_positions_;
++#if HARDWARE_INTERFACE_VERSION_GTE(6, 0, 0)
++  sync_command_interfaces_to_handles_();
++#endif
+   return CallbackReturn::SUCCESS;
+ }
+ 
+ CallbackReturn FeetechHardwareInterface::on_deactivate(const rclcpp_lifecycle::State& /* previous_state */) {
+   // all joints torque off
+   const auto torque_disable_parameters =
+-      std::vector(joint_ids_.size(), std::experimental::make_array(static_cast<uint8_t>(0)));
++      std::vector(joint_ids_.size(), std::array<uint8_t, 1>{static_cast<uint8_t>(0)});
+   if (const auto result =
+           communication_protocol_->sync_write(joint_ids_, SMS_STS_TORQUE_ENABLE, torque_disable_parameters);
+       !result) {
