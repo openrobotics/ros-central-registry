@@ -757,6 +757,14 @@ filegroup(
     }}),
     visibility = ["//visibility:public"],
 )
+
+filegroup(
+    name = "base_runtime_data",
+    srcs = select({{
+{base_runtime_branches}
+    }}),
+    visibility = ["//visibility:public"],
+)
 {run}{base_image}{protoc}"""
 
 _HUB_BASE_IMAGE = """
@@ -798,6 +806,7 @@ alias(
 """
 
 def _hub_impl(rctx):
+    runtime_closures = {p: json.decode(v) for p, v in rctx.attr.runtime_closures.items()}
     for package, by_arch in rctx.attr.packages.items():
         aliases = []
         for target in ["hdrs", "libs", "files", "data"]:
@@ -806,6 +815,19 @@ def _hub_impl(rctx):
                 for arch, repo in sorted(json.decode(by_arch).items())
             ])
             aliases.append(_HUB_ALIAS.format(target = target, branches = branches))
+        rt_by_arch = runtime_closures.get(package, {})
+        rt_branches = "\n".join([
+            '        "{}": {},'.format(_ARCH_TO_CPU[arch], json.encode(["@{}//:data".format(r) for r in sorted(repos)]))
+            for arch, repos in sorted(rt_by_arch.items())
+        ] or ['        "//conditions:default": [],'])
+        aliases.append("""\
+filegroup(
+    name = "runtime_data",
+    srcs = select({{
+{branches}
+    }}),
+)
+""".format(branches = rt_branches))
         rctx.file(package + "/BUILD.bazel", _HUB_PACKAGE_BUILD.format(
             lock = rctx.attr.lock,
             aliases = "\n".join(aliases),
@@ -818,6 +840,7 @@ def _hub_impl(rctx):
     for package, by_arch in rctx.attr.packages.items():
         for arch, repo in json.decode(by_arch).items():
             all_data.setdefault(arch, []).append("@{}//:data".format(repo))
+    base_runtime = json.decode(rctx.attr.base_runtime_data) if rctx.attr.base_runtime_data else {}
     run = ""
     if rctx.attr.rootfs:
         run = _HUB_RUN.format(
@@ -838,6 +861,10 @@ def _hub_impl(rctx):
             '        "{}": {},'.format(_ARCH_TO_CPU[arch], json.encode(sorted(labels)))
             for arch, labels in sorted(all_data.items())
         ] or ['        "//conditions:default": [],']),
+        base_runtime_branches = "\n".join([
+            '        "{}": {},'.format(_ARCH_TO_CPU[arch], json.encode(["@{}//:data".format(r) for r in sorted(repos)]))
+            for arch, repos in sorted(base_runtime.items())
+        ] or ['        "//conditions:default": [],']),
         run = run,
         base_image = _HUB_BASE_IMAGE.format(repo = rctx.attr.base_image) if rctx.attr.base_image else "",
         protoc = _HUB_PROTOC.format(
@@ -856,6 +883,10 @@ _hub = repository_rule(
         # package -> JSON {arch: repository name}. Repositories made by the same
         # extension can see each other by name.
         "packages": attr.string_dict(),
+        # package -> JSON {arch: [repo_name, ...]} transitive runtime data closure.
+        "runtime_closures": attr.string_dict(),
+        # JSON {arch: [repo_name, ...]} for base runtime packages (test_packages closure).
+        "base_runtime_data": attr.string(),
         # arch -> repository holding that architecture's root filesystem.
         "rootfs": attr.string_dict(),
         # The repository holding the pulled base image, if the lock names one.
@@ -869,7 +900,7 @@ _hub = repository_rule(
 def _sanitize(name):
     return name.replace("+", "plus")
 
-def _closure(debs, roots):
+def _closure_names(debs, roots):
     """`roots` and everything they depend on in one architecture's locked packages, sorted by name."""
     seen = {}
     stack = list(roots)
@@ -881,7 +912,10 @@ def _closure(debs, roots):
             continue
         seen[name] = True
         stack.extend(debs[name].get("depends", []))
-    return [debs[name] for name in sorted(seen)]
+    return sorted(seen)
+
+def _closure(debs, roots):
+    return [debs[name] for name in _closure_names(debs, roots)]
 
 def _system_packages_impl(mctx):
     _bsdtar(name = "rosdep_bsdtar")
@@ -955,10 +989,20 @@ def _system_packages_impl(mctx):
                     version = lock.get("protoc", {}).get("version", ""),
                 )
                 protoc[cpu] = repo
+            runtime_closures = {}
+            base_runtime_data = {}
+            for arch, debs in lock["packages"].items():
+                for package in debs:
+                    repos = [packages[dep][arch] for dep in _closure_names(debs, [package]) if arch in packages.get(dep, {})]
+                    runtime_closures.setdefault(package, {})[arch] = repos
+                base_pkgs = _closure_names(debs, lock.get("test_packages", []))
+                base_runtime_data[arch] = [packages[dep][arch] for dep in base_pkgs if arch in packages.get(dep, {})]
             _hub(
                 name = tag.name,
                 lock = str(tag.lock),
                 packages = {p: json.encode(a) for p, a in packages.items()},
+                runtime_closures = {p: json.encode(a) for p, a in runtime_closures.items()},
+                base_runtime_data = json.encode(base_runtime_data),
                 rootfs = rootfs,
                 base_image = base_image,
                 protoc = protoc,

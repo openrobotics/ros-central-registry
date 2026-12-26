@@ -83,6 +83,7 @@ RosPackageArchiveInfo = provider(
         "merged_tar": "File: the package's files merged into the install prefix, as a tarball (an image layer).",
         "transitive_merged_tars": "depset of File: merged_tar of this package and the ROS packages it depends on.",
         "system_packages": "depset of string: distribution packages needed at runtime, transitively.",
+        "system_runtime_data": "depset of File: OS runtime package payloads (data.tar.* / .rpm), transitively.",
         "bcr_libs": "depset of File: transitive shared libraries harvested for bcr bundling (Tier 1).",
         "bcr_bundle_files": "depset of struct(dest, file): transitive Tier 2 runtime FHS assets.",
         "bcr_bundle_dev_files": "depset of struct(dest, file): transitive Tier 2 dev FHS assets.",
@@ -94,6 +95,7 @@ RosPackageSetInfo = provider(
     fields = {
         "dirs": "depset of File (tree artifacts): per-package output directories containing .tar/.deb/.rpm.",
         "merged_tars": "depset of File: per-package merged install-prefix tarballs (image layers).",
+        "system_runtime_data": "depset of File: OS runtime package payloads (data.tar.* / .rpm), transitively.",
         "bcr_libs": "depset of File: transitive shared libraries harvested for bcr bundling (Tier 1).",
         "bcr_bundle_files": "depset of struct(dest, file): transitive Tier 2 runtime FHS assets.",
         "bcr_bundle_dev_files": "depset of struct(dest, file): transitive Tier 2 dev FHS assets.",
@@ -106,6 +108,7 @@ _PackageDepsInfo = provider(
         "ros": "depset of string: ROS package names (ament_package targets reached).",
         "system_runtime": "depset of string: OS runtime packages (RosdepSystemInfo.runtime_packages reached).",
         "system_dev": "depset of string: OS dev packages (RosdepSystemInfo.dev_packages reached).",
+        "system_runtime_data": "depset of File: OS runtime package payloads (data.tar.* / .rpm) reached.",
         "vendored": "depset of string: rosdep-* proxy repo names reached (under bcr).",
         "ros_targets": "depset of Target: the ament_package targets reached.",
         "bcr_libs": "depset of File: transitive shared libraries harvested under bcr (Tier 1).",
@@ -155,11 +158,13 @@ def _package_deps_aspect_impl(target, ctx):
     if RosdepSystemInfo in target:
         system_runtime = [target[RosdepSystemInfo].runtime_packages]
         system_dev = [target[RosdepSystemInfo].dev_packages]
+        system_runtime_data = [target[RosdepSystemInfo].runtime_data]
         vendored = []
         own_bcr_libs = []
     else:
         system_runtime = []
         system_dev = []
+        system_runtime_data = []
         repo = ctx.label.repo_name.rstrip("+")
         vendored = [depset([repo])] if (repo.startswith("rosdep-") and not repo.startswith("rosdep-shim-")) else []
         own_bcr_libs = _dynamic_libs_of(target) if ctx.rule.kind != "ament_package_rule" else []
@@ -170,6 +175,7 @@ def _package_deps_aspect_impl(target, ctx):
     child_ros = depset(transitive = [c.ros for c in children])
     child_sys_rt = depset(transitive = system_runtime + [c.system_runtime for c in children])
     child_sys_dev = depset(transitive = system_dev + [c.system_dev for c in children])
+    all_sys_rt_data = depset(transitive = system_runtime_data + [c.system_runtime_data for c in children])
     child_vendored = depset(transitive = vendored + [c.vendored for c in children])
     child_packages = [c.packages for c in children]
     all_bcr_libs = depset(own_bcr_libs, transitive = [c.bcr_libs for c in children])
@@ -196,6 +202,7 @@ def _package_deps_aspect_impl(target, ctx):
             ros = depset([pkg_name]),
             system_runtime = depset(),
             system_dev = depset(),
+            system_runtime_data = all_sys_rt_data,
             vendored = depset(),
             ros_targets = depset([target]),
             bcr_libs = all_bcr_libs,
@@ -212,6 +219,7 @@ def _package_deps_aspect_impl(target, ctx):
         ros = child_ros,
         system_runtime = child_sys_rt,
         system_dev = child_sys_dev,
+        system_runtime_data = all_sys_rt_data,
         vendored = child_vendored,
         ros_targets = depset(transitive = [c.ros_targets for c in children]),
         bcr_libs = all_bcr_libs,
@@ -344,6 +352,10 @@ def _ros_package_archive_impl(ctx):
             merged_tar = merged,
             transitive_merged_tars = depset([merged], transitive = [d.transitive_merged_tars for d in dep_archives]),
             system_packages = depset(transitive = [system_rt] + [d.system_packages for d in dep_archives]),
+            system_runtime_data = depset(
+                transitive = [d[_PackageDepsInfo].system_runtime_data for d in ctx.attr.deps] +
+                             [d.system_runtime_data for d in dep_archives],
+            ),
             bcr_libs = bcr_libs,
             bcr_bundle_files = bcr_bundle_rt,
             bcr_bundle_dev_files = bcr_bundle_dev,
@@ -421,6 +433,7 @@ def _ros_package_set_impl(ctx):
         RosPackageSetInfo(
             dirs = out_dirs,
             merged_tars = depset(merged_tars),
+            system_runtime_data = depset(transitive = [d[_PackageDepsInfo].system_runtime_data for d in ctx.attr.deps]),
             bcr_libs = depset(transitive = [d[_PackageDepsInfo].bcr_libs for d in ctx.attr.deps]),
             bcr_bundle_files = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_files for d in ctx.attr.deps]),
             bcr_bundle_dev_files = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_dev_files for d in ctx.attr.deps]),
@@ -742,6 +755,42 @@ def ros_package_set_install_test(name, package_set, prefix = None, **kwargs):
         **kwargs
     )
 
+def _ros_os_deps_layer_impl(ctx):
+    payloads = depset(
+        ctx.files.base_runtime_data,
+        transitive = (
+            [p[RosPackageArchiveInfo].system_runtime_data for p in ctx.attr.packages] +
+            [s[RosPackageSetInfo].system_runtime_data for s in ctx.attr.package_sets]
+        ),
+    )
+    out = ctx.actions.declare_file(ctx.label.name + ".tar")
+    args = ctx.actions.args()
+    args.add("os-deps")
+    args.add("--bsdtar", ctx.file.bsdtar)
+    args.add("--out", out)
+    args.add_all(payloads)
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = [args],
+        inputs = payloads,
+        tools = [ctx.file.bsdtar],
+        outputs = [out],
+        mnemonic = "RosOsDepsLayer",
+        progress_message = "Bundling OS runtime deps layer %s" % ctx.label.name,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+_ros_os_deps_layer = rule(
+    implementation = _ros_os_deps_layer_impl,
+    attrs = {
+        "base_runtime_data": attr.label_list(allow_files = True),
+        "bsdtar": attr.label(default = Label("@rosdep_bsdtar//:tar"), allow_single_file = True, cfg = "exec"),
+        "package_sets": attr.label_list(providers = [RosPackageSetInfo]),
+        "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
+        "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
+    },
+)
+
 def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], prefix = None, tag = None, **kwargs):
     """A container image: the source's base root filesystem, the packages, and a setup.sh.
 
@@ -771,6 +820,10 @@ def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], pr
         [("@rosdep//:" + s, ["@platforms//:incompatible"]) for s in _OS_SOURCES],
         **{"//conditions:default": []}
     ))
+    os_only = select(dict(
+        [("@rosdep//:" + s, []) for s in _OS_SOURCES],
+        **{"//conditions:default": ["@platforms//:incompatible"]}
+    ))
     source = _source_select(lambda s: s)
     _merged_tars(
         name = name + "_package_tars",
@@ -785,6 +838,17 @@ def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], pr
         package_sets = package_sets,
         prefix = prefix or "",
         target_compatible_with = bcr_only,
+        visibility = ["//visibility:private"],
+    )
+    _ros_os_deps_layer(
+        name = name + "_os_deps",
+        base_runtime_data = select(dict(
+            [("@rosdep//:" + s, [Label("//container:{}_base_runtime_data".format(s))]) for s in _OS_SOURCES],
+            **{"//conditions:default": []}
+        )),
+        packages = packages,
+        package_sets = package_sets,
+        target_compatible_with = os_only,
         visibility = ["//visibility:private"],
     )
     _ros_setup_layer(
@@ -814,6 +878,12 @@ def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], pr
         visibility = ["//visibility:private"],
     )
     layer_from_tar(
+        name = name + "_os_deps_layer",
+        src = name + "_os_deps",
+        target_compatible_with = os_only,
+        visibility = ["//visibility:private"],
+    )
+    layer_from_tar(
         name = name + "_packages_layer",
         src = name + "_package_tars",
         target_compatible_with = compatible,
@@ -834,8 +904,8 @@ def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], pr
             **{"//conditions:default": Label("//container:bcr_base_image")}
         )),
         layers = select(dict(
-            [("@rosdep//:" + s, [name + "_base_layer"]) for s in TARBALL_BASE_SOURCES] +
-            [("@rosdep//:" + s, []) for s in IMAGE_BASE_SOURCES if s != "bcr"],
+            [("@rosdep//:" + s, [name + "_base_layer", name + "_os_deps_layer"]) for s in TARBALL_BASE_SOURCES] +
+            [("@rosdep//:" + s, [name + "_os_deps_layer"]) for s in IMAGE_BASE_SOURCES if s != "bcr"],
             **{"//conditions:default": [name + "_bcr_deps_layer"]}
         )) + [
             name + "_packages_layer",
@@ -847,11 +917,12 @@ def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], pr
             Label("//packaging:prefix_rolling"): {"ROS_DISTRO": "rolling"},
             "//conditions:default": {"ROS_DISTRO": "lyrical"},
         }),
-        cmd = select(dict(
-            [("@rosdep//:" + s, ["/bin/bash", "-c", "source /{}/setup.sh && exec bash".format(prefix)]) for s in _OS_SOURCES],
+        entrypoint = select(dict(
+            [("@rosdep//:" + s, ["/ros_entrypoint.sh"]) for s in _OS_SOURCES],
             **{"//conditions:default": None}
-        )) if prefix else select(dict(
-            [("@rosdep//:" + s, ["/bin/bash", "-c", "source /opt/ros/$ROS_DISTRO/setup.sh && exec bash"]) for s in _OS_SOURCES],
+        )),
+        cmd = select(dict(
+            [("@rosdep//:" + s, ["bash"]) for s in _OS_SOURCES],
             **{"//conditions:default": None}
         )),
         target_compatible_with = compatible,

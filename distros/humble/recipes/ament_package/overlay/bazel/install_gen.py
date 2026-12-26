@@ -314,7 +314,7 @@ def _write_export(out, cmake, base, export):
                _render("cmake/Export-noconfig.cmake.in", dict(base, TARGET_IMPORTS="\n".join(imports))))
 
 
-def generate_egg_info(spec, pkg, out, setup_cfg=None):
+def generate_egg_info(spec, pkg, out, setup_cfg=None, entry_points_files=None):
     """Write <pkg>-<version>-py<X.Y>.egg-info/ under `out` (the site-packages dir)."""
     name = spec.get("name") or pkg["name"]
     pyver = spec.get("pyver", "python3").replace("python", "")
@@ -344,6 +344,17 @@ def generate_egg_info(spec, pkg, out, setup_cfg=None):
                 lines = [ln.strip() for ln in raw_val.splitlines() if ln.strip()]
                 if lines:
                     entry_groups[group] = lines
+    for ep_file in entry_points_files or []:
+        if os.path.exists(ep_file):
+            ep_cfg = configparser.ConfigParser()
+            ep_cfg.optionxform = str
+            ep_cfg.read(ep_file, encoding="utf-8")
+            for group in ep_cfg.sections():
+                entry_groups.setdefault(group, [])
+                for k, v in ep_cfg.items(group):
+                    line = "%s = %s" % (k.strip(), v.strip())
+                    if line not in entry_groups[group]:
+                        entry_groups[group].append(line)
     scripts = spec.get("console_scripts", {})
     if scripts:
         entry_groups.setdefault("console_scripts", [])
@@ -365,6 +376,7 @@ def main():
     parser.add_argument("--spec", required=True)
     parser.add_argument("--package-xml", required=False)
     parser.add_argument("--setup-cfg", required=False)
+    parser.add_argument("--entry-points", action="append", default=[])
     parser.add_argument("--out", required=True)
     parser.add_argument("--egg-info-out", required=False)
     args = parser.parse_args()
@@ -385,7 +397,7 @@ def main():
     generate(spec, pkg, args.out)
     if args.egg_info_out:
         os.makedirs(args.egg_info_out, exist_ok=True)
-        generate_egg_info(spec, pkg, args.egg_info_out, args.setup_cfg)
+        generate_egg_info(spec, pkg, args.egg_info_out, args.setup_cfg, args.entry_points)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ RosdepSystemInfo = provider(
     fields = {
         "runtime_packages": "depset of system package names, e.g. 'libtinyxml2-11', for runtime Depends:/Requires:",
         "dev_packages": "depset of system dev package names, e.g. 'libtinyxml2-dev', for -dev Depends:/Requires:",
+        "runtime_data": "depset of File: runtime OS package payloads (data.tar.* / package.rpm) for image layers.",
     },
 )
 
@@ -319,6 +320,10 @@ def _rosdep_system_library_impl(ctx):
                 ctx.attr.dev_packages,
                 transitive = [d[RosdepSystemInfo].dev_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
             ),
+            runtime_data = depset(
+                ctx.files.runtime_data,
+                transitive = [d[RosdepSystemInfo].runtime_data for d in ctx.attr.deps if RosdepSystemInfo in d],
+            ),
         ),
     ]
 
@@ -345,6 +350,7 @@ cc_library facade and its cc_shared_library.""",
         "static_library_names": attr.string_list(doc = "Static library names to link: 'gtest' links libgtest.a."),
         "static_libraries": attr.label_list(allow_files = True, doc = "Static libraries, usually a -dev package's :libs."),
         "dev_packages": attr.string_list(doc = "System packages that provide the headers/dev files (derived from hdrs if omitted)."),
+        "runtime_data": attr.label_list(allow_files = True, doc = "Transitive runtime OS package payloads (:runtime_data) for container images."),
         "runtime_packages": attr.string_list(doc = "System packages that provide the libraries at runtime."),
         "shared_libraries": attr.label_list(allow_files = True, doc = "Shared libraries, usually a runtime package's :libs."),
     },
@@ -356,8 +362,20 @@ cc_library facade and its cc_shared_library.""",
     toolchains = use_cc_toolchain(),
 )
 
-def rosdep_system_library(name, hdrs = [], dev_packages = None, **kwargs):
-    """A C/C++ library provided by system packages; derives dev_packages from hdrs labels if omitted."""
+def _derive_runtime_data(labels):
+    """Derive @rosdep_<os>//<pkg>:runtime_data targets from :libs/:files labels."""
+    if type(labels) != "list":
+        return []
+    seen = {}
+    for lbl in labels:
+        if type(lbl) == "string" and lbl.startswith("@rosdep_") and "//" in lbl and ":" in lbl:
+            repo_and_pkg = lbl.rsplit(":", 1)[0]
+            if not repo_and_pkg.endswith("//"):
+                seen[repo_and_pkg + ":runtime_data"] = True
+    return sorted(seen.keys())
+
+def rosdep_system_library(name, hdrs = [], shared_libraries = [], dev_packages = None, runtime_data = None, **kwargs):
+    """A C/C++ library provided by system packages; derives dev_packages and runtime_data if omitted."""
     if dev_packages == None and type(hdrs) == "list":
         seen = {}
         for h in hdrs:
@@ -369,7 +387,9 @@ def rosdep_system_library(name, hdrs = [], dev_packages = None, **kwargs):
     _rosdep_system_library(
         name = name,
         hdrs = hdrs,
+        shared_libraries = shared_libraries,
         dev_packages = dev_packages if dev_packages != None else [],
+        runtime_data = runtime_data if runtime_data != None else _derive_runtime_data(shared_libraries),
         **kwargs
     )
 
@@ -416,10 +436,14 @@ def _rosdep_system_py_library_impl(ctx):
             dev_packages = depset(
                 transitive = [d[RosdepSystemInfo].dev_packages for d in ctx.attr.deps if RosdepSystemInfo in d],
             ),
+            runtime_data = depset(
+                ctx.files.runtime_data,
+                transitive = [d[RosdepSystemInfo].runtime_data for d in ctx.attr.deps if RosdepSystemInfo in d],
+            ),
         ),
     ]
 
-rosdep_system_py_library = rule(
+_rosdep_system_py_library = rule(
     implementation = _rosdep_system_py_library_impl,
     doc = """A Python package provided by a system package (see @rosdep//system_packages:extensions.bzl).
 
@@ -430,10 +454,23 @@ distribution built the package for (each dependency source's platform sets it)."
     attrs = {
         "data": attr.label_list(allow_files = True, doc = "Other runtime files, e.g. shared libraries its extensions load."),
         "deps": attr.label_list(doc = "Python packages this one imports."),
+        "runtime_data": attr.label_list(allow_files = True, doc = "Transitive runtime OS package payloads (:runtime_data) for container images."),
         "runtime_packages": attr.string_list(doc = "System packages that provide it at runtime."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The package's files, usually a system package's :files."),
     },
 )
+
+def rosdep_system_py_library(name, srcs = [], data = [], runtime_data = None, **kwargs):
+    """A Python package provided by system packages; derives runtime_data from srcs/data if omitted."""
+    _rosdep_system_py_library(
+        name = name,
+        srcs = srcs,
+        data = data,
+        runtime_data = runtime_data if runtime_data != None else _derive_runtime_data(
+            (srcs if type(srcs) == "list" else []) + (data if type(data) == "list" else []),
+        ),
+        **kwargs
+    )
 
 def _rloc(ctx, f):
     """Runfiles-relative path (same convention as Bazel's rlocationpath)."""

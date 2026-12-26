@@ -353,6 +353,14 @@ def _ament_package_impl(ctx):
     if ctx.file.setup_cfg:
         args.add("--setup-cfg", ctx.file.setup_cfg)
         inputs.append(ctx.file.setup_cfg)
+    if has_python and ctx.attr.egg_info:
+        seen_ep = {}
+        for target in ctx.attr.python:
+            for f in target[DefaultInfo].default_runfiles.files.to_list():
+                if f.basename == "entry_points.txt" and f.owner.repo_name == ctx.label.repo_name and f.path not in seen_ep:
+                    seen_ep[f.path] = True
+                    args.add("--entry-points", f)
+                    inputs.append(f)
     ctx.actions.run(
         executable = ctx.executable._install_gen,
         arguments = [args],
