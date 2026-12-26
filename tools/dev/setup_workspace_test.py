@@ -287,5 +287,32 @@ class FilterVendoredOverridesTest(unittest.TestCase):
             self.assertNotIn(f'module_name = "{dropped}"', out)
 
 
+class ApplyReleasePinsTest(unittest.TestCase):
+    def test_variant_layer_overrides_and_reports_fallbacks(self):
+        layer = {
+            "rcutils": {"type": "git", "url": "https://github.com/ros2/rcutils.git", "version": "dev-sha"},
+            "dev_only": {"type": "git", "url": "https://github.com/ros2/dev_only.git", "version": "dev-only-sha"},
+        }
+        release = {
+            "rcutils": {"type": "git", "url": "https://github.com/ros2/rcutils.git", "version": "rel-sha"},
+            "extra_pkg": {"type": "git", "url": "https://github.com/ros2/extra.git", "version": "extra-sha"},
+        }
+        pinned, fallbacks = sw.apply_release_pins(layer, release, all_layer=False)
+        self.assertEqual(set(pinned), {"rcutils", "dev_only"})
+        self.assertEqual(pinned["rcutils"]["version"], "rel-sha")
+        self.assertEqual(pinned["dev_only"]["version"], "dev-only-sha")
+        self.assertEqual(fallbacks, ["dev_only"])
+
+    def test_all_layer_uses_release_repos(self):
+        layer = {"rcutils": {"type": "git", "url": "https://github.com/ros2/rcutils.git", "version": "dev-sha"}}
+        release = {
+            "rcutils": {"type": "git", "url": "https://github.com/ros2/rcutils.git", "version": "rel-sha"},
+            "extra_pkg": {"type": "git", "url": "https://github.com/ros2/extra.git", "version": "extra-sha"},
+        }
+        pinned, fallbacks = sw.apply_release_pins(layer, release, all_layer=True)
+        self.assertEqual(set(pinned), {"rcutils", "extra_pkg"})
+        self.assertEqual(fallbacks, [])
+
+
 if __name__ == "__main__":
     unittest.main()

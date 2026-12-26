@@ -93,6 +93,7 @@ RosPackageSetInfo = provider(
     doc = "A collection of ROS packages built by ros_package_set, plus transitive bcr deps.",
     fields = {
         "dirs": "depset of File (tree artifacts): per-package output directories containing .tar/.deb/.rpm.",
+        "merged_tars": "depset of File: per-package merged install-prefix tarballs (image layers).",
         "bcr_libs": "depset of File: transitive shared libraries harvested for bcr bundling (Tier 1).",
         "bcr_bundle_files": "depset of struct(dest, file): transitive Tier 2 runtime FHS assets.",
         "bcr_bundle_dev_files": "depset of struct(dest, file): transitive Tier 2 dev FHS assets.",
@@ -383,12 +384,14 @@ def _ros_package_set_impl(ctx):
     packages = depset(transitive = [d[_PackageDepsInfo].packages for d in ctx.attr.deps]).to_list()
     seen = {}
     outputs = []
+    merged_tars = []
     manifest_lines = []
     for pkg in packages:
         if pkg.name in seen:
             continue
         seen[pkg.name] = True
         out_dir = ctx.actions.declare_directory(ctx.label.name + "/" + pkg.name)
+        merged_tar = ctx.actions.declare_file(ctx.label.name + "_tars/" + pkg.name + ".tar")
         system_deps = list(pkg.system_dev) if variant == "dev" else (source.base_depends + list(pkg.system_runtime))
         _run_package_action(
             ctx = ctx,
@@ -402,10 +405,11 @@ def _ros_package_set_impl(ctx):
             system_deps = system_deps,
             vendored_deps = list(pkg.vendored),
             out_dir = out_dir,
-            merged_tar = None,
+            merged_tar = merged_tar,
             manifest_name = ctx.label.name + "_manifests/" + pkg.name + "_files.json",
         )
         outputs.append(out_dir)
+        merged_tars.append(merged_tar)
         manifest_lines.append(pkg.name)
 
     manifest_file = ctx.actions.declare_file(ctx.label.name + ".packages.txt")
@@ -416,6 +420,7 @@ def _ros_package_set_impl(ctx):
         OutputGroupInfo(manifest = depset([manifest_file])),
         RosPackageSetInfo(
             dirs = out_dirs,
+            merged_tars = depset(merged_tars),
             bcr_libs = depset(transitive = [d[_PackageDepsInfo].bcr_libs for d in ctx.attr.deps]),
             bcr_bundle_files = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_files for d in ctx.attr.deps]),
             bcr_bundle_dev_files = depset(transitive = [d[_PackageDepsInfo].bcr_bundle_dev_files for d in ctx.attr.deps]),
@@ -562,7 +567,10 @@ _ros_setup_layer = rule(
 )
 
 def _merged_tars_impl(ctx):
-    tars = depset(transitive = [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages])
+    tars = depset(transitive = (
+        [p[RosPackageArchiveInfo].transitive_merged_tars for p in ctx.attr.packages] +
+        [s[RosPackageSetInfo].merged_tars for s in ctx.attr.package_sets]
+    ))
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     args = ctx.actions.args()
     args.add("concat")
@@ -580,6 +588,7 @@ def _merged_tars_impl(ctx):
 _merged_tars = rule(
     implementation = _merged_tars_impl,
     attrs = {
+        "package_sets": attr.label_list(providers = [RosPackageSetInfo]),
         "packages": attr.label_list(providers = [RosPackageArchiveInfo]),
         "_tool": attr.label(default = "//packaging:ros_pkg", executable = True, cfg = "exec"),
     },
@@ -733,20 +742,21 @@ def ros_package_set_install_test(name, package_set, prefix = None, **kwargs):
         **kwargs
     )
 
-def ros_package_image(name = "image", packages = [":pkg"], prefix = None, tag = None, **kwargs):
+def ros_package_image(name = "image", packages = [":pkg"], package_sets = [], prefix = None, tag = None, **kwargs):
     """A container image: the source's base root filesystem, the packages, and a setup.sh.
 
     Under any dependency source's config (including `bcr` on `distroless/cc-debian12`),
     this is an OCI image built on the distribution's own base: its published root
-    filesystem tarball as the first layer (ubuntu-resolute), or its registry image
-    pulled by digest (bcr, debian-trixie, fedora-44, fedora-45, rhel-10). Under `bcr`,
-    a deduplicated third-party deps layer (libc++/libc++abi/libunwind + Tier 1 .so libs +
-    Tier 2 RosdepBcrBundleInfo assets) is stacked beneath the ROS packages layer.
-    `bazel run :<name>_load` loads it into a local Docker/Podman/containerd.
+    filesystem tarball as the first layer (ubuntu-*), or its registry image
+    pulled by digest (bcr, debian-trixie, fedora-44, fedora-45, rhel-9, rhel-10).
+    Under `bcr`, a deduplicated third-party deps layer (libc++/libc++abi/libunwind +
+    Tier 1 .so libs + Tier 2 RosdepBcrBundleInfo assets) is stacked beneath the ROS
+    packages layer. `bazel run :<name>_load` loads it into Docker/Podman/containerd.
 
     Args:
         name: target name.
         packages: ros_package_archive targets to install (default `[":pkg"]`, runtime-only).
+        package_sets: ros_package_set targets to install (e.g. `[":ros_core_pkgs"]`).
         prefix: install prefix (opt/ros/<distro>).
         tag: image tag for the _load target (default ros-<module>:<source>,
             e.g. ros-rcutils:bcr or ros-rcutils:rhel-10).
@@ -765,12 +775,14 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = None, tag = 
     _merged_tars(
         name = name + "_package_tars",
         packages = packages,
+        package_sets = package_sets,
         target_compatible_with = compatible,
         visibility = ["//visibility:private"],
     )
     _ros_bcr_deps_layer(
         name = name + "_bcr_deps",
         packages = packages,
+        package_sets = package_sets,
         prefix = prefix or "",
         target_compatible_with = bcr_only,
         visibility = ["//visibility:private"],
@@ -856,4 +868,24 @@ def ros_package_image(name = "image", packages = [":pkg"], prefix = None, tag = 
         )),
         target_compatible_with = compatible,
         visibility = visibility,
+    )
+
+def ros_package_set_image(name, package_set, prefix = None, tag = None, **kwargs):
+    """An OCI/Docker image for an entire ros_package_set (e.g. ros_core, desktop_full).
+
+    Works under both `bcr` (distroless/cc + deduplicated third-party deps layer)
+    and every supported OS (`--config=ubuntu-resolute`, `--config=rhel-9`, etc.).
+    Also declares `:<name>_load` to load the image into Docker/Podman/containerd.
+    """
+    base_name = name[:-len("_image")] if name.endswith("_image") else name
+    ros_package_image(
+        name = name,
+        packages = [],
+        package_sets = [package_set],
+        prefix = prefix,
+        tag = tag or select(dict(
+            [("@rosdep//:" + s, "ros-{}:{}".format(base_name, s)) for s in _OS_SOURCES],
+            **{"//conditions:default": "ros-{}:bcr".format(base_name)}
+        )),
+        **kwargs
     )

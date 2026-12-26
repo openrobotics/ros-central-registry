@@ -873,7 +873,7 @@ def render_underlay_build_file(variant_names: List[str]) -> str:
     """
     lines = [
         'load("@ament_cmake_core//:defs.bzl", "ament_underlay")',
-        'load("@rosdep//packaging:defs.bzl", "ros_package_set", "ros_package_set_install_test")',
+        'load("@rosdep//packaging:defs.bzl", "ros_package_set", "ros_package_set_image", "ros_package_set_install_test")',
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
@@ -915,6 +915,11 @@ def render_underlay_build_file(variant_names: List[str]) -> str:
             "",
             "ros_package_set_install_test(",
             f'    name = "{target_name}_install_test",',
+            f'    package_set = ":{target_name}_pkgs",',
+            ")",
+            "",
+            "ros_package_set_image(",
+            f'    name = "{target_name}_image",',
             f'    package_set = ":{target_name}_pkgs",',
             ")",
             "",

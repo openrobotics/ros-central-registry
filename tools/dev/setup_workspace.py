@@ -142,17 +142,12 @@ def render_extra_repos(names: List[str], all_repos: Dict[str, dict], header: Opt
     return "\n".join(lines) + "\n"
 
 
-def run_vcs_import(layer_file: Path, src: Path) -> None:
-    """
-    Clone every repository the layer names (including what it `extends`) that
-    isn't in `src` yet. The layered file is flattened first: the vcs2l release
-    in the lock (1.1.7) doesn't follow `extends` and would only clone the
-    layer's own entries.
-    """
+def run_vcs_import_repos(repos: Dict[str, dict], src: Path) -> None:
+    """Clone every repository in `repos` that isn't in `src` yet."""
     src.mkdir(parents=True, exist_ok=True)
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".repos", delete=False) as flat:
-        flat.write(render_flat_repos(rl.read_layer(layer_file)))
+        flat.write(render_flat_repos(repos))
     # vcs2l's GitClient.get_git_version() crashes on non-numeric version parts
     # such as `2.98.0.rc2...`; filter to leading numeric components.
     vcs_shim = (
@@ -171,6 +166,42 @@ def run_vcs_import(layer_file: Path, src: Path) -> None:
         os.unlink(flat.name)
     if result.returncode != 0:
         raise rl.RecipeError(f"vcs import failed:\n{result.stdout}\n{result.stderr}")
+
+
+def run_vcs_import(layer_file: Path, src: Path) -> None:
+    """
+    Clone every repository the layer names (including what it `extends`) that
+    isn't in `src` yet. The layered file is flattened first: the vcs2l release
+    in the lock (1.1.7) doesn't follow `extends` and would only clone the
+    layer's own entries.
+    """
+    run_vcs_import_repos(rl.read_layer(layer_file), src)
+
+
+def apply_release_pins(
+    layer_repos: Dict[str, dict],
+    release_repos: Dict[str, dict],
+    all_layer: bool = False,
+) -> Tuple[Dict[str, dict], List[str]]:
+    """
+    Overlay exact release commit pins from `distros/<distro>/releases/<date>.repos`
+    onto `layer_repos`. For the full `rosdistro` layer (`all_layer=True`), returns
+    all repositories in `release_repos`; for a variant layer, keeps the variant's
+    repository set and overrides each entry present in `release_repos`.
+    Returns (pinned_repos, fallback_names) where `fallback_names` lists variant
+    repositories absent from `release_repos` that fell back to their dev pin.
+    """
+    if all_layer:
+        return dict(release_repos), []
+    pinned: Dict[str, dict] = {}
+    fallbacks: List[str] = []
+    for name, entry in layer_repos.items():
+        if name in release_repos:
+            pinned[name] = release_repos[name]
+        else:
+            pinned[name] = entry
+            fallbacks.append(name)
+    return pinned, sorted(fallbacks)
 
 
 def render_flat_repos(repos: Dict[str, dict]) -> str:
@@ -627,6 +658,9 @@ def main() -> None:
     parser.add_argument("--variant", required=True,
                         help="Layer to check out: ros_core, ros_base, desktop, perception, simulation, "
                              "desktop_full or rosdistro.")
+    parser.add_argument("--release", default=None,
+                        help="Dated rosdistro release tag (e.g. 2026-10-05) pinned in "
+                             "distros/<distro>/releases/<release>.repos.")
     parser.add_argument("--workspace", default=DEFAULT_WORKSPACE,
                         help=f"Workspace directory, relative to the repository root (default {DEFAULT_WORKSPACE}).")
     parser.add_argument("--repo", action="append", help="Only sync these repositories (repeatable).")
@@ -649,15 +683,33 @@ def main() -> None:
     repos = rl.read_layer(layer_file)
     layers = rl.layer_chain(layer_file)
     branch = rl.branch_name(args.distro)
+    all_repos = rl.distro_pins(distro_dir)
+    release_file: Optional[Path] = None
+    if args.release:
+        release_file = distro_dir / "releases" / f"{args.release}.repos"
+        if not release_file.exists():
+            sys.exit(
+                f"error: {release_file} does not exist; generate it first with:\n"
+                f"  bazel run //tools/dev:resolve_release -- --distro {args.distro} --release {args.release}"
+            )
+        release_repos = rl.read_layer(release_file)
+        repos, fallbacks = apply_release_pins(repos, release_repos, all_layer=(args.variant == rl.ALL_REPOS_LAYER))
+        all_repos.update(release_repos)
+        if fallbacks:
+            print(f"Note: {len(fallbacks)} variant repo(s) absent from {release_file.name}, "
+                  f"using dev pins: {', '.join(fallbacks)}")
 
     try:
         if not args.no_checkout:
-            print(f"Checking out {len(repos)} repositories from {layer_file.relative_to(repo_root)} ...")
-            run_vcs_import(layer_file, src)
+            src_desc = (
+                f"{layer_file.relative_to(repo_root)} @ {release_file.relative_to(repo_root)}"
+                if release_file else str(layer_file.relative_to(repo_root))
+            )
+            print(f"Checking out {len(repos)} repositories from {src_desc} ...")
+            run_vcs_import_repos(repos, src)
     except rl.RecipeError as e:
         sys.exit(f"error: {e}")
 
-    all_repos = rl.distro_pins(distro_dir)
     rosdistro_repos = rl.read_layer(distro_dir / "repos" / f"{rl.ALL_REPOS_LAYER}.repos")
     bazel_repos_file = distro_dir / "repos" / rl.BAZEL_REPOS_FILE
     # Recomputed from scratch every run, so repositories stop being added once
@@ -851,6 +903,17 @@ def main() -> None:
         if has_closure_test and ci.CLOSURE_TEST_PACKAGE in by_layer.get(layer, []):
             patterns.append("//closure/...")
         write_if_changed(workspace / f"ros-{layer}.txt", "\n".join(patterns) + "\n")
+    write_if_changed(
+        workspace / ".rcr-workspace.json",
+        json.dumps(
+            {
+                "distro": args.distro,
+                "variant": args.variant,
+                "release": args.release,
+            },
+            indent=2,
+        ) + "\n",
+    )
 
     # Report.
     failed = [r for r in reports if r.action in ("failed", "missing")]

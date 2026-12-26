@@ -13,6 +13,83 @@ Complete inventory of the **78** module versions from `bcr_staging/modules/` cur
 
 > **Note:** `llvm` (`archive_override` from `hermeticbuild/hermetic-llvm`), `rules_cc` (`0.2.31`), `libglvnd` (`1.7.0.bcr.1`), `magic_enum` (`0.9.8`), and all 39 legacy `qt*` modules (replaced by `rules_qt@0.1.1`) are already off `bcr_staging` in `distros/`.
 
+## Upstreaming Plan
+
+Ordered to reach **zero `bcr_staging` for all REP 2001 variants (`ros_core` → `desktop_full`)** as early as possible before clearing the `rosdistro` long tail.
+
+### Phase 0: Immediate Wins — Already Merged in BCR (8 modules → 70 left)
+Zero upstream PRs required. Bump pins in `distros/*/overrides.MODULE.bazel` (and adjust target names in `rosdep-*/bcr/BUILD.bazel` where needed), then verify with `bazel build --config=rosdistro`:
+- [ ] `libexpat` → `2.9.0`
+- [ ] `ffmpeg` → `7.1.1.bcr.beta.15` (or `9.0.1.beta.bcr.7`)
+- [ ] `poco` → `1.14.2-20250528.bcr.2`
+- [ ] `mujoco` → `4.1.0`+ (or `4.2.0` once PR #12545 lands)
+- [ ] `libjpeg_turbo` → `3.2.2`
+- [ ] `asmjit` → `0.0.0-20250628-a3199e8`
+- [ ] `dbus` → `1.16.2`
+- [ ] `suitesparse` → `7.12.3.bcr.1`
+
+### Phase 1: Land Open BCR PRs (5 modules → 65 left)
+Shepherd review/CI on existing PRs, then bump pins:
+- [ ] `zlib` ([PR #11196](https://github.com/bazelbuild/bazel-central-registry/pull/11196)) — highest leverage (92 lyrical recipes)
+- [ ] `semver` ([PR #12424](https://github.com/bazelbuild/bazel-central-registry/pull/12424)) — `bcr + OS`
+- [ ] `muparser` ([PR #12425](https://github.com/bazelbuild/bazel-central-registry/pull/12425))
+- [ ] `libserial` ([PR #12426](https://github.com/bazelbuild/bazel-central-registry/pull/12426))
+- [ ] `geos` ([PR #12428](https://github.com/bazelbuild/bazel-central-registry/pull/12428))
+
+### Phase 2: Clear `ros_core`, `ros_base`, and `desktop` (16 modules → 49 left)
+Mostly small patch PRs to existing BCR modules. Prioritize `bcr + OS` modules first:
+- **`bcr + OS` (4):**
+  - [ ] `fmt` (`12.2.1.bcr.1` — `FMT_DEPRECATED_HEAVY_CORE` + `LINKABLE_MORE_THAN_ONCE`; 134 recipes)
+  - [ ] `libuuid` (`2.42.4.bcr.2` — macOS `:uuid_system` alias)
+  - [ ] `freetype` (`2.15.0.bcr.1` — `LINKABLE_MORE_THAN_ONCE`)
+  - [ ] `ogre` (new BCR module `1.12.10` for `rviz_ogre_vendor`)
+- **`bcr` only, `ros_core` / `ros_base` (9):**
+  - [ ] `openssl` (`4.0.1.bcr.1` — 4 patches + `bazel/constants/*.bzl`; 39 recipes)
+  - [ ] `fastdds` (`3.4.2.bcr.2` — 5 patches + `USE_THIRDPARTY_SHARED_MUTEX=1`)
+  - [ ] `mimick` (`0.9.0.bcr.1` — `mach_o_plt_offsets_overflow.patch`)
+  - [ ] `lttng-ust` (`2.14.0.bcr.1` — Clang uatomic + SONAME + Linux compat)
+  - [ ] `lttng-tools` (new BCR module) + `popt` (`1.19.bcr.1`)
+  - [ ] `cppcheck` (`2.20.0.bcr.1`), `uncrustify` (`0.82.0.bcr.1`), `tinyxml` (`2.6.2.bcr.2` mirror URL fix)
+- **`bcr` only, `desktop` (3):**
+  - [ ] `libpng` (`1.6.59.bcr.2` — `LINKABLE_MORE_THAN_ONCE`)
+  - [ ] `libxcb` (`1.17.0.bcr.5` — disjoint extension IDs patch)
+  - [ ] `systemd` (`260.1.bcr.3` — Linux compat + `HAVE_EPOLL_PWAIT2=0`)
+
+### Phase 3: Clear `perception`, `simulation`, and `desktop_full` (13 modules → 36 left)
+- **Gazebo / `simulation` (`bcr + OS`, 8 modules — submit in dependency order):**
+  1. [ ] `sdformat` (`private_urdf_parser.patch`), `ogre-next` (C++23 + Metal patches), `gz-common` (`bazel_path_env.patch`), `draco` (new BCR module)
+  2. [ ] `gz-rendering` (Metal patches) → `gz-gui` (new BCR module, Qt 6 via `rules_qt`) → `gz-sim` (overlay + 4 patches) + `gz-tools` (new BCR module)
+- **Vision / `perception` (`bcr` only, 5 modules):**
+  1. [ ] `glfw` (`3.5.1.bcr.1` — `prefer_loaded_xkbcommon.patch`), `vtk` (new BCR module)
+  2. [ ] `pcl` (`1.15.1.bcr.5` — opt-in VTK/QVTK visualization flag; 51 recipes)
+  3. [ ] `opencv` (NEON patch + `rules_qt` highgui + `libwebp`) + `opencv_contrib` (new BCR module; 106 recipes)
+
+> **Community Launch Milestone:** After Phase 3, every REP 2001 variant (`ros_core` through `desktop_full`) builds on 100% upstream BCR with zero `bcr_staging`. Also cut an upstream `hermetic-llvm` BCR release carrying `shared-cxx-runtime.patch` so the `llvm` `archive_override` can be removed from `overrides.MODULE.bazel`.
+
+### Phase 4: Remaining Small Patch PRs to Existing BCR Modules (7 modules → 29 left)
+- [ ] `ceres-solver` (Bazel 9 `@rules_cc` loads; 17 recipes)
+- [ ] `glu` (hermetic `@egl-registry`/`@opengl-registry` headers; 8 recipes)
+- [ ] `cpp-httplib` (config flag to disable OpenSSL/zlib for PyTorch c10d)
+- [ ] `websocketpp` (Boost 1.87+ Asio patch)
+- [ ] `openvdb` (Clang template-keyword fix)
+- [ ] `fp16` (Bazel 9 `@rules_cc` loads)
+- [ ] `rules_cuda` (`--config=cuda` only — `cudart_static_archives_linkable_more_than_once` + `multiplatform_redist`)
+
+### Phase 5: New BCR Modules for the `rosdistro` Long Tail (29 modules → 0 left)
+Submit leaf modules before dependents:
+1. **Last `bcr + OS` module (1):** `lely-core` (`lely_core_libraries`)
+2. **PyTorch / `libtorch` cluster (7):**
+   - Parallel leaves: `cutlass@4.6.1`, `ittapi`, `sleef`, `gloo`, `fbgemm`, `kineto`
+   - Top-level: `libtorch` (after leaves + `cpp-httplib`)
+3. **Heavy GUI / multimedia / sim modules (4):** `graphicsmagick`, `wxwidgets`, `gstreamer`, `webots`
+4. **Small standalone hardware/sensor/utility leaves (17):**
+   - `avahi` → `libiio`; `bluez` → `cwiid`
+   - Independent: `babeltrace`, `gpsd`, `libcaer`, `libdc1394`, `libfreenect`, `libspnav`, `libtins`, `libuvc`, `openni2`, `phidget22`, `pybind11_json`, `xlink`, `zbar`
+
+### Guardrails
+- Add a CI check in `tools/dev/` rejecting any new `.rcr.` version in `distros/*/overrides.MODULE.bazel` or `distros/rosdep/vendored.yaml` against a shrinking allowlist.
+- Remove `--registry=file://.../bcr_staging` from generated `.bazelrc` files in `tools/dev/setup_workspace.py` once the allowlist reaches 0.
+
 ## 1. Pending — Upstream Fix Merged in BCR (8)
 
 Lowest-effort wins: upstream BCR already has the fix. Migrating these requires only updating the version pin (and any target name changes in the corresponding `rosdep-*/bcr/BUILD.bazel`).
