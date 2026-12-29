@@ -1,0 +1,26 @@
+--- a/src/filesystem.c
++++ b/src/filesystem.c
+@@ -529,7 +529,22 @@
+     return 0;
+   }
+ 
++#ifdef _WIN32
++  // stat() reports the size of a symbolic link itself (zero) rather than of
++  // its target, so open the file (which follows links) and query that.
++  HANDLE handle = CreateFileA(
++    file_path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++  if (INVALID_HANDLE_VALUE == handle) {
++    return 0;
++  }
++  LARGE_INTEGER file_size;
++  BOOL ok = GetFileSizeEx(handle, &file_size);
++  CloseHandle(handle);
++  return ok ? (size_t)(file_size.QuadPart) : 0;
++#else
+   struct stat stat_buffer;
+   int rc = stat(file_path, &stat_buffer);
+   return rc == 0 ? (size_t)(stat_buffer.st_size) : 0;
+-}
++#endif
++}
