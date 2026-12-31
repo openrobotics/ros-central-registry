@@ -24,7 +24,7 @@ sidesteps it entirely (see docs/source/design_choices.rst).
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 from xml.etree import ElementTree
 
 import requests
@@ -150,13 +150,14 @@ def _parse_github_owner_repo(repo_url: str) -> (str, str):
     return parts[-2], parts[-1]
 
 
-def fetch_distribution_yaml(distro: str, date: str) -> dict:
+def fetch_distribution_yaml(distro: str, date: str, commit: Optional[str] = None) -> dict:
     """
-    Fetch and parse distribution.yaml for a specific dated tag directly
-    from the official ros/rosdistro repo -- no rosdistro/rosinstall_generator
+    Fetch and parse distribution.yaml for a specific dated tag (or commit)
+    directly from the official ros/rosdistro repo -- no rosdistro/rosinstall_generator
     library, no distribution-cache indirection.
     """
-    url = f"https://raw.githubusercontent.com/ros/rosdistro/{distro}/{date}/{distro}/distribution.yaml"
+    ref = commit or f"{distro}/{date}"
+    url = f"https://raw.githubusercontent.com/ros/rosdistro/{ref}/{distro}/distribution.yaml"
     response = requests.get(url, timeout=60)
     response.raise_for_status()
     return yaml.safe_load(response.text)
@@ -245,6 +246,19 @@ def fetch_package_xml_dependencies(pkg_source: PackageSource) -> Set[str]:
     response.raise_for_status()
     return parse_package_xml_dependencies(response.text)
 
+
+
+def resolve_commit(ref: str) -> Tuple[str, str]:
+    """
+    Returns (full SHA, "YYYY-MM-DD" UTC commit date) for a ros/rosdistro ref,
+    for distros that are no longer tagged.
+    """
+    result = subprocess.run(
+        ["gh", "api", f"repos/ros/rosdistro/commits/{ref}", "-q", '.sha + " " + .commit.committer.date'],
+        check=True, capture_output=True, text=True,
+    )
+    sha, timestamp = result.stdout.split()
+    return sha, timestamp[:10]
 
 
 def list_new_tags(distro: str, already_bootstrapped: Set[str]) -> List[str]:
