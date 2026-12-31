@@ -307,8 +307,12 @@ def compute_rollup(
 
     metadata_path = modules_dir / module / "metadata.json"
     metadata = bzlmod_lib.read_metadata_json(metadata_path)
-    latest_published = bzlmod_lib.get_latest_non_yanked_version(metadata)
-    if bzlmod_lib.version_sort_key(current_version) != bzlmod_lib.version_sort_key(latest_published):
+    latest_published = bzlmod_lib.get_latest_non_yanked_version_of_distro(
+        metadata, bzlmod_lib.get_version_distro(current_version)
+    )
+    if latest_published is None or (
+        bzlmod_lib.version_sort_key(current_version) != bzlmod_lib.version_sort_key(latest_published)
+    ):
         raise RuntimeError(
             f"this workspace resolved {module} to {current_version}, but the "
             f"latest published version is {latest_published}. This "
