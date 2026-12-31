@@ -9,30 +9,37 @@ never do by hand. Read this before attempting either.
 ## Bootstrapping a new distro release — automated, nightly
 
 `.github/workflows/nightly_bootstrap.yml` runs every night at 08:00 UTC. It
-scans `ros/rosdistro` for any tag newer than what's already bootstrapped here
-and, for each one, runs:
+checks `ros/rosdistro` for a tag newer than what's already bootstrapped here
+and, if there is one, runs:
 
 ```shell
-bazel run //tools/ci:bootstrap_release -- --distro <distro>
+bazel run //tools/ci:bootstrap_release -- --distro <distro> --only-latest
 ```
 
-This reads `distribution.yaml` and every package's `package.xml` straight
-from the upstream tag (no `rosdep`/`rosinstall_generator`), creates a bare
-(unpatched) module version for every package whose upstream version changed,
-a `0.0.0` stub for any package that's brand-new to the registry, and migrates
-each to `.rcr.0` while carrying forward existing patches/overlay from its
-previous version. Packages whose upstream version is *unchanged* are pinned
-to their existing `.rcr.N` — unless that version's `MODULE.bazel` boilerplate
-(the canned BCR `bazel_dep` block and module-extension trailer in
-`bootstrap_release.py`) has since changed, in which case a `.rcr.N+1` copy
-with a re-rendered `MODULE.bazel` is minted so every version the release pins
-declares the same third-party deps/extensions as a fresh one. It commits
-straight to `main` — there's no PR gate, since this is purely additive
-scaffolding nothing published yet depends on.
+Starting from the newest existing `ros` release, this reads `distribution.yaml`
+from the upstream tag (no `rosdep`/`rosinstall_generator`) for each released
+repository's version and source URL, and finds the packages by scanning each
+repository's upstream source archive for `package.xml` (ros2-gbp's snapshot of
+the released tree is the fallback). Every package gets a new
+`<package.xml version>.rcr.0` (`<distro>.<date>.rcr.0` for `ros`, `rosdistro`
+and the variants):
 
-The same re-rendering is available on demand for versions that only exist
-on your branch (so they can be edited in place rather than re-minted):
-`bazel run //tools/chores:sync_module_boilerplate -- --dry-run`.
+- a package the previous release has starts from its previous `MODULE.bazel`,
+  with only the RCR `bazel_dep` entries edited, and carries its patches and
+  overlay forward;
+- a package new to the registry gets a `0.0.0` stub plus a `MODULE.bazel`-only
+  version, left out of `--config all` until someone ports it;
+- a package the new tag no longer has is dropped.
+
+The result goes to a pull request (branch `automated/bootstrap-<distro>`)
+whose description is the bootstrap report. Patches that no longer apply to the
+new sources are fixed on that pull request. To bootstrap a specific tag by
+hand: `bazel run //tools/ci:bootstrap_release -- --distro <distro> --date <date>
+[--base-release <ros version>] [--dry-run]`.
+
+The MODULE.bazel boilerplate re-rendering is available on demand for versions
+that only exist on your branch (so they can be edited in place rather than
+re-minted): `bazel run //tools/chores:sync_module_boilerplate -- --dry-run`.
 
 **You should not run `bootstrap_release` yourself** unless a human has
 specifically asked you to backfill/re-check a particular distro

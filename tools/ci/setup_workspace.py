@@ -17,6 +17,7 @@ Setup a Bazel workspace for testing ROS distributions in CI.
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -976,6 +977,26 @@ def calculate_packages_for_variant(
     visited.discard("rosdistro")
     return sorted(list(visited))
 
+
+def is_ported(module_dir: Path, name: str, version: str) -> bool:
+    """
+    Whether a module version has BUILD files to build: an overlay/ or
+    patches/ in its source.json. A package new to a release only gets a
+    MODULE.bazel (see tools/ci/bootstrap_release.py) until someone ports
+    it, and `@<pkg>//...` would match no targets. A version without a
+    source.json is assumed ported.
+    """
+    source_json = module_dir / name / version / "source.json"
+    if not source_json.is_file():
+        return True
+    source = json.loads(source_json.read_text())
+    return bool(source.get("overlay") or source.get("patches"))
+
+
+def ported_packages(module_dir: Path, names: List[str], versions: Dict[str, str]) -> List[str]:
+    """The names in `names` whose version (from `versions`) is_ported()."""
+    return [n for n in names if n not in versions or is_ported(module_dir, n, versions[n])]
+
 def main():
     parser = argparse.ArgumentParser(
         description="Setup a Bazel workspace for testing ROS distributions in CI."
@@ -1091,10 +1112,16 @@ def main():
     with open(platforms_dir / "BUILD.bazel", "w") as f:
         f.write(render_platforms_build_file())
 
-    # Write ros-<variant>.txt files
+    # Write ros-<variant>.txt files, leaving out packages that aren't ported
+    # to Bazel yet (they have no targets).
+    effective_versions = {**packages, **overrides}
     for variant_name, variant_packages in variants.items():
+        buildable = ported_packages(modules_dir, variant_packages, effective_versions)
+        skipped = len(variant_packages) - len(buildable)
+        if skipped:
+            print(f"  {variant_name}: leaving out {skipped} package(s) not ported to Bazel yet")
         with open(target_workspace / f"ros-{variant_name}.txt", "w") as f:
-            f.write("\n".join([f"@{p}//..." for p in variant_packages]))
+            f.write("\n".join([f"@{p}//..." for p in buildable]))
 
     # Write MODULE.bazel
     with open(target_workspace / "MODULE.bazel", "w") as f:

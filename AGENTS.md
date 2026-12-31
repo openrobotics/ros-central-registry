@@ -22,13 +22,15 @@ and packages what already exists upstream in
    for the next bootstrap." See `docs/source/questions.rst`.
 
 2. **Bootstrapping a new distro release is fully automated.** `.github/workflows/nightly_bootstrap.yml`
-   runs nightly, finds any `rosdistro` tag newer than what's already
+   runs nightly, finds a `rosdistro` tag newer than what's already
    bootstrapped, and runs `bazel run //tools/ci:bootstrap_release` for it,
-   committing straight to `main`. You should never need to hand-run this
-   yourself, and should never hand-craft what it produces (bare module
-   versions per changed package, `0.0.0` stubs for brand-new packages). If a
-   freshly-bootstrapped package doesn't build, that's a normal bug — fix it
-   with the patching workflow below, same as any other package.
+   opening a pull request with the result. You should never need to hand-run
+   this yourself, and should never hand-craft what it produces (a new
+   `<package.xml version>.rcr.0` per package found by scanning upstream
+   source archives, `0.0.0` stubs plus `MODULE.bazel`-only versions for
+   brand-new packages). If a freshly-bootstrapped package doesn't build,
+   that's a normal bug — fix it with the patching workflow below, same as any
+   other package.
 
 3. **Distribution rollups are automated and happen weekly.** `.github/workflows/weekly_rollup.yml`
    runs every Sunday 11pm PDT, aggregates whatever per-package patches merged

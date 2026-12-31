@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import shlex
 import shutil
 import tempfile
@@ -412,6 +413,34 @@ class TestCalculatePackagesForVariant(unittest.TestCase):
             self.module_dir, "pkg_a", "1.0.0", allowed_packages={"pkg_a", "pkg_b"}
         )
         self.assertEqual(result, ["pkg_a", "pkg_b"])
+
+
+class TestPortedPackages(unittest.TestCase):
+
+    def setUp(self):
+        self.module_dir = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.module_dir)
+
+    def write_source_json(self, name: str, version: str, source: dict):
+        pkg_dir = self.module_dir / name / version
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "source.json").write_text(json.dumps(source))
+
+    def test_module_only_versions_are_left_out(self):
+        self.write_source_json("ported", "1.0.0", {"url": "u", "overlay": {"BUILD.bazel": "sha256-x"}})
+        self.write_source_json("patched", "1.0.0", {"url": "u", "patches": {"fix.patch": "sha256-x"}})
+        self.write_source_json("unported", "2.0.0.rcr.0", {"url": "u"})
+        versions = {"ported": "1.0.0", "patched": "1.0.0", "unported": "2.0.0.rcr.0"}
+        self.assertEqual(
+            setup_workspace.ported_packages(self.module_dir, ["patched", "ported", "unported"], versions),
+            ["patched", "ported"])
+
+    def test_versions_without_source_json_or_pin_are_kept(self):
+        (self.module_dir / "legacy" / "1.0.0").mkdir(parents=True)
+        self.assertTrue(setup_workspace.is_ported(self.module_dir, "legacy", "1.0.0"))
+        self.assertEqual(setup_workspace.ported_packages(self.module_dir, ["unpinned"], {}), ["unpinned"])
 
 
 if __name__ == "__main__":

@@ -12,16 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Nightly bootstrap: scans ros/rosdistro for new "<distro>/<date>" tags
-# (via //tools/ci:bootstrap_release, which shells out to `gh api`) and, for
-# anything new, stages bare module versions + a new .rcr.0 per package that
-# carries forward its previous patch set. Pushes to a standing
-# automated/bootstrap-<distro> branch and opens (or updates, if one's
-# already open awaiting review) a PR against main, so the normal ci.yaml
-# PR checks -- including buildifier -- run before anything merges. This is
-# purely additive scaffolding that nothing currently-published references
-# yet, unlike weekly_rollup.yml (which changes the active ros release
-# pointer and auto-merges on green rather than waiting for review).
+# Nightly bootstrap: scans ros/rosdistro for a new "<distro>/<date>" tag
+# (via //tools/ci:bootstrap_release, which shells out to `gh api` and
+# `git ls-remote`) and, if there is one, bootstraps it from the newest
+# existing ros release: every package is rediscovered from its upstream
+# source archive and gets a new version carrying its previous patches and
+# overlay forward (see tools/ci/bootstrap_release.py). Pushes to a standing
+# automated/bootstrap-<distro> branch and opens (or updates) a PR against
+# main, so the normal ci.yaml PR checks run before anything merges. The PR
+# body is the bootstrap's report; carried-forward patches that no longer
+# apply are fixed by hand on that PR.
 
 name: nightly_bootstrap
 
@@ -64,32 +64,38 @@ jobs:
           repository-cache: true
           bazelrc: common --repo_contents_cache=${{ runner.temp }}/repo_contents_cache
 
+      # Only the newest new tag: an intermediate tag would be superseded on
+      # arrival, and each bootstrap starts from the newest existing release.
       - name: Run bootstrap_release
         id: bootstrap
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bazel run //tools/ci:bootstrap_release -- --distro "${{ matrix.distro }}" 2>&1 | tee /tmp/bootstrap.log
+          bazel run //tools/ci:bootstrap_release -- --distro "${{ matrix.distro }}" --only-latest 2>&1 | tee /tmp/bootstrap.log
           if grep -q "Nothing to bootstrap" /tmp/bootstrap.log; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            report=$(sed -n 's/^Report: //p' /tmp/bootstrap.log | tail -n 1)
+            echo "report=$report" >> "$GITHUB_OUTPUT"
           fi
 
+      # Same check ci.yaml runs on the PR, so an append-only violation fails
+      # here rather than after pushing.
       - name: Check append-only guardrail
         if: steps.bootstrap.outputs.changed == 'true'
         run: |
           set -euo pipefail
+          git add -A modules
+          git diff --cached --no-renames --name-status HEAD -- modules > /tmp/diff_status.txt
           mkdir -p /tmp/old_metadata
-          git diff --name-only HEAD -- modules | grep 'metadata\.json$' | while read -r file; do
-            mkdir -p "/tmp/old_metadata/$(dirname "$file")"
-            git show "HEAD:$file" > "/tmp/old_metadata/$file"
-          done
-          {
-            git diff --name-status HEAD -- modules
-            git status --porcelain modules | grep '^??' | awk '{print "A\t" $2}'
-          } > /tmp/diff_status.txt
+          git diff --cached --no-renames --diff-filter=M --name-only HEAD -- modules \
+            | grep -E '^modules/[^/]*/metadata\.json$|^modules/[^/]*/[^/]*/MODULE\.bazel$' \
+            | while read -r file; do
+                mkdir -p "/tmp/old_metadata/$(dirname "$file")"
+                git show "HEAD:$file" > "/tmp/old_metadata/$file"
+              done
           bazel run //tools/ci:check_pr_modules -- \
               --diff-status /tmp/diff_status.txt \
               --old-metadata-dir /tmp/old_metadata \
@@ -99,22 +105,34 @@ jobs:
         if: steps.bootstrap.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ steps.bootstrap.outputs.report }}
         run: |
           set -euo pipefail
           BRANCH="automated/bootstrap-${{ matrix.distro }}"
+          TITLE="Nightly bootstrap: ${{ matrix.distro }}"
           git config user.name "rcr-automation-bot"
           git config user.email "actions@github.com"
           git checkout -b "$BRANCH"
-          git add modules
-          git commit -m "Nightly bootstrap: ${{ matrix.distro }}"
+          git add -A modules
+          # Signed off so the DCO check passes.
+          git commit -s -m "$TITLE"
           # --force-with-lease rather than a plain push: if yesterday's PR on
           # this same branch is still open awaiting review, today's re-scan
           # (run fresh off main every time) needs to replace it rather than
           # be rejected as a non-fast-forward push.
           git push --force-with-lease origin "$BRANCH"
-          gh pr create \
-              --base main \
-              --head "$BRANCH" \
-              --title "Nightly bootstrap: ${{ matrix.distro }}" \
-              --body "Automated nightly bootstrap for \`${{ matrix.distro }}\`. Review the CI results on this PR before merging." \
-              || echo "PR already open for $BRANCH -- updated branch in place."
+          {
+            echo "Automated bootstrap for \`${{ matrix.distro }}\`. Carried-forward patches and overlays that no longer apply need fixing on this PR before it merges."
+            echo
+            cat "$REPORT"
+          } > /tmp/pr_body.md
+          existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/pulls/$existing" -F body=@/tmp/pr_body.md > /dev/null
+            echo "Updated PR #$existing."
+          else
+            # Every package changes, so building each one separately on top of
+            # the variants can't finish within the runners' job time limit.
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" \
+              --body-file /tmp/pr_body.md --label "skip changed packages"
+          fi

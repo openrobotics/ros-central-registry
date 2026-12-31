@@ -106,30 +106,42 @@ def increment_version(version: str) -> str:
     return f"{version}.rcr.0"
 
 
-def _numeric_aware_key(text: str) -> Tuple:
-    """
-    Splits text into alternating (non-digit, digit, non-digit, ...) runs,
-    with digit runs as ints, so "0.45.10" > "0.45.7" and "3.12.0" > "3.9.0".
-    re.split with a capturing group always yields a str at even indices and
-    a digit run at odd indices, so tuples from two different strings never
-    compare str against int.
-    """
-    return tuple(int(p) if i % 2 else p for i, p in enumerate(re.split(r"(\d+)", text)))
+def _bazel_identifier_key(identifier: str) -> Tuple[int, int, str]:
+    # Bazel: digits-only identifiers compare numerically and sort before
+    # any identifier with letters, which compare as strings.
+    if identifier.isdigit():
+        return (0, int(identifier), "")
+    return (1, 0, identifier)
 
 
-def version_sort_key(version: str) -> Tuple[Tuple, int, int]:
+def version_sort_key(version: str) -> Tuple:
     """
-    Numeric-aware sort key for RCR version strings, both for the .rcr.N
-    patch suffix ("32.0.0-1.rcr.10" sorts after "32.0.0-1.rcr.2") and for
-    every numeric component of the base version ("0.45.10-1" sorts after
-    "0.45.7-3", "lyrical.2026-10-05" after "lyrical.2026-06-08") -- plain
-    lexicographic sort gets both wrong. Versions without a .rcr.N suffix
-    sort before any .rcr.N variant of the same base version.
+    Sort key ordering module versions exactly as Bazel's module resolution
+    does (src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Version.java),
+    so "latest" here always means what Bazel would pick.
+
+    A version is RELEASE[-PRERELEASE][+BUILD]: RELEASE and PRERELEASE are
+    "."-separated identifiers compared left to right (numerically for
+    digits-only ones, which sort before alphanumeric ones; a list that is a
+    prefix of another sorts first), and a version with a PRERELEASE sorts
+    before the same RELEASE without one. Consequences for RCR versions:
+    "32.0.0-1.rcr.10" > "32.0.0-1.rcr.2", "0.45.10-1" > "0.45.7-3",
+    "1.0.0.rcr.0" > "1.0.0", and -- the package.xml-versioned scheme
+    bootstrap now uses -- "0.33.4.rcr.0" > "0.33.4-1.rcr.1" (the latter's
+    "-1.rcr.1" is a prerelease of 0.33.4).
     """
-    parts = version.split(".")
-    if len(parts) >= 2 and parts[-2] == "rcr" and parts[-1].isdigit():
-        return (_numeric_aware_key(".".join(parts[:-2])), 1, int(parts[-1]))
-    return (_numeric_aware_key(version), 0, -1)
+    # "0.0.0" is the RCR placeholder stub and must always sort before any
+    # real release version, even one whose upstream version is "0.0.0-N.rcr.M"
+    # (e.g. rslidar_msg@0.0.0-3.rcr.2), where "-3.rcr.2" would otherwise look
+    # like a prerelease of "0.0.0".
+    if version == "0.0.0":
+        return ((), (-1,))
+    version = version.split("+", 1)[0]
+    release, _, prerelease = version.partition("-")
+    release_key = tuple(_bazel_identifier_key(i) for i in release.split("."))
+    if not prerelease:
+        return (release_key, (1,))
+    return (release_key, (0, tuple(_bazel_identifier_key(i) for i in prerelease.split("."))))
 
 
 def read_metadata_json(metadata_json_path: Path) -> dict:
