@@ -365,6 +365,14 @@ class TestComputeRollupAndApply(_RollupFixtureTestCase):
             create_patch.compute_rollup(
                 "rclcpp", self.modules_dir, self.target_workspace, self.workspace_root)
 
+    def test_another_distros_newer_version_is_not_stale(self):
+        (self.modules_dir / "rclcpp" / "jazzy.1.0.0.rcr.0").mkdir()
+        with open(self.modules_dir / "rclcpp" / "metadata.json", "w") as f:
+            json.dump({"versions": ["1.0.0", "jazzy.1.0.0.rcr.0"], "yanked_versions": {}}, f)
+        rollup = create_patch.compute_rollup(
+            "rclcpp", self.modules_dir, self.target_workspace, self.workspace_root)
+        self.assertEqual(rollup.current_version, "1.0.0")
+
     def test_apply_rollup_writes_new_version_and_updates_metadata(self):
         rollup = create_patch.compute_rollup(
             "rclcpp", self.modules_dir, self.target_workspace, self.workspace_root)

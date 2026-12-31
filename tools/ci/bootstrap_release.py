@@ -594,27 +594,36 @@ def materialize_refreshed_release(package_dir: Path, plan: ExistingReleasePlan, 
     write_metadata_json_if_missing(package_dir, module_url, plan.pin)
 
 
-def find_candidate_patch_version(package_dir: Path) -> Optional[str]:
+def patch_versions(package_dir: Path) -> List[str]:
     """
-    Mirrors legacy release_migrate.py's _find_candidate_patch_version:
-    across this package's ENTIRE history (any prior upstream version), find
-    the most recent existing "<version>.rcr.<N>" to carry patches/overlay
-    forward from.
+    Returns the package's "<version>.rcr.<N>" versions, oldest first in the
+    order find_candidate_patch_version picks from. That order compares
+    upstream versions as text, so 6.9.0-3 comes after 6.10.0-1.
     """
     if not package_dir.exists():
-        return None
+        return []
     candidates = []
     for item in package_dir.iterdir():
         if not item.is_dir() or ".rcr." not in item.name:
             continue
         parts = item.name.split(".")
-        patch_str = ".".join(parts[:-2])
-        patch_num = int(parts[-1])
-        candidates.append((patch_str, patch_num, item.name))
-    if not candidates:
-        return None
-    candidates.sort()
-    return candidates[-1][2]
+        candidates.append((".".join(parts[:-2]), int(parts[-1]), item.name))
+    return [name for _, _, name in sorted(candidates)]
+
+
+def find_candidate_patch_version(package_dir: Path, distro: str = "") -> Optional[str]:
+    """
+    Mirrors legacy release_migrate.py's _find_candidate_patch_version:
+    across this package's ENTIRE history (any prior upstream version), find
+    the most recent existing "<version>.rcr.<N>" to carry patches/overlay
+    forward from. Versions of the given distro (see
+    bzlmod_lib.get_version_distro) win; any other distro's versions are
+    the fallback, so a distro's first bootstrap starts from another's
+    patches.
+    """
+    versions = patch_versions(package_dir)
+    same_distro = [version for version in versions if bzlmod_lib.get_version_distro(version) == distro]
+    return (same_distro or versions or [None])[-1]
 
 
 def already_bootstrapped_dates(modules_dir: Path, distro: str) -> Set[str]:
