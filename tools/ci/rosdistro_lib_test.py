@@ -178,12 +178,22 @@ class TestFetchPackageXmlDependencies(unittest.TestCase):
             def raise_for_status(self):
                 pass
 
+        requested_urls = []
+
+        def fake_get(url, **kwargs):
+            requested_urls.append(url)
+            return _FakeResponse()
+
         original_get = rosdistro_lib.requests.get
-        rosdistro_lib.requests.get = lambda *a, **k: _FakeResponse()
+        rosdistro_lib.requests.get = fake_get
         try:
             deps = rosdistro_lib.fetch_package_xml_dependencies(pkg_source)
         finally:
             rosdistro_lib.requests.get = original_get
+
+        # A release/<distro>/<package> branch would shadow a short tag ref.
+        self.assertEqual(len(requested_urls), 1)
+        self.assertIn(f"/refs/tags/{pkg_source.tag}/package.xml", requested_urls[0])
 
         # buildtool_depend must be kept: it's how every interface package
         # declares rosidl_default_generators / ament_cmake.

@@ -240,7 +240,7 @@ def fetch_package_xml_dependencies(pkg_source: PackageSource) -> Set[str]:
     else (an apt/system dependency) is meaningless to Bazel and should be
     dropped, matching the legacy pipeline's behavior.
     """
-    url = f"https://raw.githubusercontent.com/{pkg_source.repo_owner}/{pkg_source.repo_name}/{pkg_source.tag}/package.xml"
+    url = f"https://raw.githubusercontent.com/{pkg_source.repo_owner}/{pkg_source.repo_name}/refs/tags/{pkg_source.tag}/package.xml"
     response = requests.get(url, timeout=60)
     response.raise_for_status()
     return parse_package_xml_dependencies(response.text)
