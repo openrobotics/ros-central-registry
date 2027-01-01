@@ -69,13 +69,13 @@ class TestFindCandidatePatchVersion(unittest.TestCase):
 
 class TestPatchVersions(unittest.TestCase):
 
-    def test_orders_upstream_versions_as_text_then_patch_numbers(self):
+    def test_orders_upstream_versions_then_patch_numbers_numerically(self):
         with tempfile.TemporaryDirectory() as tmp:
             for version in ["6.10.0-1.rcr.0", "6.9.0-3.rcr.10", "6.9.0-3.rcr.2", "0.0.0", "jazzy.1.0.0-1.rcr.0"]:
                 (Path(tmp) / version).mkdir()
             self.assertEqual(
                 bootstrap_release.patch_versions(Path(tmp)),
-                ["6.10.0-1.rcr.0", "6.9.0-3.rcr.2", "6.9.0-3.rcr.10", "jazzy.1.0.0-1.rcr.0"],
+                ["6.9.0-3.rcr.2", "6.9.0-3.rcr.10", "6.10.0-1.rcr.0", "jazzy.1.0.0-1.rcr.0"],
             )
 
     def test_missing_package_has_none(self):
@@ -96,6 +96,10 @@ class TestFindCandidatePatchVersionByDistro(unittest.TestCase):
         self.assertEqual(bootstrap_release.find_candidate_patch_version(self.pkg_dir, "jazzy"),
                          "jazzy.28.1.23-1.rcr.0")
         self.assertEqual(bootstrap_release.find_candidate_patch_version(self.pkg_dir), "32.0.3-1.rcr.2")
+
+    def test_picks_the_numerically_newest_version(self):
+        (self.pkg_dir / "32.0.10-1.rcr.0").mkdir()
+        self.assertEqual(bootstrap_release.find_candidate_patch_version(self.pkg_dir), "32.0.10-1.rcr.0")
 
     def test_falls_back_to_another_distro(self):
         self.assertEqual(bootstrap_release.find_candidate_patch_version(self.pkg_dir, "kilted"),

@@ -597,29 +597,24 @@ def materialize_refreshed_release(package_dir: Path, plan: ExistingReleasePlan, 
 def patch_versions(package_dir: Path) -> List[str]:
     """
     Returns the package's "<version>.rcr.<N>" versions, oldest first in the
-    order find_candidate_patch_version picks from. That order compares
-    upstream versions as text, so 6.9.0-3 comes after 6.10.0-1.
+    order find_candidate_patch_version picks from: bzlmod_lib.version_sort_key,
+    so 6.10.0-1 comes after 6.9.0-3.
     """
     if not package_dir.exists():
         return []
-    candidates = []
-    for item in package_dir.iterdir():
-        if not item.is_dir() or ".rcr." not in item.name:
-            continue
-        parts = item.name.split(".")
-        candidates.append((".".join(parts[:-2]), int(parts[-1]), item.name))
-    return [name for _, _, name in sorted(candidates)]
+    names = [item.name for item in package_dir.iterdir() if item.is_dir() and ".rcr." in item.name]
+    return sorted(names, key=bzlmod_lib.version_sort_key)
 
 
 def find_candidate_patch_version(package_dir: Path, distro: str = "") -> Optional[str]:
     """
-    Mirrors legacy release_migrate.py's _find_candidate_patch_version:
-    across this package's ENTIRE history (any prior upstream version), find
-    the most recent existing "<version>.rcr.<N>" to carry patches/overlay
-    forward from. Versions of the given distro (see
-    bzlmod_lib.get_version_distro) win; any other distro's versions are
-    the fallback, so a distro's first bootstrap starts from another's
-    patches.
+    Returns the package's newest "<version>.rcr.<N>", across its whole
+    history in patch_versions' order, to carry patches/ and overlay/ forward
+    from. Versions of the given distro (see bzlmod_lib.get_version_distro)
+    win; any other distro's versions are the fallback, so a distro's first
+    bootstrap starts from another's patches. Unlike legacy release_migrate.py's
+    _find_candidate_patch_version, it compares upstream versions numerically,
+    not as text.
     """
     versions = patch_versions(package_dir)
     same_distro = [version for version in versions if bzlmod_lib.get_version_distro(version) == distro]
