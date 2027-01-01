@@ -48,6 +48,37 @@ class TestDropUndeclared(unittest.TestCase):
         self.assertEqual(removed, ['3: "@missing//:lib",', '6: "x": "@missing//:x",'])
         self.assertEqual(remaining, ['8: alias(name = "y", actual = "@missing//:y")'])
 
+    def test_drops_items_from_one_line_lists(self):
+        text = (
+            'py_test(\n'
+            '    name = "a",\n'
+            '    deps = ["@missing//:ament_index"],\n'
+            '    data = ["@declared//:x", "@missing//:y"],\n'
+            ')\n'
+            'DEPS = BASE + ["@missing//:z"]\n'
+        )
+        new, removed, remaining = port_overlays.drop_undeclared(text, {"declared"})
+        self.assertEqual(
+            new,
+            'py_test(\n'
+            '    name = "a",\n'
+            '    data = ["@declared//:x"],\n'
+            ')\n'
+            'DEPS = BASE + []\n',
+        )
+        self.assertEqual(
+            removed,
+            ['3: deps = ["@missing//:ament_index"],', '4: data = ["@declared//:x", "@missing//:y"],',
+             '6: DEPS = BASE + ["@missing//:z"]'],
+        )
+        self.assertEqual(remaining, [])
+
+    def test_reports_items_sharing_a_line_in_a_multi_line_list(self):
+        text = 'deps = [\n    "@declared//:a", "@missing//:b",\n]\n'
+        new, removed, remaining = port_overlays.drop_undeclared(text, {"declared"})
+        self.assertEqual((new, removed), (text, []))
+        self.assertEqual(remaining, ['2: "@declared//:a", "@missing//:b",'])
+
     def test_leaves_text_alone_without_undeclared_references(self):
         text = 'deps = ["@declared//:lib"]\n'
         self.assertEqual(port_overlays.drop_undeclared(text, {"declared"}), (text, [], []))

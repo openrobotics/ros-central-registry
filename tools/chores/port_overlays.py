@@ -28,7 +28,8 @@ workspace/vendor/<package>+/, this:
      naming files the new source lacks and adds code files that the new
      source has and the source version's tree lacked;
   2. deletes list and dict entries that reference a repository the new
-     module does not declare, and reports every other reference to one;
+     module does not declare, and a keyword left with an empty list; reports
+     every other reference to one;
   3. deletes the "name": ["file"] entries step 1 puts into a select(),
      whose keys must be labels;
   4. deletes list entries naming a py.typed file the package lacks;
@@ -173,15 +174,18 @@ def declared_repos(module_text: str, package: str) -> Set[str]:
 def drop_undeclared(text: str, declared: Set[str]) -> Tuple[str, List[str], List[str]]:
     """
     Deletes the list elements and dict entries that reference an undeclared repository and sit alone on their
-    line. Returns the new text, the deleted lines and the lines that still reference one, each as
-    "<line number>: <line>".
+    line, and those elements from a list that fits on one line. When that empties the list of a keyword alone
+    on its line, the keyword goes too. Returns the new text, the deleted or edited lines and the lines that
+    still reference one, each as "<line number>: <line>".
     """
     source = Source(text)
 
     def undeclared(node: Optional[ast.AST]) -> bool:
         return _is_str(node) and label_repo(node.value) not in declared | {None}
 
+    keyword_lines = {kw.value: source.own_line(kw) for kw in ast.walk(source.tree) if isinstance(kw, ast.keyword)}
     deletions: Dict[Span, int] = {}
+    rewrites: Dict[Span, Tuple[str, int]] = {}
     for node in ast.walk(source.tree):
         pairs = [(elt, elt) for elt in node.elts] if isinstance(node, ast.List) else []
         if isinstance(node, ast.Dict):
@@ -190,10 +194,20 @@ def drop_undeclared(text: str, declared: Set[str]) -> Tuple[str, List[str], List
             line = source.own_line(first, last) if undeclared(last) else None
             if line is not None:
                 deletions[line] = first.lineno
-    removed = sorted(deletions.values())
+        if isinstance(node, ast.List) and node.lineno == node.end_lineno and any(map(undeclared, node.elts)):
+            kept = [source.segment(elt) for elt in node.elts if not undeclared(elt)]
+            keyword_line = keyword_lines.get(node)
+            if kept or keyword_line is None:
+                rewrites[source.span(node)] = (f"[{', '.join(kept)}]", node.lineno)
+            else:
+                deletions[keyword_line] = node.lineno
+    removed = sorted({*deletions.values(), *(lineno for _, lineno in rewrites.values())})
     remaining = sorted({node.lineno for node in ast.walk(source.tree) if undeclared(node)} - set(removed))
     return (
-        source.apply([(start, end, "") for start, end in deletions]),
+        source.apply(
+            [(start, end, "") for start, end in deletions]
+            + [(start, end, new) for (start, end), (new, _) in rewrites.items()]
+        ),
         [f"{number}: {source.line(number)}" for number in removed],
         [f"{number}: {source.line(number)}" for number in remaining],
     )
