@@ -44,6 +44,19 @@ class TestParseResolve(unittest.TestCase):
             port_patches.parse_resolve("a.cpp=mine")
 
 
+class TestParseMerged(unittest.TestCase):
+
+    def test_splits_text_and_conflicts_in_order(self):
+        conflict = block("a\n", "b\n", "c\n")
+        self.assertEqual(
+            port_patches.parse_merged("head\n" + conflict + "tail\n"),
+            ["head\n", port_patches.Conflict("a\n", "b\n", "c\n", conflict), "tail\n"],
+        )
+
+    def test_keeps_text_without_conflicts_whole(self):
+        self.assertEqual(port_patches.parse_merged("only\n"), ["only\n"])
+
+
 class TestResolveText(unittest.TestCase):
 
     def test_graft_keeps_ours_and_what_theirs_added_after_the_base(self):

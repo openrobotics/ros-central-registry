@@ -54,8 +54,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 from tools.chores import distro_port_lib
 
@@ -85,11 +86,33 @@ def parse_resolve(spec: str) -> Tuple[str, Optional[int], str]:
     return target, None, mode
 
 
-def resolve_block(match: re.Match, mode: str) -> Optional[str]:
+@dataclass(frozen=True)
+class Conflict:
+    """One conflict block of git merge-file --diff3: each side's text, and the block as merge-file wrote it."""
+
+    ours: str
+    base: str
+    theirs: str
+    merged: str
+
+
+def parse_merged(text: str) -> List[Union[str, Conflict]]:
+    """Splits git merge-file --diff3 output into the merged text between conflicts and the conflicts, in order."""
+    pieces: List[Union[str, Conflict]] = []
+    last = 0
+    for match in BLOCK.finditer(text):
+        pieces += [text[last : match.start()], Conflict(match["ours"], match["base"], match["theirs"], match.group(0))]
+        last = match.end()
+    return [*pieces, text[last:]]
+
+
+def resolve_block(conflict: Conflict, mode: str) -> Optional[str]:
     """Returns the resolved text of one conflict block, or None when graft does not fit it."""
-    ours, base, theirs = match["ours"], match["base"], match["theirs"]
-    if mode != "graft":
-        return match[mode]
+    ours, base, theirs = conflict.ours, conflict.base, conflict.theirs
+    if mode == "ours":
+        return ours
+    if mode == "theirs":
+        return theirs
     if not ours:
         base_lines = set(base.splitlines(keepends=True))
         return "".join(
@@ -109,19 +132,15 @@ def resolve_text(text: str, modes: Dict[Optional[int], str]) -> Tuple[str, List[
     the indexes of the blocks left unresolved. Raises ValueError when modes
     names a block the text lacks.
     """
-    blocks = list(BLOCK.finditer(text))
+    pieces = parse_merged(text)
+    conflicts = [piece for piece in pieces if isinstance(piece, Conflict)]
     numbered = [index for index in modes if index is not None]
-    if numbered and max(numbered) >= len(blocks):
-        raise ValueError(f"block {max(numbered)} requested, but there are {len(blocks)}")
-    pieces, unresolved, last = [], [], 0
-    for index, match in enumerate(blocks):
-        resolved = resolve_block(match, modes.get(index, modes.get(None, "graft")))
-        if resolved is None:
-            unresolved.append(index)
-            resolved = match.group(0)
-        pieces += [text[last : match.start()], resolved]
-        last = match.end()
-    return "".join(pieces) + text[last:], unresolved
+    if numbered and max(numbered) >= len(conflicts):
+        raise ValueError(f"block {max(numbered)} requested, but there are {len(conflicts)}")
+    resolved = [resolve_block(c, modes.get(index, modes.get(None, "graft"))) for index, c in enumerate(conflicts)]
+    unresolved = [index for index, resolution in enumerate(resolved) if resolution is None]
+    texts = iter(c.merged if resolution is None else resolution for c, resolution in zip(conflicts, resolved))
+    return "".join(piece if isinstance(piece, str) else next(texts) for piece in pieces), unresolved
 
 
 def extract_tree(repo_root: Path, package: str, version: str, destination: Path) -> Path:
