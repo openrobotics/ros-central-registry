@@ -25,7 +25,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 def get_copyright_header() -> str:
@@ -166,6 +166,31 @@ def get_base_version(version: str) -> str:
     if len(parts) >= 2 and parts[-2] == "rcr" and parts[-1].isdigit():
         return ".".join(parts[:-2])
     return version
+
+
+def get_version_distro(version: str) -> str:
+    """
+    Returns the distro a version belongs to: its first dot-separated part
+    when that is all letters ("jazzy" for "jazzy.28.1.23-1.rcr.0" and for
+    "jazzy.2026-11-16.rcr.0"), else "" (a bare upstream version such as
+    "32.0.0-1.rcr.1"). Versions of different distros never replace one
+    another.
+    """
+    first = version.split(".", 1)[0]
+    return first if first.isalpha() else ""
+
+
+def get_latest_non_yanked_version_of_distro(metadata: dict, distro: str) -> Optional[str]:
+    """
+    Like get_latest_non_yanked_version, restricted to the versions of one
+    distro (see get_version_distro). Returns None when that distro has no
+    non-yanked version.
+    """
+    yanked = metadata.get("yanked_versions", {})
+    candidates = [
+        v for v in metadata.get("versions", []) if v not in yanked and get_version_distro(v) == distro
+    ]
+    return max(candidates, key=version_sort_key) if candidates else None
 
 
 def get_latest_matching_patch_version(pinned_version: str, metadata: dict) -> str:
@@ -343,14 +368,19 @@ def find_packages_with_newer_versions(
     """
     Given a package -> pinned-version map, returns the subset of packages
     whose metadata.json lists a newer (numeric-aware, non-yanked) version
-    than what's currently pinned.
+    of the pinned version's distro (see get_version_distro) than what's
+    currently pinned.
     """
     result = {}
     for package_name, pinned_version in current_map.items():
         metadata_path = modules_dir / package_name / "metadata.json"
         if not metadata_path.exists():
             continue
-        latest = get_latest_non_yanked_version(read_metadata_json(metadata_path))
+        latest = get_latest_non_yanked_version_of_distro(
+            read_metadata_json(metadata_path), get_version_distro(pinned_version)
+        )
+        if latest is None:
+            continue
         if version_sort_key(latest) != version_sort_key(pinned_version):
             result[package_name] = latest
     return result
