@@ -16,7 +16,8 @@ Port the patches that bootstrap_release --drop-failing-patches dropped from
 a distro's first version, with a 3-way merge into the vendored new source.
 
 usage: bazel run //tools/chores:port_patches -- --distro jazzy \
-           [--resolve PATH[:BLOCK]=MODE ...] PACKAGE [PACKAGE ...]
+           [--resolve PATH[:BLOCK]=MODE ...] [--source PACKAGE=VERSION ...] \
+           PACKAGE [PACKAGE ...]
 
 Vendor the packages first with //tools/ci:vendor_modules, and record the
 result with //tools/ci:create_patch. A package's dropped patches are the
@@ -37,6 +38,12 @@ every block of a file (PATH). PATH is relative to workspace/vendor, as in
 rclcpp+/src/rclcpp/time_source.cpp. Other blocks get graft. The run fails
 when a block stays unresolved, which leaves its markers in the file, or when
 a --resolve names a file without conflicts.
+
+--source PACKAGE=VERSION makes VERSION the source version of PACKAGE, in
+place of the one bootstrap_release copied from. Use it when that copy is not
+the one to port, as in a distro bootstrapped while bootstrap_release compared
+upstream versions as text and picked 6.7.1 over 6.10.1. Give port_overlays
+--source the same value.
 """
 
 import argparse
@@ -156,15 +163,27 @@ def merge_patch(base_root: Path, patch: Path, vendored: Path, scratch: Path, lab
     return rel, "conflict" if merged.returncode else "clean"
 
 
-def port_package(repo_root: Path, package: str, distro: str) -> List[Tuple[str, str, str]]:
-    """Merges a package's dropped patches into its vendored tree; returns (patch, file, outcome) per patch."""
+def dropped_patches(package_dir: Path, target: str, source: str) -> List[Path]:
+    """Returns the patches of the source version whose names the target version lacks, sorted."""
+    kept = {path.name for path in (package_dir / target / "patches").glob("*.patch")}
+    return sorted(path for path in (package_dir / source / "patches").glob("*.patch") if path.name not in kept)
+
+
+def port_package(
+    repo_root: Path, package: str, distro: str, source: Optional[str] = None
+) -> List[Tuple[str, str, str]]:
+    """
+    Merges a package's dropped patches into its vendored tree; returns (patch, file, outcome) per patch. A given
+    source replaces the one bootstrap_release copied from.
+    """
     package_dir = repo_root / "modules" / package
     target = distro_port_lib.target_version(package_dir, distro)
-    source = distro_port_lib.source_version(package_dir, distro)
+    source = source or distro_port_lib.source_version(package_dir, distro)
     if source is None:
         return []
-    kept = {path.name for path in (package_dir / target / "patches").glob("*.patch")}
-    dropped = sorted(path for path in (package_dir / source / "patches").glob("*.patch") if path.name not in kept)
+    if not (package_dir / source).is_dir():
+        raise LookupError(f"{package_dir / source} does not exist")
+    dropped = dropped_patches(package_dir, target, source)
     vendored = repo_root / "workspace" / "vendor" / f"{package}+"
     results = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +199,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--distro", required=True, help="The distro whose first versions to port, e.g. jazzy.")
     parser.add_argument("--resolve", action="append", default=[], metavar="PATH[:BLOCK]=MODE")
+    parser.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        metavar="PACKAGE=VERSION",
+        help="Use VERSION as PACKAGE's source version instead of the one bootstrap_release copied from. Repeatable.",
+    )
     parser.add_argument("packages", nargs="+")
     args = parser.parse_args()
 
@@ -187,6 +213,7 @@ def main() -> None:
     vendor = repo_root / "workspace" / "vendor"
     try:
         specs = [parse_resolve(spec) for spec in args.resolve]
+        sources = distro_port_lib.parse_sources(args.source)
     except ValueError as error:
         parser.error(str(error))
     modes: Dict[str, Dict[Optional[int], str]] = {}
@@ -196,7 +223,7 @@ def main() -> None:
     failed = False
     conflicted = []
     for package in args.packages:
-        for patch, rel, outcome in port_package(repo_root, package, args.distro):
+        for patch, rel, outcome in port_package(repo_root, package, args.distro, sources.get(package)):
             print(f"{package}: {patch}: {outcome}")
             failed |= outcome.startswith("failed")
             if outcome == "conflict":

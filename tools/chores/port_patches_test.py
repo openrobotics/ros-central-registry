@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from tools.chores import port_patches
 
@@ -67,6 +69,30 @@ class TestResolveText(unittest.TestCase):
     def test_rejects_a_block_the_text_lacks(self):
         with self.assertRaises(ValueError):
             port_patches.resolve_text(block("a\n", "b\n", "c\n"), {1: "ours"})
+
+
+class TestDroppedPatches(unittest.TestCase):
+
+    def test_lists_source_patches_the_target_lacks(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        package_dir = Path(tmp.name)
+        for version, names in [
+            ("jazzy.4.50.0-1.rcr.0", ["kept.patch"]),
+            ("6.10.1-1.rcr.1", ["kept.patch", "b.patch", "a.patch", "notes.txt"]),
+        ]:
+            (package_dir / version / "patches").mkdir(parents=True)
+            for name in names:
+                (package_dir / version / "patches" / name).write_text("")
+        self.assertEqual(
+            [path.name for path in port_patches.dropped_patches(package_dir, "jazzy.4.50.0-1.rcr.0", "6.10.1-1.rcr.1")],
+            ["a.patch", "b.patch"],
+        )
+
+    def test_is_empty_when_the_source_has_no_patches(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.assertEqual(port_patches.dropped_patches(Path(tmp.name), "jazzy.1.0.0-1.rcr.0", "1.0.0-1.rcr.0"), [])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ source in workspace/vendor/<package>+/.
 import json
 import tarfile
 from pathlib import Path
-from typing import Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from tools.ci import bootstrap_release, bzlmod_lib
 
@@ -47,6 +47,15 @@ def source_version(package_dir: Path, distro: str) -> Optional[str]:
     """
     others = [v for v in bootstrap_release.patch_versions(package_dir) if bzlmod_lib.get_version_distro(v) != distro]
     return others[-1] if others else None
+
+
+def parse_sources(items: List[str]) -> Dict[str, str]:
+    """Returns the PACKAGE=VERSION items as a mapping; raises ValueError on an item without "="."""
+    pairs = [item.split("=", 1) for item in items]
+    malformed = [item for item, pair in zip(items, pairs) if len(pair) != 2 or not all(pair)]
+    if malformed:
+        raise ValueError(f"expected PACKAGE=VERSION, got {malformed}")
+    return dict(pairs)
 
 
 def module_archive(repo_root: Path, package: str, version: str) -> Tuple[Path, str]:

@@ -214,20 +214,6 @@ class TestDropEmptyRules(unittest.TestCase):
         self.assertEqual(new, 'cc_library(\n    name = "kept",\n    deps = [\n    ],\n)\n')
 
 
-class TestParseSources(unittest.TestCase):
-
-    def test_maps_packages_to_versions(self):
-        self.assertEqual(
-            port_overlays.parse_sources(["a=6.10.1-1.rcr.0", "b=1.0.0-1.rcr.2"]),
-            {"a": "6.10.1-1.rcr.0", "b": "1.0.0-1.rcr.2"},
-        )
-
-    def test_rejects_item_without_version(self):
-        for item in ["a", "a=", "=1.0.0"]:
-            with self.assertRaises(ValueError):
-                port_overlays.parse_sources([item])
-
-
 class TestReseedOverlay(unittest.TestCase):
 
     def test_copies_overlay_over_vendored_tree(self):

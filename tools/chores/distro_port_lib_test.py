@@ -42,5 +42,19 @@ class TestSourceVersion(unittest.TestCase):
         self.assertIsNone(distro_port_lib.source_version(package_dir, "jazzy"))
 
 
+class TestParseSources(unittest.TestCase):
+
+    def test_maps_packages_to_versions(self):
+        self.assertEqual(
+            distro_port_lib.parse_sources(["a=6.10.1-1.rcr.0", "b=1.0.0-1.rcr.2"]),
+            {"a": "6.10.1-1.rcr.0", "b": "1.0.0-1.rcr.2"},
+        )
+
+    def test_rejects_item_without_version(self):
+        for item in ["a", "a=", "=1.0.0"]:
+            with self.assertRaises(ValueError):
+                distro_port_lib.parse_sources([item])
+
+
 if __name__ == "__main__":
     unittest.main()

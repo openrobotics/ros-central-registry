@@ -406,15 +406,6 @@ def drop_empty_rules(text: str) -> Tuple[str, List[str]]:
 Reconcile = Callable[[Path, Path, FrozenSet[str]], dict]
 
 
-def parse_sources(items: List[str]) -> Dict[str, str]:
-    """Returns the PACKAGE=VERSION items as a mapping; raises ValueError on an item without "="."""
-    pairs = [item.split("=", 1) for item in items]
-    malformed = [item for item, pair in zip(items, pairs) if len(pair) != 2 or not all(pair)]
-    if malformed:
-        raise ValueError(f"expected PACKAGE=VERSION, got {malformed}")
-    return dict(pairs)
-
-
 def reseed_overlay(package_dir: Path, version: str, vendored: Path) -> List[str]:
     """Copies the overlay files of package_dir's version over the vendored tree; returns their paths."""
     overlay = package_dir / version / "overlay"
@@ -501,7 +492,7 @@ def main() -> None:
     sys.path.insert(0, str((working_dir / args.rcr_nightly / "tools").resolve()))
     reconcile = importlib.import_module("reconcile_overlay").reconcile_overlay
 
-    sources = parse_sources(args.source)
+    sources = distro_port_lib.parse_sources(args.source)
     report = {}
     failed = False
     for package in args.packages:
