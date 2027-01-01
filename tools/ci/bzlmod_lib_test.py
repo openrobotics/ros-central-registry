@@ -321,6 +321,52 @@ class TestFindPackagesWithNewerVersions(unittest.TestCase):
         result = bzlmod_lib.find_packages_with_newer_versions(current_map, self.modules_dir)
         self.assertEqual(result, {"rclcpp": "32.0.0-1.rcr.2"})
 
+    def test_crosses_upstream_versions_within_a_distro(self):
+        self.write_metadata("rclcpp", ["32.0.0-1.rcr.1", "32.0.3-1.rcr.0"])
+        result = bzlmod_lib.find_packages_with_newer_versions(
+            {"rclcpp": "32.0.0-1.rcr.1"}, self.modules_dir)
+        self.assertEqual(result, {"rclcpp": "32.0.3-1.rcr.0"})
+
+    def test_never_crosses_distros(self):
+        self.write_metadata("rclcpp", ["28.0.0-1.rcr.0", "32.0.0-1.rcr.1", "jazzy.28.1.23-1.rcr.0",
+                                       "jazzy.28.1.23-1.rcr.1"])
+        self.write_metadata("rosdistro", ["jazzy.2026-11-16.rcr.0", "lyrical.2026-10-05.rcr.6"])
+        current_map = {
+            "rclcpp": "jazzy.28.1.23-1.rcr.0",
+            "rosdistro": "jazzy.2026-11-16.rcr.0",
+        }
+        result = bzlmod_lib.find_packages_with_newer_versions(current_map, self.modules_dir)
+        self.assertEqual(result, {"rclcpp": "jazzy.28.1.23-1.rcr.1"})
+        result = bzlmod_lib.find_packages_with_newer_versions({"rclcpp": "28.0.0-1.rcr.0"}, self.modules_dir)
+        self.assertEqual(result, {"rclcpp": "32.0.0-1.rcr.1"})
+
+
+class TestGetLatestNonYankedVersionOfDistro(unittest.TestCase):
+
+    METADATA = {
+        "versions": ["32.0.0-1.rcr.1", "32.0.3-1.rcr.0", "jazzy.28.1.23-1.rcr.0", "jazzy.28.1.23-1.rcr.1"],
+        "yanked_versions": {"jazzy.28.1.23-1.rcr.1": "broken"},
+    }
+
+    def test_latest_of_each_distro(self):
+        self.assertEqual(bzlmod_lib.get_latest_non_yanked_version_of_distro(self.METADATA, ""), "32.0.3-1.rcr.0")
+        self.assertEqual(
+            bzlmod_lib.get_latest_non_yanked_version_of_distro(self.METADATA, "jazzy"), "jazzy.28.1.23-1.rcr.0")
+
+    def test_unknown_distro_is_none(self):
+        self.assertIsNone(bzlmod_lib.get_latest_non_yanked_version_of_distro(self.METADATA, "kilted"))
+
+
+class TestGetVersionDistro(unittest.TestCase):
+
+    def test_distro_prefixed_versions(self):
+        self.assertEqual(bzlmod_lib.get_version_distro("jazzy.28.1.23-1.rcr.0"), "jazzy")
+        self.assertEqual(bzlmod_lib.get_version_distro("lyrical.2026-10-05.rcr.6"), "lyrical")
+
+    def test_bare_versions(self):
+        self.assertEqual(bzlmod_lib.get_version_distro("32.0.0-1.rcr.1"), "")
+        self.assertEqual(bzlmod_lib.get_version_distro("0.0.0"), "")
+
 
 class TestBaseAndPatchVersion(unittest.TestCase):
 
